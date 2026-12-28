@@ -1,0 +1,710 @@
+// oxlint-disable effecttsgo/deterministic-keys effecttsgo/node-builtin-import effecttsgo/global-date-in-effect effecttsgo/global-json-in-effect effecttsgo/effect-fn-opportunity t3code/prefer-effect-fn t3code/no-em-dash-copy -- pre-existing J3 Phase 2 service; incremental cleanup tracked separately.
+import * as NodeCrypto from "node:crypto";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import {
+  J3OperationError,
+  type J3AddChannelMemberInput,
+  type J3AgentDeltaDigest,
+  type J3AgentDeltaEntry,
+  type J3Channel,
+  type J3ChannelKind,
+  type J3ChannelMember,
+  type J3ChannelMessage,
+  type J3CreateChannelInput,
+  type J3DelegationPolicy,
+  type J3DeliveryMode,
+  type J3PostChannelMessageInput,
+  type J3PostChannelMessageResult,
+  type J3SpawnSubchatInput,
+} from "@t3tools/contracts";
+
+import { AgentRegistryService, normalizeAgentHandle } from "./AgentRegistryService.ts";
+import { InboxActivityService } from "./InboxActivityService.ts";
+import { J3Database } from "./persistence/J3Database.ts";
+
+export interface ParsedMention {
+  readonly handle: string;
+  readonly isWhisper: boolean;
+}
+
+/**
+ * Extracts `@handle` (public ping) and `@handle!` (whisper) mentions from message text,
+ * skipping fenced code blocks and email addresses.
+ */
+export function parseChannelMentions(body: string): ReadonlyArray<ParsedMention> {
+  const withoutCodeFences = body.replace(/```[\s\S]*?```/g, " ");
+  const regex = /(?:^|[\s([{"'])@([a-zA-Z0-9][a-zA-Z0-9_-]*)(!)?/g;
+  const seen = new Map<string, boolean>();
+  for (const match of withoutCodeFences.matchAll(regex)) {
+    const rawHandle = match[1];
+    if (!rawHandle) continue;
+    const handle = normalizeAgentHandle(rawHandle);
+    if (!handle) continue;
+    const isWhisper = match[2] === "!";
+    // If mentioned both with and without !, whisper wins for safety
+    seen.set(handle, (seen.get(handle) ?? false) || isWhisper);
+  }
+  return Array.from(seen.entries()).map(([handle, isWhisper]) => ({ handle, isWhisper }));
+}
+
+export interface ChannelOrchestratorServiceShape {
+  readonly listChannels: (filter?: {
+    readonly kind?: J3ChannelKind;
+    readonly parentChannelId?: string;
+  }) => Effect.Effect<ReadonlyArray<J3Channel>, J3OperationError>;
+  readonly getChannel: (channelId: string) => Effect.Effect<J3Channel | null, J3OperationError>;
+  readonly createChannel: (
+    input: J3CreateChannelInput,
+  ) => Effect.Effect<J3Channel, J3OperationError>;
+  readonly listMembers: (
+    channelId: string,
+  ) => Effect.Effect<ReadonlyArray<J3ChannelMember>, J3OperationError>;
+  readonly addMember: (
+    input: J3AddChannelMemberInput,
+  ) => Effect.Effect<J3ChannelMember, J3OperationError>;
+  readonly joinChannel: (channelId: string) => Effect.Effect<J3Channel, J3OperationError>;
+  readonly listMessages: (
+    channelId: string,
+    viewerId?: string,
+  ) => Effect.Effect<ReadonlyArray<J3ChannelMessage>, J3OperationError>;
+  readonly postMessage: (
+    input: J3PostChannelMessageInput,
+  ) => Effect.Effect<J3PostChannelMessageResult, J3OperationError>;
+  readonly broadcastWhisper: (
+    messageId: string,
+  ) => Effect.Effect<J3ChannelMessage, J3OperationError>;
+  readonly spawnSubchat: (input: J3SpawnSubchatInput) => Effect.Effect<J3Channel, J3OperationError>;
+  readonly compileAgentDelta: (
+    channelId: string,
+    agentId: string,
+  ) => Effect.Effect<J3AgentDeltaDigest, J3OperationError>;
+  readonly advanceAgentCursor: (
+    channelId: string,
+    agentId: string,
+    lastSeenMessageId: string,
+  ) => Effect.Effect<void, J3OperationError>;
+  readonly updateDelegationPolicy: (
+    channelId: string,
+    policy: J3DelegationPolicy,
+  ) => Effect.Effect<J3Channel, J3OperationError>;
+  readonly selfRenameChannel: (
+    channelId: string,
+    newName: string,
+  ) => Effect.Effect<J3Channel, J3OperationError>;
+}
+
+export class ChannelOrchestratorService extends Context.Service<
+  ChannelOrchestratorService,
+  ChannelOrchestratorServiceShape
+>()("j3/ChannelOrchestratorService") {}
+
+interface ChannelRow {
+  readonly id: string;
+  readonly kind: J3ChannelKind;
+  readonly parent_channel_id: string | null;
+  readonly t3_thread_id: string | null;
+  readonly project_id: string | null;
+  readonly title: string;
+  readonly previous_name: string | null;
+  readonly delegation_policy_json: string | null;
+  readonly ping_by_default: number;
+  readonly user_joined: number;
+  readonly default_agent_id: string | null;
+  readonly max_agent_hops: number;
+  readonly memory_tree_id: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+interface MemberRow {
+  readonly channel_id: string;
+  readonly member_kind: "user" | "agent";
+  readonly member_id: string;
+  readonly ambient_mode: "passive" | "active";
+  readonly last_seen_message_id: string | null;
+}
+
+interface MessageRow {
+  readonly id: string;
+  readonly seq: number;
+  readonly channel_id: string;
+  readonly sender_kind: "user" | "agent" | "system";
+  readonly sender_id: string;
+  readonly body: string;
+  readonly delivery_mode: J3DeliveryMode;
+  readonly target_agent_ids_json: string;
+  readonly visible_to_json: string | null;
+  readonly broadcasted_at: string | null;
+  readonly hop_count: number;
+  readonly collapsed_into_ref: string | null;
+  readonly created_at: string;
+}
+
+const parseStringArray = (json: string | null): ReadonlyArray<string> | null => {
+  if (json === null) return null;
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === "string") : [];
+  } catch {
+    return [];
+  }
+};
+
+const mapChannelRow = (row: ChannelRow): J3Channel => ({
+  id: row.id,
+  kind: row.kind,
+  parentChannelId: row.parent_channel_id,
+  t3ThreadId: row.t3_thread_id,
+  projectId: row.project_id,
+  title: row.title,
+  previousName: row.previous_name ?? null,
+  delegationPolicyJson: row.delegation_policy_json ?? null,
+  pingByDefault: row.ping_by_default === 1,
+  userJoined: row.user_joined === 1,
+  defaultAgentId: row.default_agent_id,
+  maxAgentHops: row.max_agent_hops,
+  memoryTreeId: row.memory_tree_id,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+const mapMemberRow = (row: MemberRow): J3ChannelMember => ({
+  channelId: row.channel_id,
+  memberKind: row.member_kind,
+  memberId: row.member_id,
+  ambientMode: row.ambient_mode,
+  lastSeenMessageId: row.last_seen_message_id,
+});
+
+const mapMessageRow = (row: MessageRow): J3ChannelMessage => ({
+  id: row.id,
+  seq: row.seq,
+  channelId: row.channel_id,
+  senderKind: row.sender_kind,
+  senderId: row.sender_id,
+  body: row.body,
+  deliveryMode: row.delivery_mode,
+  targetAgentIds: [...(parseStringArray(row.target_agent_ids_json) ?? [])],
+  visibleTo: parseStringArray(row.visible_to_json)
+    ? [...(parseStringArray(row.visible_to_json) ?? [])]
+    : null,
+  broadcastedAt: row.broadcasted_at,
+  hopCount: row.hop_count,
+  collapsedIntoRef: row.collapsed_into_ref,
+  createdAt: row.created_at,
+});
+
+const isVisibleToViewer = (message: J3ChannelMessage, viewerId: string | undefined): boolean => {
+  if (!viewerId) return true;
+  if (message.visibleTo === null) return true;
+  return message.visibleTo.includes(viewerId) || message.senderId === viewerId;
+};
+
+const toOpError = (prefix: string) => (cause: unknown) =>
+  new J3OperationError({
+    message: `${prefix}: ${cause instanceof Error ? cause.message : String(cause)}`,
+  });
+
+export const layer = Layer.effect(
+  ChannelOrchestratorService,
+  Effect.gen(function* () {
+    const { sql } = yield* J3Database;
+    const agents = yield* AgentRegistryService;
+    const inbox = yield* InboxActivityService;
+
+    const listChannels: ChannelOrchestratorServiceShape["listChannels"] = (filter) =>
+      (filter?.parentChannelId
+        ? sql<ChannelRow>`
+            SELECT * FROM j3_channels
+            WHERE parent_channel_id = ${filter.parentChannelId}
+            ORDER BY updated_at DESC
+          `
+        : filter?.kind
+          ? sql<ChannelRow>`
+              SELECT * FROM j3_channels
+              WHERE kind = ${filter.kind}
+              ORDER BY updated_at DESC
+            `
+          : sql<ChannelRow>`
+              SELECT * FROM j3_channels
+              WHERE kind != 'scratch'
+              ORDER BY updated_at DESC
+            `
+      ).pipe(
+        Effect.map((rows) => rows.map(mapChannelRow)),
+        Effect.mapError(toOpError("Failed to list channels")),
+      );
+
+    const getChannel: ChannelOrchestratorServiceShape["getChannel"] = (channelId) =>
+      sql<ChannelRow>`SELECT * FROM j3_channels WHERE id = ${channelId} LIMIT 1`.pipe(
+        Effect.map((rows) => (rows[0] ? mapChannelRow(rows[0]) : null)),
+        Effect.mapError(toOpError("Failed to get channel")),
+      );
+
+    const listMembers: ChannelOrchestratorServiceShape["listMembers"] = (channelId) =>
+      sql<MemberRow>`
+        SELECT * FROM j3_channel_members WHERE channel_id = ${channelId}
+      `.pipe(
+        Effect.map((rows) => rows.map(mapMemberRow)),
+        Effect.mapError(toOpError("Failed to list channel members")),
+      );
+
+    const addMember: ChannelOrchestratorServiceShape["addMember"] = (input) =>
+      Effect.gen(function* () {
+        const ambientMode = input.ambientMode ?? "passive";
+        yield* sql`
+          INSERT INTO j3_channel_members (
+            channel_id, member_kind, member_id, ambient_mode, last_seen_message_id
+          ) VALUES (
+            ${input.channelId}, ${input.memberKind}, ${input.memberId}, ${ambientMode}, NULL
+          )
+          ON CONFLICT(channel_id, member_kind, member_id)
+          DO UPDATE SET ambient_mode = excluded.ambient_mode
+        `.pipe(Effect.mapError(toOpError("Failed to add channel member")));
+
+        return {
+          channelId: input.channelId,
+          memberKind: input.memberKind,
+          memberId: input.memberId,
+          ambientMode,
+          lastSeenMessageId: null,
+        };
+      });
+
+    const createChannel: ChannelOrchestratorServiceShape["createChannel"] = (input) =>
+      Effect.gen(function* () {
+        const id = `chan_${NodeCrypto.randomUUID().slice(0, 12)}`;
+        const now = new Date().toISOString();
+        const pingByDefault = input.pingByDefault ?? input.kind === "direct";
+        const userJoined = input.userJoined ?? input.kind !== "subagent";
+        const maxAgentHops = Math.max(1, Math.floor(input.maxAgentHops ?? 5));
+        const memoryTreeId = `mem_chan_${id}`;
+        const defaultAgentId = input.defaultAgentId ?? input.agentIds?.[0] ?? null;
+
+        yield* sql`
+          INSERT INTO j3_channels (
+            id, kind, parent_channel_id, t3_thread_id, project_id,
+            title, ping_by_default, user_joined, default_agent_id,
+            max_agent_hops, memory_tree_id, created_at, updated_at
+          ) VALUES (
+            ${id}, ${input.kind}, ${input.parentChannelId ?? null},
+            ${input.t3ThreadId ?? null}, ${input.projectId ?? null},
+            ${input.title}, ${pingByDefault ? 1 : 0}, ${userJoined ? 1 : 0},
+            ${defaultAgentId}, ${maxAgentHops}, ${memoryTreeId}, ${now}, ${now}
+          )
+        `.pipe(Effect.mapError(toOpError("Failed to create channel")));
+
+        if (userJoined) {
+          yield* addMember({ channelId: id, memberKind: "user", memberId: "user" });
+        }
+        for (const agentId of input.agentIds ?? []) {
+          yield* addMember({ channelId: id, memberKind: "agent", memberId: agentId });
+        }
+
+        return {
+          id,
+          kind: input.kind,
+          parentChannelId: input.parentChannelId ?? null,
+          t3ThreadId: input.t3ThreadId ?? null,
+          projectId: input.projectId ?? null,
+          title: input.title,
+          pingByDefault,
+          userJoined,
+          defaultAgentId,
+          maxAgentHops,
+          memoryTreeId,
+          createdAt: now,
+          updatedAt: now,
+        };
+      });
+
+    const joinChannel: ChannelOrchestratorServiceShape["joinChannel"] = (channelId) =>
+      Effect.gen(function* () {
+        const existing = yield* getChannel(channelId);
+        if (!existing) {
+          return yield* new J3OperationError({ message: `Channel not found: ${channelId}` });
+        }
+        const now = new Date().toISOString();
+        yield* sql`
+          UPDATE j3_channels SET user_joined = 1, updated_at = ${now} WHERE id = ${channelId}
+        `.pipe(Effect.mapError(toOpError("Failed to join channel")));
+        yield* addMember({ channelId, memberKind: "user", memberId: "user" });
+        return { ...existing, userJoined: true, updatedAt: now };
+      });
+
+    const listMessages: ChannelOrchestratorServiceShape["listMessages"] = (channelId, viewerId) =>
+      sql<MessageRow>`
+        SELECT * FROM j3_messages
+        WHERE channel_id = ${channelId}
+        ORDER BY seq ASC
+      `.pipe(
+        Effect.map((rows) =>
+          rows.map(mapMessageRow).filter((msg) => isVisibleToViewer(msg, viewerId)),
+        ),
+        Effect.mapError(toOpError("Failed to list channel messages")),
+      );
+
+    const postMessage: ChannelOrchestratorServiceShape["postMessage"] = (input) =>
+      Effect.gen(function* () {
+        const channel = yield* getChannel(input.channelId);
+        if (!channel) {
+          return yield* new J3OperationError({ message: `Channel not found: ${input.channelId}` });
+        }
+
+        const senderKind = input.senderKind ?? "user";
+        const senderId = input.senderId ?? "user";
+
+        if (senderKind === "user" && !channel.userJoined) {
+          return yield* new J3OperationError({
+            message: "Join this subagent inner chat before sending messages.",
+          });
+        }
+
+        const members = yield* listMembers(input.channelId);
+        const agentMembers = members.filter((m) => m.memberKind === "agent");
+        const memberAgentIds = new Set(agentMembers.map((m) => m.memberId));
+        const allRegisteredAgents = yield* agents.listAgents();
+        // Only resolve @mentions against bots that are actually members of this channel.
+        const channelAgents = allRegisteredAgents.filter((a) => memberAgentIds.has(a.id));
+        const agentByHandle = new Map(channelAgents.map((a) => [a.name.toLowerCase(), a]));
+        const agentById = new Map(channelAgents.map((a) => [a.id, a]));
+
+        const parsedMentions = parseChannelMentions(input.body);
+        const resolvedTargets = new Set<string>(
+          (input.targetAgentIds ?? []).filter((id) => id === "user" || memberAgentIds.has(id)),
+        );
+        let hasWhisperMention = false;
+
+        for (const mention of parsedMentions) {
+          if (mention.handle === "all") {
+            for (const m of agentMembers) resolvedTargets.add(m.memberId);
+            if (mention.isWhisper) hasWhisperMention = true;
+            continue;
+          }
+          const byHandle = agentByHandle.get(mention.handle);
+          const byId = agentById.get(mention.handle);
+          const matchedId = byHandle?.id ?? byId?.id;
+          if (matchedId) {
+            resolvedTargets.add(matchedId);
+            if (mention.isWhisper) hasWhisperMention = true;
+          }
+        }
+
+        // Remove self-ping if an agent mentions itself
+        if (senderKind === "agent") {
+          resolvedTargets.delete(senderId);
+        }
+
+        let deliveryMode: J3DeliveryMode;
+        if (input.deliveryMode) {
+          deliveryMode = input.deliveryMode;
+        } else if (hasWhisperMention && resolvedTargets.size > 0) {
+          deliveryMode = "whisper";
+        } else if (resolvedTargets.size > 0) {
+          deliveryMode = "ping";
+        } else if (channel.pingByDefault && senderKind === "user") {
+          deliveryMode = "ping";
+          const fallbackTarget = channel.defaultAgentId ?? agentMembers[0]?.memberId;
+          if (fallbackTarget) resolvedTargets.add(fallbackTarget);
+        } else {
+          deliveryMode = "ambient";
+        }
+
+        const targetAgentIds = Array.from(resolvedTargets);
+        const visibleTo =
+          deliveryMode === "whisper" ? Array.from(new Set([senderId, ...targetAgentIds])) : null;
+
+        const hopCount = senderKind === "agent" ? Math.max(0, Math.floor(input.hopCount ?? 1)) : 0;
+
+        const id = `msg_${NodeCrypto.randomUUID().slice(0, 12)}`;
+        const now = new Date().toISOString();
+        const maxRows = yield* sql<{ readonly max_seq: number | null }>`
+          SELECT MAX(seq) AS max_seq FROM j3_messages WHERE channel_id = ${input.channelId}
+        `.pipe(Effect.mapError(toOpError("Failed to compute message sequence")));
+        const nextSeq = (maxRows[0]?.max_seq ?? 0) + 1;
+
+        yield* sql`
+          INSERT INTO j3_messages (
+            id, seq, channel_id, sender_kind, sender_id, body,
+            delivery_mode, target_agent_ids_json, visible_to_json,
+            broadcasted_at, hop_count, collapsed_into_ref, created_at
+          ) VALUES (
+            ${id}, ${nextSeq}, ${input.channelId}, ${senderKind}, ${senderId}, ${input.body},
+            ${deliveryMode}, ${JSON.stringify(targetAgentIds)},
+            ${visibleTo ? JSON.stringify(visibleTo) : null},
+            NULL, ${hopCount}, NULL, ${now}
+          )
+        `.pipe(Effect.mapError(toOpError("Failed to insert channel message")));
+
+        yield* sql`
+          UPDATE j3_channels SET updated_at = ${now} WHERE id = ${input.channelId}
+        `.pipe(Effect.mapError(toOpError("Failed to update channel timestamp")));
+
+        // Advance the sending agent's own cursor so it never re-reads its own message as unread.
+        if (senderKind === "agent" && memberAgentIds.has(senderId)) {
+          yield* sql`
+            UPDATE j3_channel_members
+            SET last_seen_message_id = ${id}
+            WHERE channel_id = ${input.channelId} AND member_kind = 'agent' AND member_id = ${senderId}
+          `.pipe(Effect.mapError(toOpError("Failed to advance sender cursor")));
+        }
+
+        let wakeAgentIds: Array<string> = [];
+        if (deliveryMode === "ping" || deliveryMode === "whisper") {
+          wakeAgentIds = [...targetAgentIds];
+        } else {
+          // Ambient: 0-token passive by default; only wake opt-in 'active' watchers
+          wakeAgentIds = agentMembers
+            .filter((m) => m.ambientMode === "active" && m.memberId !== senderId)
+            .map((m) => m.memberId);
+        }
+
+        let escalatedToInbox = false;
+        if (senderKind === "agent" && wakeAgentIds.length > 0 && hopCount >= channel.maxAgentHops) {
+          wakeAgentIds = [];
+          escalatedToInbox = true;
+          yield* inbox.pingUserInbox({
+            channelId: channel.id,
+            messageId: id,
+            agentId: senderId,
+            summary: `Agent ping chain paused after ${hopCount} hops in "${channel.title}" — review needed.`,
+          });
+        }
+
+        const message: J3ChannelMessage = {
+          id,
+          seq: nextSeq,
+          channelId: input.channelId,
+          senderKind,
+          senderId,
+          body: input.body,
+          deliveryMode,
+          targetAgentIds,
+          visibleTo,
+          broadcastedAt: null,
+          hopCount,
+          collapsedIntoRef: null,
+          createdAt: now,
+        };
+
+        return { message, wakeAgentIds, escalatedToInbox };
+      });
+
+    const broadcastWhisper: ChannelOrchestratorServiceShape["broadcastWhisper"] = (messageId) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<MessageRow>`
+          SELECT * FROM j3_messages WHERE id = ${messageId} LIMIT 1
+        `.pipe(Effect.mapError(toOpError("Failed to load message for broadcast")));
+        const existing = rows[0];
+        if (!existing) {
+          return yield* new J3OperationError({ message: `Message not found: ${messageId}` });
+        }
+        const now = new Date().toISOString();
+        yield* sql`
+          UPDATE j3_messages
+          SET visible_to_json = NULL,
+              broadcasted_at = ${now}
+          WHERE id = ${messageId}
+        `.pipe(Effect.mapError(toOpError("Failed to broadcast whisper")));
+
+        yield* inbox.recordActivity({
+          channelId: existing.channel_id,
+          actor: "user",
+          eventType: "whisper_broadcast",
+          summary: `Shared whisper message #${existing.seq} with the full channel.`,
+        });
+
+        return {
+          ...mapMessageRow(existing),
+          visibleTo: null,
+          broadcastedAt: now,
+        };
+      });
+
+    const spawnSubchat: ChannelOrchestratorServiceShape["spawnSubchat"] = (input) =>
+      Effect.gen(function* () {
+        const channel = yield* createChannel({
+          kind: "subagent",
+          title: input.title,
+          parentChannelId: input.parentChannelId,
+          pingByDefault: false,
+          userJoined: false,
+          agentIds: [...input.agentIds],
+        });
+
+        if (input.initialPrompt) {
+          yield* postMessage({
+            channelId: channel.id,
+            body: input.initialPrompt,
+            senderKind: input.creatorAgentId ? "agent" : "system",
+            senderId: input.creatorAgentId ?? "system",
+            deliveryMode: "ping",
+            targetAgentIds: [...input.agentIds],
+            hopCount: 1,
+          });
+        }
+
+        yield* inbox.recordActivity({
+          channelId: input.parentChannelId,
+          actor: input.creatorAgentId ?? "system",
+          eventType: "subchat_spawned",
+          summary: `Spawned subagent inner chat "${input.title}"`,
+          refUri: `chan:${channel.id}`,
+        });
+
+        return channel;
+      });
+
+    const compileAgentDelta: ChannelOrchestratorServiceShape["compileAgentDelta"] = (
+      channelId,
+      agentId,
+    ) =>
+      Effect.gen(function* () {
+        const memberRows = yield* sql<MemberRow>`
+          SELECT * FROM j3_channel_members
+          WHERE channel_id = ${channelId} AND member_kind = 'agent' AND member_id = ${agentId}
+          LIMIT 1
+        `.pipe(Effect.mapError(toOpError("Failed to read agent cursor")));
+
+        const lastSeenId = memberRows[0]?.last_seen_message_id ?? null;
+        let lastSeenSeq = 0;
+        let lastSeenCreatedAt = "";
+
+        if (lastSeenId) {
+          const seenRows = yield* sql<{ readonly seq: number; readonly created_at: string }>`
+            SELECT seq, created_at FROM j3_messages WHERE id = ${lastSeenId} LIMIT 1
+          `.pipe(Effect.mapError(toOpError("Failed to resolve cursor sequence")));
+          if (seenRows[0]) {
+            lastSeenSeq = seenRows[0].seq;
+            lastSeenCreatedAt = seenRows[0].created_at;
+          }
+        }
+
+        const allRows = yield* sql<MessageRow>`
+          SELECT * FROM j3_messages
+          WHERE channel_id = ${channelId}
+          ORDER BY seq ASC
+        `.pipe(Effect.mapError(toOpError("Failed to load messages for delta digest")));
+
+        const entries: Array<J3AgentDeltaEntry> = [];
+        let latestSeq = lastSeenSeq;
+
+        for (const row of allRows) {
+          const msg = mapMessageRow(row);
+          if (!isVisibleToViewer(msg, agentId)) continue;
+          if (msg.senderKind === "agent" && msg.senderId === agentId) continue;
+
+          const isNewBySeq = msg.seq > lastSeenSeq;
+          const isNewlyBroadcastedWhisper =
+            msg.broadcastedAt !== null &&
+            lastSeenCreatedAt !== "" &&
+            msg.broadcastedAt > lastSeenCreatedAt &&
+            msg.seq <= lastSeenSeq;
+
+          if (!isNewBySeq && !isNewlyBroadcastedWhisper) continue;
+
+          const tag: J3AgentDeltaEntry["tag"] =
+            msg.broadcastedAt !== null ? "shared_whisper" : msg.deliveryMode;
+
+          entries.push({
+            messageId: msg.id,
+            seq: msg.seq,
+            senderId: msg.senderId,
+            tag,
+            body: msg.body,
+            createdAt: msg.createdAt,
+          });
+          if (msg.seq > latestSeq) latestSeq = msg.seq;
+        }
+
+        const formattedPromptPrefix =
+          entries.length === 0
+            ? ""
+            : [
+                `[Channel delta: ${entries.length} unseen message(s)]`,
+                ...entries.map((e) => `#${e.seq} [${e.tag}] ${e.senderId}: ${e.body}`),
+              ].join("\n");
+
+        return {
+          channelId,
+          agentId,
+          entries,
+          latestSeq,
+          formattedPromptPrefix,
+        };
+      });
+
+    const advanceAgentCursor: ChannelOrchestratorServiceShape["advanceAgentCursor"] = (
+      channelId,
+      agentId,
+      lastSeenMessageId,
+    ) =>
+      sql`
+        UPDATE j3_channel_members
+        SET last_seen_message_id = ${lastSeenMessageId}
+        WHERE channel_id = ${channelId} AND member_kind = 'agent' AND member_id = ${agentId}
+      `.pipe(Effect.asVoid, Effect.mapError(toOpError("Failed to advance agent read cursor")));
+
+    const updateDelegationPolicy: ChannelOrchestratorServiceShape["updateDelegationPolicy"] = (
+      channelId,
+      policy,
+    ) =>
+      Effect.gen(function* () {
+        const existing = yield* getChannel(channelId);
+        if (!existing) {
+          return yield* new J3OperationError({ message: `Channel not found: ${channelId}` });
+        }
+        const policyJson = JSON.stringify(policy);
+        const now = new Date().toISOString();
+        yield* sql`
+          UPDATE j3_channels
+          SET delegation_policy_json = ${policyJson}, updated_at = ${now}
+          WHERE id = ${channelId}
+        `.pipe(Effect.mapError(toOpError("Failed to update channel delegation policy")));
+        return { ...existing, delegationPolicyJson: policyJson, updatedAt: now };
+      });
+
+    const selfRenameChannel: ChannelOrchestratorServiceShape["selfRenameChannel"] = (
+      channelId,
+      newName,
+    ) =>
+      Effect.gen(function* () {
+        const existing = yield* getChannel(channelId);
+        if (!existing) {
+          return yield* new J3OperationError({ message: `Channel not found: ${channelId}` });
+        }
+        const kebab = normalizeAgentHandle(newName);
+        if (!kebab) {
+          return yield* new J3OperationError({ message: "Channel name must be valid kebab-case" });
+        }
+        const now = new Date().toISOString();
+        const prevName =
+          kebab !== existing.title ? existing.title : (existing.previousName ?? null);
+        yield* sql`
+          UPDATE j3_channels
+          SET title = ${kebab}, previous_name = ${prevName}, updated_at = ${now}
+          WHERE id = ${channelId}
+        `.pipe(Effect.mapError(toOpError("Failed to rename channel")));
+        return { ...existing, title: kebab, previousName: prevName, updatedAt: now };
+      });
+
+    return {
+      listChannels,
+      getChannel,
+      createChannel,
+      listMembers,
+      addMember,
+      joinChannel,
+      listMessages,
+      postMessage,
+      broadcastWhisper,
+      spawnSubchat,
+      compileAgentDelta,
+      advanceAgentCursor,
+      updateDelegationPolicy,
+      selfRenameChannel,
+    };
+  }),
+);

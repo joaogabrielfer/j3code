@@ -247,6 +247,13 @@ const handlers = {
     () => [],
     (input) =>
       Effect.gen(function* () {
+        if (input.projectId !== undefined && input.environmentId === undefined) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message:
+              "Use `thread_move_project` to move a thread to a local project on this machine. `t3_thread_handoff` is only for moving a thread to another machine (pass `environmentId`).",
+          });
+        }
         const scope = yield* McpInvocationContext.McpInvocationContext;
         const handoff = yield* ThreadHandoff.ThreadHandoff;
         // An agent only asks: the user confirms in the thread and picks the machine.

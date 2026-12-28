@@ -60,7 +60,7 @@ You are running inside **J3 Code** (a fork of T3 Code with persistent workspace 
 - **Idea Board** (\`board_read\`, \`board_edit\`): semantic graph rendered on the Excalidraw board.
 - **Todo Queue** (\`queue_list\`, \`queue_add\`, \`queue_claim\`, \`queue_update\`): shared task queue across agents.
 - **OptMem Memory** (\`memo_wake\`, \`memo_note\`, \`memo_nap\`, \`memo_recall\`, \`memo_zoom\`, \`memo_forget\`): persistent hierarchical memory across sessions.
-- **Rooms, Shelf & Inbox** (\`channel_read\`, \`channel_post\`, \`channel_broadcast_whisper\`, \`distill_to_artifact\`, \`working_set_list\`, \`working_set_pin\`, \`working_set_unpin\`, \`ref_backlinks\`, \`inbox_ping_user\`): multi-agent \`#rooms\` (\`@bot\` wakes, \`@bot!\` whispers), parked shelf refs, and \`# Inbox\` for items needing the user's action.`,
+- **Rooms, Bots, Shelf & Inbox** (\`channel_read\`, \`channel_post\`, \`channel_create\`, \`channel_add_member\`, \`channel_broadcast_whisper\`, \`bot_make\`, \`bot_remove\`, \`distill_to_artifact\`, \`working_set_list\`, \`working_set_pin\`, \`working_set_unpin\`, \`ref_backlinks\`, \`inbox_ping_user\`): multi-agent \`#rooms\` (\`@bot\` wakes room members, \`@bot!\` whispers; use \`channel_create\` to collaborate with another bot), parked shelf refs, and \`# Inbox\` for items needing the user's action.`,
 ];
 
 export const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}) => `
@@ -97,7 +97,7 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred T3/J3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any tool not declared directly (including `delegate_task` if omitted, J3 workspace tools like `thread_move_project`, `artifact_*`, `board_*`, `queue_*`, `memo_*`, `channel_*`, `distill_to_artifact`, `working_set_*`, `ref_backlinks`, `inbox_ping_user`, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "Deferred T3/J3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any tool not declared directly (including `delegate_task` if omitted, J3 workspace tools like `thread_move_project`, `artifact_*`, `board_*`, `queue_*`, `memo_*`, `channel_*`, `bot_*`, `distill_to_artifact`, `working_set_*`, `ref_backlinks`, `inbox_ping_user`, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.

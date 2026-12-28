@@ -7,6 +7,7 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { AgentRegistryService } from "../../../j3/AgentRegistryService.ts";
 import { ArtifactService, artifactRefUri } from "../../../j3/ArtifactService.ts";
 import { ChannelOrchestratorService } from "../../../j3/ChannelOrchestratorService.ts";
 import { InboxActivityService } from "../../../j3/InboxActivityService.ts";
@@ -290,7 +291,17 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   memo_nap: McpToolAccess.actsAsCaller(({ lo, hi, summary, room }) =>
     Effect.gen(function* () {
       const { treeId } = yield* place(room);
-      return { nodes: yield* (yield* OptMemService).memoNap({ treeId, lo, hi, summary }) };
+      const hasSpan = lo !== undefined || hi !== undefined;
+      if (hasSpan && (lo === undefined || hi === undefined)) {
+        return yield* invalid("Pass both `lo` and `hi`, or omit both to auto-summarize.");
+      }
+      return {
+        nodes: yield* (yield* OptMemService).memoNap({
+          treeId,
+          ...(lo !== undefined && hi !== undefined ? { lo, hi } : {}),
+          ...(summary === undefined ? {} : { summary }),
+        }),
+      };
     }).pipe(failing),
   ),
   memo_forget: McpToolAccess.actsAsCaller(({ lo, hi, room }) =>
@@ -347,6 +358,76 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   channel_broadcast_whisper: McpToolAccess.actsAsCaller(({ messageId }) =>
     Effect.gen(function* () {
       yield* (yield* ChannelOrchestratorService).broadcastWhisper(messageId);
+      return { ok: true as const };
+    }).pipe(failing),
+  ),
+  channel_create: McpToolAccess.actsAsCaller(({ title, bots: requestedBots, projectId }) =>
+    Effect.gen(function* () {
+      const ownThreadId = yield* callerId;
+      const rooms = yield* RoomService;
+      const channels = yield* ChannelOrchestratorService;
+      const registry = yield* AgentRegistryService;
+      const ownBot = yield* rooms.makeBot(ownThreadId);
+      const allBots = yield* registry.listAgents();
+      const resolveBotId = (ref: string): string | null => {
+        const clean = ref.replace(/^@/, "").trim().toLowerCase();
+        const found = allBots.find(
+          (candidate) => candidate.id === ref || candidate.name.toLowerCase() === clean,
+        );
+        return found?.id ?? null;
+      };
+      const memberIds = new Set<string>([ownBot.id]);
+      for (const ref of requestedBots ?? []) {
+        const id = resolveBotId(ref);
+        if (id === null) return yield* invalid(`Unknown bot ${ref}.`);
+        memberIds.add(id);
+      }
+      const created = yield* channels.createChannel({
+        kind: "group",
+        title: title.replace(/^#/, "").trim(),
+        ...(projectId === undefined ? {} : { projectId }),
+      });
+      yield* channels.addMember({ channelId: created.id, memberKind: "user", memberId: "user" });
+      for (const memberId of memberIds) {
+        yield* channels.addMember({ channelId: created.id, memberKind: "agent", memberId });
+      }
+      return {
+        channelId: created.id,
+        title: created.title,
+        memberIds: [...memberIds],
+      };
+    }).pipe(failing),
+  ),
+  channel_add_member: McpToolAccess.actsAsCaller(({ room, bot }) =>
+    Effect.gen(function* () {
+      const ownThreadId = yield* callerId;
+      const found = yield* findRoom(ownThreadId, room);
+      const registry = yield* AgentRegistryService;
+      const allBots = yield* registry.listAgents();
+      const clean = bot.replace(/^@/, "").trim().toLowerCase();
+      const target = allBots.find(
+        (candidate) => candidate.id === bot || candidate.name.toLowerCase() === clean,
+      );
+      if (!target) return yield* invalid(`Unknown bot ${bot}.`);
+      yield* (yield* ChannelOrchestratorService).addMember({
+        channelId: found.id,
+        memberKind: "agent",
+        memberId: target.id,
+      });
+      return { ok: true as const };
+    }).pipe(failing),
+  ),
+  bot_make: McpToolAccess.actsAsCaller(({ threadId }) =>
+    Effect.gen(function* () {
+      const targetId = threadId ? String(threadId) : yield* callerId;
+      const agent = yield* (yield* RoomService).makeBot(targetId);
+      return { id: agent.id, name: agent.name };
+    }).pipe(failing),
+  ),
+  bot_remove: McpToolAccess.actsAsCaller(({ threadId }) =>
+    Effect.gen(function* () {
+      const targetId = threadId ? String(threadId) : yield* callerId;
+      yield* (yield* RoomService).removeBot(targetId);
       return { ok: true as const };
     }).pipe(failing),
   ),

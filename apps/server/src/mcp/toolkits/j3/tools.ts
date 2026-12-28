@@ -15,6 +15,7 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as AgentRegistryService from "../../../j3/AgentRegistryService.ts";
 import * as ArtifactService from "../../../j3/ArtifactService.ts";
 import * as ChannelOrchestratorService from "../../../j3/ChannelOrchestratorService.ts";
 import * as InboxActivityService from "../../../j3/InboxActivityService.ts";
@@ -34,6 +35,7 @@ const shared = {
     McpInvocationContext.McpInvocationContext,
     ThreadManagementService.ThreadManagementService,
     ThreadWorkspaceService.ThreadWorkspaceService,
+    AgentRegistryService.AgentRegistryService,
     ArtifactService.ArtifactService,
     ChannelOrchestratorService.ChannelOrchestratorService,
     InboxActivityService.InboxActivityService,
@@ -313,8 +315,14 @@ const MemoNap = writing(
   "Summarize memory",
   Tool.make("memo_nap", {
     ...shared,
-    description: "Store your summary for a span that memo_wake lists in needSummary.",
-    parameters: Schema.Struct({ ...span, summary: TrimmedNonEmptyString, room }),
+    description:
+      "Store your summary for a span that memo_wake lists in needSummary, or call with no arguments to auto-summarize all pending spans.",
+    parameters: Schema.Struct({
+      lo: Schema.optionalKey(Schema.Number),
+      hi: Schema.optionalKey(Schema.Number),
+      summary: Schema.optionalKey(TrimmedNonEmptyString),
+      room,
+    }),
     success: Schema.Struct({ nodes: Schema.Array(J3OptMemNode) }),
   }),
 );
@@ -369,6 +377,57 @@ const ChannelBroadcastWhisper = writing(
     parameters: Schema.Struct({ messageId: TrimmedNonEmptyString }),
     success: Ok,
   }),
+);
+const ChannelCreate = writing(
+  "Create a group room",
+  Tool.make("channel_create", {
+    ...shared,
+    description:
+      "Create a new #room (group channel) with you, the user, and any listed bot thread IDs or @handles as members. Use this whenever you need to collaborate with another bot.",
+    parameters: Schema.Struct({
+      title: TrimmedNonEmptyString,
+      bots: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+      projectId: Schema.optionalKey(ProjectId),
+    }),
+    success: Schema.Struct({
+      channelId: Schema.String,
+      title: Schema.String,
+      memberIds: Schema.Array(Schema.String),
+    }),
+  }),
+);
+const ChannelAddMember = writing(
+  "Add a bot to a room",
+  Tool.make("channel_add_member", {
+    ...shared,
+    description: "Add a registered bot (by thread ID or @handle) to a #room you are in.",
+    parameters: Schema.Struct({
+      room: TrimmedNonEmptyString,
+      bot: TrimmedNonEmptyString,
+    }),
+    success: Ok,
+  }),
+);
+const BotMake = writing(
+  "Register a persistent bot",
+  Tool.make("bot_make", {
+    ...shared,
+    description:
+      "Register a thread as a persistent bot so it can join #rooms and be pinged by @handle. Omit `threadId` for this thread.",
+    parameters: Schema.Struct({ threadId: Schema.optionalKey(ThreadId) }),
+    success: Schema.Struct({ id: Schema.String, name: Schema.String }),
+  }),
+);
+const BotRemove = writing(
+  "Unregister a persistent bot",
+  Tool.make("bot_remove", {
+    ...shared,
+    description:
+      "Remove persistent bot registration from a thread. Omit `threadId` for this thread.",
+    parameters: Schema.Struct({ threadId: Schema.optionalKey(ThreadId) }),
+    success: Ok,
+  }),
+  true,
 );
 const DistillToArtifact = writing(
   "Distill discussion to artifact",
@@ -486,6 +545,10 @@ export const J3Toolkit = Toolkit.make(
   ChannelRead,
   ChannelPost,
   ChannelBroadcastWhisper,
+  ChannelCreate,
+  ChannelAddMember,
+  BotMake,
+  BotRemove,
   DistillToArtifact,
   InboxPing,
   WorkingSetList,

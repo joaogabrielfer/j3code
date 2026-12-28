@@ -1,0 +1,352 @@
+// oxlint-disable effecttsgo/deterministic-keys effecttsgo/node-builtin-import effecttsgo/global-date-in-effect unicorn/require-post-message-target-origin -- J3 service namespace and channels.postMessage (not Window.postMessage).
+import {
+  CommandId,
+  J3DelegationPolicy,
+  J3OperationError,
+  MessageId,
+  ThreadId,
+  type J3Agent,
+  type J3Channel,
+  type J3PostChannelMessageInput,
+  type J3PostChannelMessageResult,
+  type J3WorkspaceSnapshot,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import * as NodeCrypto from "node:crypto";
+
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { AgentRegistryService, normalizeAgentHandle } from "./AgentRegistryService.ts";
+import { ChannelOrchestratorService } from "./ChannelOrchestratorService.ts";
+import { InboxActivityService } from "./InboxActivityService.ts";
+import { J3Database } from "./persistence/J3Database.ts";
+import { setJ3TurnContext } from "./threadContext.ts";
+
+const REPLY_TIMEOUT_MS = 30 * 60_000;
+const NO_REPLY = "NO_REPLY";
+const MAX_HANDLE = 40;
+const UNTITLED = "new-thread";
+const PROVISIONAL_NAME = /^bot-[a-z0-9]{6}$/;
+
+const decodePolicy = Schema.decodeUnknownOption(Schema.fromJsonString(J3DelegationPolicy));
+
+export const delegationPolicyText = (policy: J3DelegationPolicy): string =>
+  policy.mode === "off"
+    ? "<delegation_policy>\nWork alone in this thread: start no subagents or delegated tasks.\n</delegation_policy>"
+    : [
+        "<delegation_policy>",
+        "The user set these limits for delegated work in this thread.",
+        `- At most ${policy.maxParallel} running at once, ${policy.maxDepth} level deep.`,
+        ...(policy.defaultWorker ? [`- Use ${policy.defaultWorker} unless told otherwise.`] : []),
+        policy.isolation === "worktree"
+          ? "- Give each its own worktree."
+          : policy.isolation === "shared"
+            ? "- They share this checkout, so give each its own files."
+            : "- Choose a shared checkout or a worktree per task.",
+        policy.oversight === "review"
+          ? "- Review their work yourself before you report it."
+          : "- Their results need no separate review.",
+        policy.siblingPolicy === "auto"
+          ? `- You may start up to ${policy.maxSiblings} new top-level threads.`
+          : policy.siblingPolicy === "propose"
+            ? "- Ask before you start a new top-level thread."
+            : "- Start no new top-level threads.",
+        "</delegation_policy>",
+      ].join("\n");
+
+export const botContextText = (bot: Pick<J3Agent, "id" | "name">, named: boolean): string =>
+  [
+    "<persistent_bot>",
+    named
+      ? `You are @${bot.name}, a persistent bot. This thread is your home and stays open across tasks.`
+      : `You are a new persistent bot without a name. This thread is your home and stays open across tasks. Work out your role from what the user says, then pick a short kebab-case name for it and set it as this thread's title (t3_thread_update, threadId ${bot.id}). Do not ask the user for a name or instructions.`,
+    `A message that opens with [room] comes from a group room. Your final answer is posted there as is, so write only what the room should read. Mention @another-bot to wake it. Answer exactly ${NO_REPLY} when you have nothing to add.`,
+    "Your memory outlives this conversation: load it with memo_wake when a task starts, and keep lasting facts, decisions and preferences with memo_note.",
+    "</persistent_bot>",
+  ].join("\n");
+
+export class RoomService extends Context.Service<
+  RoomService,
+  {
+    readonly snapshot: () => Effect.Effect<J3WorkspaceSnapshot, J3OperationError>;
+    readonly makeBot: (threadId: string) => Effect.Effect<J3Agent, J3OperationError>;
+    readonly removeBot: (threadId: string) => Effect.Effect<void, J3OperationError>;
+    readonly deleteRoom: (channelId: string) => Effect.Effect<void, J3OperationError>;
+    readonly setThreadPolicy: (
+      threadId: string,
+      policy: J3DelegationPolicy,
+    ) => Effect.Effect<J3Channel, J3OperationError>;
+    readonly post: (
+      input: J3PostChannelMessageInput,
+    ) => Effect.Effect<J3PostChannelMessageResult, J3OperationError>;
+  }
+>()("j3/RoomService") {}
+
+const toOpError = (prefix: string) => (cause: unknown) =>
+  new J3OperationError({
+    message: `${prefix}: ${cause instanceof Error ? cause.message : String(cause)}`,
+  });
+
+export const layer = Layer.effect(
+  RoomService,
+  Effect.gen(function* () {
+    const { sql } = yield* J3Database;
+    const agents = yield* AgentRegistryService;
+    const channels = yield* ChannelOrchestratorService;
+    const inbox = yield* InboxActivityService;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const fork = yield* FiberSet.makeRuntime<never>();
+    const thinking = new Map<string, Set<string>>();
+
+    const readShell = (threadId: string) =>
+      threads.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null));
+
+    const refreshContext = Effect.fn("RoomService.refreshContext")(function* (threadId: string) {
+      const bot = (yield* agents.listAgents()).find((agent) => agent.id === threadId);
+      const rows = yield* sql<{ readonly policy: string | null }>`
+        SELECT delegation_policy_json AS policy FROM j3_channels
+        WHERE t3_thread_id = ${threadId} AND delegation_policy_json IS NOT NULL LIMIT 1
+      `.pipe(Effect.mapError(toOpError("Failed to read the thread's policy")));
+      const policy = decodePolicy(rows[0]?.policy);
+      setJ3TurnContext(
+        threadId,
+        [
+          bot ? botContextText(bot, !PROVISIONAL_NAME.test(bot.name)) : "",
+          policy._tag === "Some" ? delegationPolicyText(policy.value) : "",
+        ]
+          .filter((part) => part !== "")
+          .join("\n\n"),
+      );
+    });
+
+    /** A bot answers to its thread's title, first the generated one, then the name it picks. */
+    const syncBots = Effect.fn("RoomService.syncBots")(function* () {
+      const known = yield* agents.listAgents();
+      const taken = new Set(known.map((agent) => agent.name));
+      const bots: J3Agent[] = [];
+      for (const agent of known) {
+        const shell = yield* readShell(agent.id);
+        // Rows from before bots were threads have no thread to answer from.
+        if (shell === null) continue;
+        const name = normalizeAgentHandle(shell.title.slice(0, MAX_HANDLE));
+        // Its first turn is told to pick a name, so a generated title waits until that ends.
+        const choosing =
+          PROVISIONAL_NAME.test(agent.name) &&
+          name !== shell.title.trim() &&
+          (shell.latestRunId === null || shell.activeRunId !== null);
+        if (name === "" || name === UNTITLED || choosing || taken.has(name)) {
+          bots.push(agent);
+          continue;
+        }
+        taken.delete(agent.name);
+        taken.add(name);
+        bots.push(yield* agents.updateAgent({ id: agent.id, name }));
+        yield* refreshContext(agent.id);
+      }
+      return bots;
+    });
+
+    const wake: (input: {
+      readonly room: J3Channel;
+      readonly botId: string;
+      readonly hopCount: number;
+    }) => Effect.Effect<void, J3OperationError> = Effect.fn("RoomService.wake")(function* ({
+      room,
+      botId,
+      hopCount,
+    }) {
+      const shell = yield* readShell(botId);
+      if (shell === null) {
+        return yield* new J3OperationError({ message: "This bot's thread no longer exists." });
+      }
+      const [delta, bots] = yield* Effect.all([
+        channels.compileAgentDelta(room.id, botId),
+        agents.listAgents(),
+      ]);
+      const latest = delta.entries.at(-1);
+      if (latest === undefined) return;
+      const nameOf = (senderId: string) => {
+        const bot = bots.find((candidate) => candidate.id === senderId);
+        return bot ? `@${bot.name}` : senderId;
+      };
+      const text = [
+        `[room] #${room.title}, ${delta.entries.length} unread`,
+        ...delta.entries.map(
+          (entry) =>
+            `${nameOf(entry.senderId)}${entry.tag === "ambient" ? "" : ` (${entry.tag})`}: ${entry.body}`,
+        ),
+      ].join("\n\n");
+      const target = { projectId: shell.projectId, threadId: shell.id };
+      const wakeStartedAt = DateTime.formatIso(yield* DateTime.now);
+      const sent = yield* threads
+        .sendToThread({
+          ...target,
+          commandId: CommandId.make(`j3-room:${latest.messageId}:${botId}`),
+          messageId: MessageId.make(NodeCrypto.randomUUID()),
+          text,
+          attachments: [],
+          mode: "queue",
+          createdBy: "user",
+          creationSource: "server",
+        })
+        .pipe(Effect.mapError(toOpError("Could not reach the bot")));
+      yield* channels.advanceAgentCursor(room.id, botId, latest.messageId);
+      const { run, timedOut } = yield* threads
+        .waitForThread({ ...target, runId: sent.run.id, timeoutMs: REPLY_TIMEOUT_MS })
+        .pipe(Effect.mapError(toOpError("Lost track of the bot's answer")));
+      if (run === null || timedOut || run.status !== "completed") {
+        return yield* new J3OperationError({
+          message: timedOut ? "The bot is still working." : "The bot stopped before it answered.",
+        });
+      }
+      const { messages } = yield* threads
+        .getProjectThreadRecords(target, ["messages"], { runIds: [run.id] })
+        .pipe(Effect.mapError(toOpError("Could not read the bot's answer")));
+      const answer = messages
+        .filter((message) => message.role === "assistant")
+        .at(-1)
+        ?.text.trim();
+      if (!answer || answer === NO_REPLY) return;
+      const whisper = delta.entries.some((entry) => entry.tag === "whisper");
+      // If the bot already called channel_post in this room during the run, post its final
+      // summary as ambient so prose @mentions do not double-wake bots it already pinged.
+      const postedDuringRun = (yield* channels.listMessages(room.id, botId)).some(
+        (m) => m.senderKind === "agent" && m.senderId === botId && m.createdAt >= wakeStartedAt,
+      );
+      yield* post({
+        channelId: room.id,
+        body: answer,
+        senderKind: "agent",
+        senderId: botId,
+        hopCount: hopCount + 1,
+        // A whisper's answer stays between the two of them until the user shares it.
+        ...(whisper
+          ? { deliveryMode: "whisper" as const, targetAgentIds: ["user"] }
+          : postedDuringRun
+            ? { deliveryMode: "ambient" as const }
+            : {}),
+      });
+    });
+
+    const post = Effect.fn("RoomService.post")(function* (input: J3PostChannelMessageInput) {
+      yield* syncBots();
+      const room = yield* channels.getChannel(input.channelId);
+      const result = yield* channels.postMessage(input);
+      if (room === null) return result;
+      for (const botId of result.wakeAgentIds) {
+        if (botId === "user") continue;
+        const active = thinking.get(room.id) ?? new Set<string>();
+        thinking.set(room.id, active.add(botId));
+        fork(
+          wake({ room, botId, hopCount: result.message.hopCount }).pipe(
+            Effect.catch((error) =>
+              channels.postMessage({
+                channelId: room.id,
+                body: error.message,
+                senderKind: "system",
+                senderId: botId,
+                deliveryMode: "ambient",
+              }),
+            ),
+            Effect.ensuring(Effect.sync(() => active.delete(botId))),
+            Effect.ignoreCause({ log: true }),
+          ),
+        );
+      }
+      return result;
+    });
+
+    const makeBot = Effect.fn("RoomService.makeBot")(function* (threadId: string) {
+      const existing = (yield* agents.listAgents()).find((agent) => agent.id === threadId);
+      if (existing) return existing;
+      const suffix = NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 6);
+      const now = new Date().toISOString();
+      yield* sql`
+        INSERT INTO j3_agents (
+          id, name, system_prompt, memory_tree_id, turn_budget_per_hour, capabilities_json, created_at
+        ) VALUES (${threadId}, ${`bot-${suffix}`}, '', ${`mem_thread_${threadId}`}, 30, '[]', ${now})
+      `.pipe(Effect.mapError(toOpError("Failed to make a bot")));
+      yield* refreshContext(threadId);
+      const bot = yield* agents.getAgent(threadId);
+      return bot ?? (yield* new J3OperationError({ message: "Failed to make a bot" }));
+    });
+
+    const removeBot = Effect.fn("RoomService.removeBot")(function* (threadId: string) {
+      yield* agents.deleteAgent(threadId);
+      yield* refreshContext(threadId);
+    });
+
+    /** Takes the room, its messages and its shelf. Artifacts and boards made there stay stored. */
+    const deleteRoom = Effect.fn("RoomService.deleteRoom")(function* (channelId: string) {
+      const room = yield* channels.getChannel(channelId);
+      if (room?.kind !== "group") {
+        return yield* new J3OperationError({ message: "This room no longer exists." });
+      }
+      yield* Effect.all([
+        sql`DELETE FROM j3_messages WHERE channel_id = ${channelId}`,
+        sql`DELETE FROM j3_channel_members WHERE channel_id = ${channelId}`,
+        sql`DELETE FROM j3_channel_working_set WHERE channel_id = ${channelId}`,
+        sql`DELETE FROM j3_inbox_items WHERE channel_id = ${channelId}`,
+        sql`DELETE FROM j3_channels WHERE id = ${channelId}`,
+      ]).pipe(sql.withTransaction, Effect.mapError(toOpError("Failed to delete the room")));
+    });
+
+    const setThreadPolicy = Effect.fn("RoomService.setThreadPolicy")(function* (
+      threadId: string,
+      policy: J3DelegationPolicy,
+    ) {
+      const existing = (yield* channels.listChannels({ kind: "direct" })).find(
+        (channel) => channel.t3ThreadId === threadId,
+      );
+      const channel =
+        existing ??
+        (yield* channels.createChannel({ kind: "direct", title: threadId, t3ThreadId: threadId }));
+      const updated = yield* channels.updateDelegationPolicy(channel.id, policy);
+      yield* refreshContext(threadId);
+      return updated;
+    });
+
+    const snapshot = Effect.fn("RoomService.snapshot")(function* () {
+      const [bots, all, unread, activity] = yield* Effect.all([
+        syncBots(),
+        channels.listChannels(),
+        inbox.listInbox("unread"),
+        inbox.listActivity(30),
+      ]);
+      const rooms = all.filter((channel) => channel.kind === "group");
+      const members = yield* Effect.forEach(rooms, (room) => channels.listMembers(room.id));
+      return {
+        bots,
+        rooms: rooms.map((channel, index) => ({
+          channel,
+          botIds: (members[index] ?? [])
+            .filter((member) => member.memberKind === "agent")
+            .map((member) => member.memberId),
+          thinkingBotIds: [...(thinking.get(channel.id) ?? [])],
+        })),
+        policies: all.flatMap((channel) =>
+          channel.t3ThreadId && channel.delegationPolicyJson
+            ? [{ threadId: channel.t3ThreadId, policyJson: channel.delegationPolicyJson }]
+            : [],
+        ),
+        inbox: unread,
+        activity,
+      };
+    });
+
+    const threadIds = yield* sql<{ readonly id: string }>`
+      SELECT id FROM j3_agents
+      UNION SELECT t3_thread_id AS id FROM j3_channels WHERE delegation_policy_json IS NOT NULL
+        AND t3_thread_id IS NOT NULL
+    `.pipe(Effect.orElseSucceed(() => []));
+    yield* Effect.forEach(threadIds, ({ id }) => refreshContext(id), { discard: true }).pipe(
+      Effect.ignore({ log: true }),
+    );
+
+    return { snapshot, makeBot, removeBot, deleteRoom, setThreadPolicy, post };
+  }),
+);
