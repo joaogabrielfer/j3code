@@ -367,7 +367,7 @@ function Message(props: {
         ) : null}
         <div
           className={cn(
-            "max-w-[80%] min-w-0 rounded-2xl px-3 py-2 text-message-foreground",
+            "max-w-[min(var(--chat-comfortable-width,46rem),85%)] min-w-0 rounded-2xl px-3 py-2 text-message-foreground",
             whispered ? "border border-dashed border-border" : "bg-message",
           )}
         >
@@ -381,7 +381,7 @@ function Message(props: {
   return (
     <li className={cn("grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-2.5", gap)}>
       {first ? <BotAvatar id={message.senderId} name={name} /> : <span />}
-      <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex max-w-(--chat-comfortable-width,46rem) min-w-0 flex-col gap-1">
         {first ? (
           <span className="flex min-h-5 items-baseline gap-2">
             <span className="truncate text-sm font-medium">@{name}</span>

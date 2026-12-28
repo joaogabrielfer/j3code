@@ -2656,12 +2656,29 @@ code {
 
 /* Chat width setting. Comfortable keeps the default --chat-content-max-width,
    which sizes the timeline lane, the composer, and ChatCanvas's width probe. */
+:root {
+  --chat-comfortable-width: 46rem;
+}
+
 :root[data-chat-width="wide"] {
   --chat-content-max-width: 72rem;
 }
 
 :root[data-chat-width="full"] {
   --chat-content-max-width: 100%;
+}
+
+/* Keep user messages right-aligned and agent messages left-aligned at comfortable width
+   while their set union fills the wide chat lane. */
+[data-timeline-row-id][data-message-role="user"] > * {
+  max-width: min(var(--chat-comfortable-width), 100%);
+  margin-inline-start: auto;
+}
+
+[data-timeline-row-id][data-message-role="assistant"] > *,
+[data-timeline-row-id][data-timeline-row-kind="assistant-meta"] > * {
+  max-width: min(var(--chat-comfortable-width), 100%);
+  margin-inline-end: auto;
 }
 
 /* HTML preview width setting. ChatCanvas measures this and never lays a
