@@ -1,11 +1,13 @@
 import { pluginForRef } from "./plugins/types";
 
 const PLUGIN_REF_BODY = "(?:art|adr|board|node|task|mem|xray):[a-zA-Z0-9][a-zA-Z0-9._/-]*";
+const CHAN_BODY = "chan:[a-zA-Z0-9][a-zA-Z0-9._-]*";
 const PROJECT_AGENT_BODY = "project:[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9_-]*";
 const PROJECT_BODY = "project:[a-zA-Z0-9][a-zA-Z0-9._-]*";
 const AGENT_BODY = "agent:[a-zA-Z0-9][a-zA-Z0-9_-]*";
 
 const J3_PLUGIN_REF_RE = new RegExp(`^${PLUGIN_REF_BODY}$`);
+const J3_CHAN_HREF_RE = /^chan:([a-zA-Z0-9][a-zA-Z0-9._-]*)$/;
 const J3_PING_HREF_RE = /^j3-ping:([a-z0-9][a-z0-9_-]*)(!?)$/i;
 const J3_AGENT_HREF_RE = /^agent:([a-z0-9][a-z0-9_-]*)$/i;
 const J3_PROJECT_AGENT_HREF_RE = /^project:([a-z0-9][a-z0-9._-]*):([a-z0-9][a-z0-9_-]*)$/i;
@@ -13,12 +15,12 @@ const J3_PROJECT_HREF_RE = /^project:([a-z0-9][a-z0-9._-]*)$/i;
 
 /** Exact match for an inline backtick code span that contains only a J3 URI. */
 const INLINE_CODE_URI_RE = new RegExp(
-  `^\`(${PLUGIN_REF_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY})\`$`,
+  `^\`(${PLUGIN_REF_BODY}|${CHAN_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY})\`$`,
 );
 
 /** Matches bare J3 URIs and active @pings outside code/links. */
 const BARE_TOKEN_RE = new RegExp(
-  `(^|[\\s([{"'*_>|])((?:${PLUGIN_REF_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY})|@([a-z0-9][a-z0-9_-]*)(!?))`,
+  `(^|[\\s([{"'*_>|])((?:${PLUGIN_REF_BODY}|${CHAN_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY})|@([a-z0-9][a-z0-9_-]*)(!?))`,
   "gi",
 );
 
@@ -27,6 +29,7 @@ const MARKDOWN_PROTECTED_SPLIT_RE = /(```[\s\S]*?```|\[[^\]]*\]\([^)\n]+\)|`[^`\
 
 export type ParsedJ3InlineHref =
   | { readonly kind: "plugin"; readonly refUri: string }
+  | { readonly kind: "channel"; readonly channelId: string }
   | { readonly kind: "ping"; readonly handle: string; readonly urgent: boolean }
   | { readonly kind: "agent"; readonly handle: string; readonly projectSlug: string | null }
   | { readonly kind: "project"; readonly projectSlug: string };
@@ -34,6 +37,10 @@ export type ParsedJ3InlineHref =
 export function parseJ3InlineHref(href: string): ParsedJ3InlineHref | null {
   if (J3_PLUGIN_REF_RE.test(href) && pluginForRef(href) !== null) {
     return { kind: "plugin", refUri: href };
+  }
+  const chan = J3_CHAN_HREF_RE.exec(href);
+  if (chan?.[1]) {
+    return { kind: "channel", channelId: chan[1] };
   }
   const ping = J3_PING_HREF_RE.exec(href);
   if (ping?.[1]) {

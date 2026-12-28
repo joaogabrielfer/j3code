@@ -263,6 +263,7 @@ export const CHAT_MARKDOWN_SANITIZE_SCHEMA = {
       "task",
       "mem",
       "xray",
+      "chan",
       "agent",
       "project",
       "j3-ping",

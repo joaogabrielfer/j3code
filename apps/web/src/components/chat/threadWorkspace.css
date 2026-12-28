@@ -70,6 +70,15 @@
 
 [data-details-stack] {
   --details-divider: 1px solid color-mix(in srgb, var(--foreground) 7%, transparent);
+  overflow-x: hidden;
+}
+
+/* Prevent slide-in drill transforms from ever showing a horizontal scrollbar at the bottom of the card. */
+[data-thread-details-card] [data-slot="scroll-area-viewport"] {
+  overflow-x: hidden !important;
+}
+[data-thread-details-card] [data-orientation="horizontal"] {
+  display: none !important;
 }
 
 /* Empty blocks stay mounted for reordering. Only visible groups count as neighbors. */
