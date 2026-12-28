@@ -16,6 +16,7 @@ import { SidebarInset } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { useDeadlinePassed } from "../hooks/useDeadline";
 import { useNewThreadHandler } from "../hooks/useHandleNewThread";
+import { useScratchProject } from "../hooks/useScratchProject";
 import {
   readProject,
   useAllEnvironmentShellsBootstrapped,
@@ -51,6 +52,7 @@ function IndexDraftLanding() {
   const primaryHasSnapshot = useEnvironmentShellHasSnapshot(primary?.environmentId ?? null);
   const connected = useConnectedEnvironmentIds();
   const handleNewThread = useNewThreadHandler();
+  const { scratchEnvironmentId, openScratchProject } = useScratchProject();
   const router = useRouter();
   // Read at effect time; this page can stay mounted while the router is already navigating away.
   const isStillOnIndex = useEffectEvent(() => router.state.location.pathname === "/");
@@ -85,29 +87,54 @@ function IndexDraftLanding() {
     waitingForPrimary && !timedOut ? null : (availableProject ?? recentProjects[0] ?? null);
   const attempt = startState.retryRequest;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- starts a draft thread in the most recent project and navigates to it while still on the index
+  const scratchTargetEnvId =
+    waitingForPrimary && !timedOut
+      ? null
+      : scratchEnvironmentId(mostRecentProject?.environmentId ?? primary?.environmentId ?? null);
+  const canStartLandingChat = scratchTargetEnvId !== null || mostRecentProject !== null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens a clean New Chat (or fallback project draft) when landing on the index
   useEffect(() => {
     // Starting a draft after the user has left would replace the page they picked.
-    if (mostRecentProject === null || startedAttemptRef.current === attempt || !isStillOnIndex()) {
-      return;
-    }
-    const projectRef = scopeProjectRef(mostRecentProject.environmentId, mostRecentProject.id);
-    if (readProject(projectRef) === null) {
+    if (!canStartLandingChat || startedAttemptRef.current === attempt || !isStillOnIndex()) {
       return;
     }
     startedAttemptRef.current = attempt;
-    void handleNewThread(projectRef, { replace: true })
-      .then((opened) => {
-        if (opened === null) {
-          setStartState((state) => ({ ...state, retryRequest: state.retryRequest + 1 }));
+    void (async () => {
+      if (scratchTargetEnvId !== null) {
+        const scratchProject = await openScratchProject(scratchTargetEnvId);
+        if (!isStillOnIndex()) return;
+        if (scratchProject !== null) {
+          const opened = await handleNewThread(
+            scopeProjectRef(scratchProject.environmentId, scratchProject.id),
+            { replace: true },
+          );
+          if (opened === null) {
+            setStartState((state) => ({ ...state, retryRequest: state.retryRequest + 1 }));
+          }
+          return;
         }
-      })
-      .catch(() => {
-        setStartState((state) => ({ ...state, failed: true }));
-      });
-  }, [attempt, handleNewThread, mostRecentProject]);
+      }
+      if (mostRecentProject === null) return;
+      const projectRef = scopeProjectRef(mostRecentProject.environmentId, mostRecentProject.id);
+      if (readProject(projectRef) === null) return;
+      const opened = await handleNewThread(projectRef, { replace: true });
+      if (opened === null) {
+        setStartState((state) => ({ ...state, retryRequest: state.retryRequest + 1 }));
+      }
+    })().catch(() => {
+      setStartState((state) => ({ ...state, failed: true }));
+    });
+  }, [
+    attempt,
+    canStartLandingChat,
+    handleNewThread,
+    mostRecentProject,
+    openScratchProject,
+    scratchTargetEnvId,
+  ]);
 
-  if (mostRecentProject !== null) {
+  if (canStartLandingChat) {
     return startState.failed ? (
       <DraftStartError
         onRetry={() => {

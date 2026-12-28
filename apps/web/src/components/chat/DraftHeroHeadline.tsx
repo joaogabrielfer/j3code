@@ -71,6 +71,7 @@ function identityKey(value: string) {
 }
 
 interface DraftHeroHeadlineProps {
+  readonly isBot?: boolean;
   readonly draftId: DraftId | null;
   readonly activeProjectRef: ScopedProjectRef | null;
   readonly activeProjectTitle: string | null;
@@ -80,6 +81,7 @@ export function DraftHeroHeadline({
   draftId,
   activeProjectRef,
   activeProjectTitle,
+  isBot = false,
 }: DraftHeroHeadlineProps) {
   const gt = useGT();
   const projects = useProjects();
@@ -170,7 +172,7 @@ export function DraftHeroHeadline({
       return group ? openProjectDraft(projectRef, { group }) : openProjectDraft(projectRef);
     }
   };
-  const startScratch = async (): Promise<boolean> => {
+  const _startScratch = async (): Promise<boolean> => {
     if (scratchTargetEnvironmentId === null || isScratchDraft) {
       return false;
     }
@@ -211,30 +213,7 @@ export function DraftHeroHeadline({
     </button>
   );
 
-  const noProjectShortcut = shortcutLabelForCommand(keybindings, "chat.newWithoutProject");
-  const orStartWithoutProject =
-    scratchWorkspaceRoot !== null && !isScratchDraft && (hasResolvedProject || canChooseProject) ? (
-      <Tooltip>
-        <TooltipTrigger
-          render={
-            <InlineButton
-              tone="muted"
-              className="pointer-events-auto"
-              onClick={() =>
-                void startScratch().then((started) => {
-                  if (started) {
-                    document.querySelector<HTMLElement>("[data-draft-project-trigger]")?.focus();
-                  }
-                })
-              }
-            />
-          }
-        >
-          <T>or start without a project</T>
-        </TooltipTrigger>
-        {noProjectShortcut ? <TooltipPopup side="bottom">{noProjectShortcut}</TooltipPopup> : null}
-      </Tooltip>
-    ) : null;
+  const orStartWithoutProject = null;
 
   if (isScratchDraft && isTriageDraftPrompt) {
     const environment = environments.find(
@@ -256,7 +235,10 @@ export function DraftHeroHeadline({
         </DraftHeroProjectHeading>
       ) : (
         <h1 className="w-full text-center font-normal text-2xl text-foreground tracking-tight sm:text-3xl">
-          {isScratchDraft ? (
+          {isBot ? (
+            // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+            <>What should this bot look after?</>
+          ) : isScratchDraft ? (
             <T>What should we work on?</T>
           ) : canChooseProject ? (
             <T>
@@ -267,9 +249,9 @@ export function DraftHeroHeadline({
           )}
         </h1>
       )}
-      {scratchWorkspaceRoot === null ? null : (
+      {scratchWorkspaceRoot === null || isScratchDraft ? null : (
         <p className="mt-2 flex h-6 w-full items-center justify-center text-sm">
-          {isScratchDraft ? projectSelector : orStartWithoutProject}
+          {orStartWithoutProject}
         </p>
       )}
       {groupName === null || !sendsToGroup ? null : (

@@ -16,7 +16,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { ChevronDownIcon, CornerLeftUpIcon } from "~/classicIcons";
+import { ChevronDownIcon, CornerLeftUpIcon, RobotIcon } from "~/classicIcons";
 import {
   memo,
   useRef,
@@ -38,6 +38,7 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import { useJ3Workspace } from "../../j3/j3Store";
 import { ProjectFavicon } from "../ProjectFavicon";
 import {
   WorkspaceBreadcrumb,
@@ -47,6 +48,7 @@ import {
 import { cn } from "~/lib/utils";
 import { textDirection } from "~/textDirection";
 import { useClientSettings } from "../../hooks/useSettings";
+import { DelegationPill } from "../../j3/DelegationPill";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -93,11 +95,13 @@ export const ChatHeader = memo(function ChatHeader({
   const gt = useGT();
   const projects = useProjects();
   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
-  const activeProjectName = activeProject
-    ? activeProject.isScratch
-      ? gt`No project`
-      : resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
-    : undefined;
+  const activeProjectName =
+    activeProject && !activeProject.isScratch
+      ? resolveProjectDisplayTitle(activeProject, projects, projectGroupingSettings)
+      : undefined;
+  const isBot = useJ3Workspace((state) =>
+    state.workspace.bots.some((bot) => bot.id === activeThreadId),
+  );
   const activeProjectCwd = activeProject?.workspaceRoot ?? null;
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
   const canOperateThread = useEnvironmentScope(
@@ -252,7 +256,11 @@ export const ChatHeader = memo(function ChatHeader({
                   : activeProjectName
               }
             >
-              <ProjectFavicon project={activeProject} className="size-4" />
+              {isBot ? (
+                <RobotIcon className="size-4" />
+              ) : (
+                <ProjectFavicon project={activeProject} className="size-4" />
+              )}
             </SharedTooltipTrigger>
           </WorkspaceBreadcrumbItem>
         ) : null}
@@ -353,6 +361,7 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
+      {isServerThread ? <DelegationPill threadId={activeThreadId} /> : null}
     </div>
   );
 });

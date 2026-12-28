@@ -9,6 +9,8 @@ export type ThreadActionMenuId =
   | "popout"
   | "new-thread-on-branch"
   | "turn-into-project"
+  | "make-bot"
+  | "remove-bot"
   | "project-settings"
   | "pin"
   | "unpin"
@@ -138,6 +140,8 @@ export interface ThreadActionMenuState {
   readonly canMoveWorkspace?: boolean;
   /** A No project thread with its own folder, on a server that can promote it. */
   readonly canTurnIntoProject?: boolean;
+  /** Absent where bots are not offered. */
+  readonly isBot?: boolean;
   /** Delete asks first only while the confirm setting is on, so only then does it read Delete…. */
   readonly confirmsDelete: boolean;
   /** Only for the open thread's menu: elsewhere these shortcuts would act on another thread. */
@@ -262,7 +266,7 @@ function withShortcutDetails(
   });
 }
 
-function snoozeChildren(
+function _snoozeChildren(
   presets: ReadonlyArray<SnoozePreset>,
   resolve: MessageResolver,
 ): ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> {
@@ -385,38 +389,6 @@ function buildThreadMenuItems(
               },
         ]
       : []),
-    ...(state.supports.snooze
-      ? [
-          state.isSnoozed
-            ? {
-                id: "unsnooze" as const,
-                label: resolve(msg({ context: "verb, wake a snoozed thread" })`Wake`),
-                icon: "clock",
-              }
-            : {
-                id: "snooze" as const,
-                label: resolve(msg({ context: "verb, snooze the thread" })`Snooze`),
-                icon: "clock",
-                disabled: !state.canSnoozeNow,
-                children: snoozeChildren(state.snoozePresets, resolve),
-              },
-        ]
-      : []),
-    ...(state.supports.settlement
-      ? [
-          state.isSettled
-            ? {
-                id: "unsettle" as const,
-                label: resolve(msg({ context: "verb, un-settle the thread" })`Un-settle`),
-                icon: "circle-check",
-              }
-            : {
-                id: "settle" as const,
-                label: resolve(msg({ context: "verb, settle the thread" })`Settle`),
-                icon: "circle-check",
-              },
-        ]
-      : []),
     ...(headerOnly?.status ?? []),
     ...(state.hasCompletedRun && !state.isRunning
       ? [{ id: "mark-unread" as const, label: resolve(msg("Mark unread")), icon: "mail-open" }]
@@ -461,6 +433,17 @@ function buildThreadMenuItems(
           },
         ]
       : []),
+    ...(state.isBot === undefined
+      ? []
+      : [
+          state.isBot
+            ? {
+                id: "remove-bot" as const,
+                label: resolve(msg("Turn back into a chat")),
+                icon: "bot",
+              }
+            : { id: "make-bot" as const, label: resolve(msg("Make this a bot")), icon: "bot" },
+        ]),
   ];
   const handOff: ReadonlyArray<ContextMenuItem<ThreadActionMenuId>> = [
     ...(state.canContinueElsewhere

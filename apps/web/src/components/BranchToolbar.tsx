@@ -14,14 +14,7 @@ import { ComposerContextLabel } from "./ComposerContextLabel";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import { type M, msg, T, useGT, useMessages } from "gt-react";
-import {
-  FolderGit2Icon,
-  FolderGitIcon,
-  FolderIcon,
-  MessageSquareDashedIcon,
-  PlusIcon,
-  ScaleIcon,
-} from "~/classicIcons";
+import { FolderGit2Icon, FolderGitIcon, FolderIcon, PlusIcon, ScaleIcon } from "~/classicIcons";
 import {
   Fragment,
   type Ref,
@@ -783,7 +776,7 @@ export const BranchToolbar = memo(function BranchToolbar({
   projectId,
   worktreePath,
   isServerThread,
-  noProject = false,
+  noProject: _noProject = false,
   showGitControls,
   showBranchControls = showGitControls,
   draftId,
@@ -1059,26 +1052,6 @@ export const BranchToolbar = memo(function BranchToolbar({
           {...(onComposerFocusRequest ? { onComposerFocusRequest } : {})}
         />
       )}
-      {noProject ? (
-        <SharedTooltipTrigger
-          label={activeProject.workspaceRoot}
-          render={
-            <span
-              data-composer-context-control
-              data-composer-no-project
-              className="inline-flex h-6 min-w-0 items-center gap-1.5 px-1.75"
-              onContextMenu={(event) =>
-                showWorkspaceContextMenu(event, activeProject.workspaceRoot, m)
-              }
-            />
-          }
-        >
-          <MessageSquareDashedIcon aria-hidden="true" className="size-3 shrink-0" />
-          <ComposerContextLabel>
-            <T>No project</T>
-          </ComposerContextLabel>
-        </SharedTooltipTrigger>
-      ) : null}
       {trailing}
     </ComposerSurface.ContextStrip>
   );
