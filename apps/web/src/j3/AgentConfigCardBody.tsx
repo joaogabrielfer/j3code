@@ -425,7 +425,7 @@ export function AgentConfigCardBody(props: {
                 )}
               >
                 <ArrowLeftIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Swarm & delegation</span>
+                <span className={cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>Delegation</span>
               </button>
             </div>
           </div>
@@ -679,7 +679,7 @@ export function AgentConfigCardBody(props: {
             >
               <span className="flex min-w-0 items-center gap-2.5">
                 <UsersIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Swarm & delegation</span>
+                <span className={cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>Delegation</span>
               </span>
               <span className="ms-auto flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground tabular-nums">
                 <span>{swarmSummary}</span>
