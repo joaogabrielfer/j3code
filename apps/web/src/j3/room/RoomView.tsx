@@ -208,7 +208,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
             error={messages.error}
             thinking={thinking}
             botName={botName}
-            environmentId={panelRef.environmentId}
+            panelRef={panelRef}
             onShare={async (id) => {
               await runJ3("Could not share the message", () => j3Api.broadcastWhisper(id));
               await messages.reload();
@@ -235,10 +235,10 @@ function Messages(props: {
   readonly error: string | null;
   readonly thinking: ReadonlyArray<string>;
   readonly botName: (id: string) => string;
-  readonly environmentId: string;
+  readonly panelRef: ScopedThreadRef;
   readonly onShare: (id: string) => Promise<void>;
 }) {
-  const { messages, botName, thinking, environmentId } = props;
+  const { messages, botName, thinking, panelRef } = props;
   const bots = useJ3Workspace((state) => state.workspace.bots);
   // Reversing the column keeps the newest message in view without measuring anything.
   return (
@@ -265,7 +265,7 @@ function Messages(props: {
             message={message}
             botName={botName}
             bots={bots}
-            environmentId={environmentId}
+            panelRef={panelRef}
             first={!continues(messages[index - 1], message)}
             onShare={props.onShare}
           />
@@ -328,11 +328,11 @@ function Message(props: {
   readonly first: boolean;
   readonly botName: (id: string) => string;
   readonly bots: ReadonlyArray<{ readonly id: string; readonly name: string }>;
-  readonly environmentId: string;
+  readonly panelRef: ScopedThreadRef;
   readonly onShare: (id: string) => Promise<void>;
 }) {
-  const { message, first, botName, bots, environmentId } = props;
-  const renderedBody = linkifyRoomMentions(message.body, bots, environmentId);
+  const { message, first, botName, bots, panelRef } = props;
+  const renderedBody = linkifyRoomMentions(message.body, bots, panelRef.environmentId);
   const gap = first ? "mt-5 first:mt-0" : "mt-1.5";
   if (message.senderKind === "system") {
     return <li className={cn("text-center text-xs text-muted-foreground", gap)}>{message.body}</li>;
@@ -371,7 +371,7 @@ function Message(props: {
             whispered ? "border border-dashed border-border" : "bg-message",
           )}
         >
-          <ChatMarkdown text={renderedBody} cwd={undefined} lineBreaks />
+          <ChatMarkdown text={renderedBody} cwd={undefined} threadRef={panelRef} lineBreaks />
         </div>
         {privacy}
       </li>
@@ -388,7 +388,7 @@ function Message(props: {
             {time}
           </span>
         ) : null}
-        <ChatMarkdown text={renderedBody} cwd={undefined} />
+        <ChatMarkdown text={renderedBody} cwd={undefined} threadRef={panelRef} />
         {privacy}
       </div>
     </li>

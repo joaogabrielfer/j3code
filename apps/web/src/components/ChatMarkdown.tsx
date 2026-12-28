@@ -98,6 +98,8 @@ import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
+import { openJ3Ref } from "../j3/plugins/J3PluginSurface";
+import { pluginForRef } from "../j3/plugins/types";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
@@ -293,6 +295,7 @@ interface ChatMarkdownProps {
   /** Keep one object per configuration (a module constant): it keys the shared parse cache. */
   extensions?: MarkdownExtensions | undefined;
   renderContextReference?: ((reference: ChatMarkdownContextReference) => ReactNode) | undefined;
+  onOpenJ3Ref?: ((refUri: string) => void) | undefined;
   /** Loads media a source control host keeps behind a credential through the server, which holds
       `cwd`'s; without it a private repository's uploads load unauthenticated and 404. */
   sourceControlMedia?: boolean | undefined;
@@ -468,10 +471,17 @@ const parseChatThreadLinkHref = (href: string, environmentId: EnvironmentId | nu
     ...(environmentId ? [readPreparedConnection(environmentId)?.httpBaseUrl ?? ""] : []),
   ]);
 
+const J3_REF_HREF_RE = /^(?:art|adr|board|node|task|mem|xray):[a-zA-Z0-9][a-zA-Z0-9._/-]*$/;
+
+function isJ3RefHref(href: string): boolean {
+  return J3_REF_HREF_RE.test(href) && pluginForRef(href) !== null;
+}
+
 function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;
   if (parseComposerContextHref(href)) return href;
   if (parseThreadLinkHref(href)) return href;
+  if (isJ3RefHref(href)) return href;
   if (isWindowsDrivePathHref(href)) return href;
   if (isLocalEditorFileHref(href)) return href;
   if (parseMarkdownSandboxFileLink(href)) return href;
@@ -640,6 +650,7 @@ function useChatMarkdownState(
     workspaceMutationId,
     onImageExpand,
     renderContextReference,
+    onOpenJ3Ref,
     headingLevelOffset = 0,
     sourceControlMedia = false,
     sourceControlMediaRepository,
@@ -1235,6 +1246,7 @@ function useChatMarkdownState(
     sourceControlMedia,
     sourceControlMediaRepository,
     renderContextReference,
+    onOpenJ3Ref,
     headingLevelOffset,
     homeDirectory,
     imageBaseDir,
@@ -1500,6 +1512,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
       updateThreadPullRequestLink,
       fileLinkChip,
       renderContextReference,
+      onOpenJ3Ref,
       windowsDrivePaths,
     } = use(ChatMarkdownRendererContext);
     const text = use(ChatMarkdownTextContext);
@@ -1527,6 +1540,23 @@ const CHAT_MARKDOWN_COMPONENTS = {
       ) : (
         <span>{label ?? gt`Thread`}</span>
       );
+    }
+    if (href && isJ3RefHref(href)) {
+      const label = hastPlainTextDeep(node) || href;
+      const openRef =
+        onOpenJ3Ref ?? (threadRef ? (ref: string) => openJ3Ref(threadRef, ref) : null);
+      if (openRef) {
+        return (
+          <button
+            type="button"
+            onClick={() => openRef(href)}
+            className="inline-flex cursor-pointer items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 align-baseline font-medium text-foreground transition-colors hover:bg-muted"
+          >
+            {label}
+          </button>
+        );
+      }
+      return <span>{label}</span>;
     }
     const contextReference = href ? parseComposerContextHref(href) : null;
     if (contextReference) {
