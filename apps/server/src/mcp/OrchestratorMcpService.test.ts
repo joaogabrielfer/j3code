@@ -3694,6 +3694,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
           listed.tasks.map((summary) => [summary.webhookUrl, summary.webhookSignature]),
           [[undefined, "none"]],
         );
+        assert.isFalse("webhookPath" in listed.tasks[0]!);
       }),
     );
 
@@ -3716,35 +3717,39 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
     );
 
-    it.effect("returns a webhook URL when creating a task, not when updating it", () =>
-      Effect.gen(function* () {
-        const hook = task({});
-        const timer = task({
-          schedule: { type: "interval", everyMs: 3_600_000 },
-          webhook: undefined,
-        });
-        const created = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
-          Effect.flatMap((mcp) =>
-            mcp.scheduleTask(supervisedClient, {
-              projectId,
-              prompt: hook.prompt,
-              schedule: { type: "webhook" },
-            }),
-          ),
-          Effect.provide(service([hook], null)),
-        );
-        assert.equal(created.webhookUrl, "https://t3.example/hooks/secret");
-        const converted = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
-          Effect.flatMap((mcp) =>
-            mcp.updateScheduledTask(supervisedClient, {
-              scheduledTaskId: timer.id,
-              schedule: { type: "webhook" },
-            }),
-          ),
-          Effect.provide(service([timer], null, undefined, hook)),
-        );
-        assert.equal(converted.webhookUrl, undefined);
-      }),
+    it.effect(
+      "returns a webhook URL and local path when creating a task, not when updating it",
+      () =>
+        Effect.gen(function* () {
+          const hook = task({});
+          const timer = task({
+            schedule: { type: "interval", everyMs: 3_600_000 },
+            webhook: undefined,
+          });
+          const created = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+            Effect.flatMap((mcp) =>
+              mcp.scheduleTask(supervisedClient, {
+                projectId,
+                prompt: hook.prompt,
+                schedule: { type: "webhook" },
+              }),
+            ),
+            Effect.provide(service([hook], null)),
+          );
+          assert.equal(created.webhookUrl, "https://t3.example/hooks/secret");
+          assert.equal(created.webhookPath, "/hooks/scheduled-task/secret");
+          const converted = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
+            Effect.flatMap((mcp) =>
+              mcp.updateScheduledTask(supervisedClient, {
+                scheduledTaskId: timer.id,
+                schedule: { type: "webhook" },
+              }),
+            ),
+            Effect.provide(service([timer], null, undefined, hook)),
+          );
+          assert.equal(converted.webhookUrl, undefined);
+          assert.isFalse("webhookPath" in converted);
+        }),
     );
 
     it.effect("checks a bound task against its thread's current modes", () =>

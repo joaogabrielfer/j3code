@@ -21,6 +21,7 @@ import * as ArtifactService from "../../../j3/ArtifactService.ts";
 import * as ChannelOrchestratorService from "../../../j3/ChannelOrchestratorService.ts";
 import * as InboxActivityService from "../../../j3/InboxActivityService.ts";
 import * as OptMemService from "../../../j3/OptMemService.ts";
+import * as J3Database from "../../../j3/persistence/J3Database.ts";
 import * as QueueService from "../../../j3/QueueService.ts";
 import * as RefGraphService from "../../../j3/RefGraphService.ts";
 import * as RoomService from "../../../j3/RoomService.ts";
@@ -40,6 +41,7 @@ const shared = {
     ArtifactService.ArtifactService,
     ChannelOrchestratorService.ChannelOrchestratorService,
     InboxActivityService.InboxActivityService,
+    J3Database.J3Database,
     OptMemService.OptMemService,
     QueueService.QueueService,
     RefGraphService.RefGraphService,
@@ -459,6 +461,24 @@ const ChannelDelete = writing(
   }),
   true,
 );
+const ChannelMoveProject = writing(
+  "Move room to project",
+  Tool.make("channel_move_project", {
+    ...shared,
+    description:
+      "Assign a #room you are in to a local project (`projectId` from `t3_project_list`), or unassign it with `projectId: null`. Accepts a room id or #title.",
+    parameters: Schema.Struct({
+      room: TrimmedNonEmptyString,
+      projectId: Schema.NullOr(ProjectId),
+    }),
+    success: Schema.Struct({
+      ok: Schema.Literal(true),
+      channelId: Schema.String,
+      projectId: Schema.NullOr(ProjectId),
+    }),
+  }),
+  true,
+);
 const BotMake = writing(
   "Register a persistent bot",
   Tool.make("bot_make", {
@@ -535,12 +555,17 @@ const DmSendSilent = writing(
     success: Ok,
   }),
 );
+const WorkingSetAgent = Schema.optionalKey(
+  TrimmedNonEmptyString.annotate({
+    description: "Another registered agent (@handle or thread ID). Cannot be used with `room`.",
+  }),
+);
 const WorkingSetList = reading(
   "List shelf items",
   Tool.make("working_set_list", {
     ...shared,
-    description: "List the pinned refs on this chat's or a room's parked shelf.",
-    parameters: Schema.Struct({ room }),
+    description: "List the pinned refs on this chat's, a room's, or another agent's parked shelf.",
+    parameters: Schema.Struct({ room, agent: WorkingSetAgent }),
     success: Schema.Struct({ items: Schema.Array(J3WorkingSetItem) }),
   }),
 );
@@ -549,11 +574,12 @@ const WorkingSetPin = writing(
   Tool.make("working_set_pin", {
     ...shared,
     description:
-      "Pin a ref (art:slug, task:14) to the chat's shelf so the user can reopen it. New artifacts are pinned already.",
+      "Pin a ref (art:slug, task:14) to this chat's, a room's, or another agent's parked shelf so the user or agent can reopen it. New artifacts are pinned already.",
     parameters: Schema.Struct({
       ref: TrimmedNonEmptyString,
       folder: Schema.optionalKey(TrimmedNonEmptyString),
       room,
+      agent: WorkingSetAgent,
     }),
     success: Ok,
   }),
@@ -562,8 +588,8 @@ const WorkingSetUnpin = writing(
   "Unpin from the shelf",
   Tool.make("working_set_unpin", {
     ...shared,
-    description: "Remove a ref from this chat's or a room's parked shelf.",
-    parameters: Schema.Struct({ ref: TrimmedNonEmptyString, room }),
+    description: "Remove a ref from this chat's, a room's, or another agent's parked shelf.",
+    parameters: Schema.Struct({ ref: TrimmedNonEmptyString, room, agent: WorkingSetAgent }),
     success: Ok,
   }),
 );
@@ -626,6 +652,7 @@ export const J3Toolkit = Toolkit.make(
   ChannelCreate,
   ChannelAddMember,
   ChannelDelete,
+  ChannelMoveProject,
   BotMake,
   BotRemove,
   DistillToArtifact,

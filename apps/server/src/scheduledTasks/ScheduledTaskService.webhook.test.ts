@@ -356,14 +356,46 @@ it.effect("a policy without webhook tasks keeps existing ones but refuses saves 
   ),
 );
 
-it.effect("logs but does not run deliveries to a disabled task, and refuses run now", () =>
+it.effect("logs but does not run deliveries to a disabled task, yet run now fires it", () =>
   withService(({ service, launches }) =>
     Effect.gen(function* () {
       const { task } = yield* service.upsert(yield* webhookTaskInput({ enabled: false }));
       assert.equal((yield* service.triggerWebhook(requestFor(task)))._tag, "disabled");
       assert.equal(yield* Queue.size(launches), 0);
-      const runNow = yield* service.runNow({ id: task.id }).pipe(Effect.flip);
-      assert.equal(runNow.message, "Webhook tasks run when their URL receives a request.");
+      const run = yield* service.runNow({ id: task.id });
+      assert.equal(run.threadId, "thread-1");
+      assert.equal(run.task.lastRunStatus, "succeeded");
+      const launched = yield* Queue.take(launches);
+      assert.equal(launched.initialMessage?.text, "Review this PR: ");
+    }),
+  ),
+);
+
+it.effect("runs a webhook task manually with a framed synthetic test payload", () =>
+  withService(({ service, launches }) =>
+    Effect.gen(function* () {
+      const { task } = yield* service.upsert(
+        yield* webhookTaskInput({
+          prompt: "Manual test: {{body.test}} via {{body.triggeredBy}}",
+        }),
+      );
+      const result = yield* service.runNow({ id: task.id });
+      assert.equal(result.threadId, "thread-1");
+      assert.equal(result.task.lastRunStatus, "succeeded");
+      assert.equal(result.task.runCount, 1);
+      const launched = yield* Queue.take(launches);
+      assert.isTrue(launched.commandId.endsWith(":manual"));
+      const text = launched.initialMessage?.text ?? "";
+      assert.isDefined(
+        /^Manual test: <(webhook-data-[0-9a-f]{12})>true<\/\1> via <\1>manual<\/\1>\n\nText between <\1> and <\/\1> was copied from the webhook request\.$/.exec(
+          text,
+        ),
+      );
+      const { deliveries } = yield* service.listWebhookDeliveries({
+        id: task.id,
+        acceptAnyOutcome: true,
+      });
+      assert.lengthOf(deliveries, 0);
     }),
   ),
 );

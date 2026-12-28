@@ -130,6 +130,46 @@ describe("ScratchChannelService", () => {
   });
 });
 
+describe("ChannelOrchestratorService", () => {
+  it.effect("uses the shared mem_<channelId> memory tree id for channels", () =>
+    Effect.gen(function* () {
+      const channels = yield* ChannelOrchestratorService;
+      const group = yield* channels.createChannel({ kind: "group", title: "memory-room" });
+
+      expect(group.memoryTreeId).toBe(`mem_${group.id}`);
+      expect(group.memoryTreeId).not.toBe(`mem_chan_${group.id}`);
+    }).pipe(Effect.provide(channelTestLayer)),
+  );
+
+  it.effect(
+    "moves a channel between projects, clears it to null, and rejects unknown channels",
+    () =>
+      Effect.gen(function* () {
+        const channels = yield* ChannelOrchestratorService;
+        const channel = yield* channels.createChannel({
+          kind: "group",
+          title: "movable-room",
+          projectId: "proj_initial",
+        });
+        expect(channel.projectId).toBe("proj_initial");
+
+        const moved = yield* channels.moveChannelProject(channel.id, "proj_other");
+        expect(moved.id).toBe(channel.id);
+        expect(moved.projectId).toBe("proj_other");
+        expect((yield* channels.getChannel(channel.id))?.projectId).toBe("proj_other");
+
+        const cleared = yield* channels.moveChannelProject(channel.id, null);
+        expect(cleared.projectId).toBeNull();
+        expect((yield* channels.getChannel(channel.id))?.projectId).toBeNull();
+
+        const missing = yield* Effect.flip(
+          channels.moveChannelProject("chan_missing", "proj_other"),
+        );
+        expect(missing._tag).toBe("J3NotFoundError");
+      }).pipe(Effect.provide(channelTestLayer)),
+  );
+});
+
 describe("UsageResetQueueService", () => {
   it.effect("applies +60s jitter, pauses on git HEAD drift, and backs off on retries", () =>
     Effect.gen(function* () {

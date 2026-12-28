@@ -5,18 +5,20 @@ import {
   OrchestratorMcpFailure,
   ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { AgentRegistryService } from "../../../j3/AgentRegistryService.ts";
+import { AgentRegistryService, normalizeAgentHandle } from "../../../j3/AgentRegistryService.ts";
 import { ArtifactService, artifactRefUri } from "../../../j3/ArtifactService.ts";
 import { ChannelOrchestratorService } from "../../../j3/ChannelOrchestratorService.ts";
 import { InboxActivityService } from "../../../j3/InboxActivityService.ts";
 import { OptMemService } from "../../../j3/OptMemService.ts";
+import { J3Database } from "../../../j3/persistence/J3Database.ts";
 import { QueueService } from "../../../j3/QueueService.ts";
 import { RefGraphService } from "../../../j3/RefGraphService.ts";
 import { RoomService } from "../../../j3/RoomService.ts";
 import { SemanticBoardService } from "../../../j3/SemanticBoardService.ts";
-import { resolveJ3BotId } from "../../../j3/threadContext.ts";
+import { resolveJ3BotId, setJ3ThreadContextPart } from "../../../j3/threadContext.ts";
 import { ThreadWorkspaceService } from "../../../project/ThreadWorkspaceService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -75,6 +77,41 @@ const place = Effect.fn("J3Tools.place")(function* (room: string | undefined) {
   const channelId =
     room === undefined ? `thread_${threadId}` : (yield* findRoom(threadId, room)).id;
   return { threadId, channelId, boardId: `board_${channelId}`, treeId: `mem_${channelId}` };
+});
+
+const resolveAgentTarget = Effect.fn("J3Tools.resolveAgentTarget")(function* (agent: string) {
+  const agents = yield* AgentRegistryService;
+  const all = yield* agents.listAgents();
+  const wanted = normalizeAgentHandle(agent);
+  const bot = all.find(
+    (candidate) => candidate.id === agent || normalizeAgentHandle(candidate.name) === wanted,
+  );
+  if (!bot) return yield* invalid(`Unknown agent ${agent}.`);
+  return bot;
+});
+
+const workingSetTarget = Effect.fn("J3Tools.workingSetTarget")(function* (
+  room: string | undefined,
+  agent: string | undefined,
+) {
+  if (room !== undefined && agent !== undefined) {
+    return yield* invalid("Pass either `room` or `agent`, not both.");
+  }
+  if (agent !== undefined) {
+    const bot = yield* resolveAgentTarget(agent);
+    return { channelId: `thread_${bot.id}`, agentId: bot.id };
+  }
+  const { channelId } = yield* place(room);
+  return { channelId, agentId: undefined };
+});
+
+const syncAgentWorkingSet = Effect.fn("J3Tools.syncAgentWorkingSet")(function* (
+  channelId: string,
+  agentId: string | undefined,
+) {
+  if (agentId === undefined) return;
+  const toc = yield* (yield* RefGraphService).buildWorkingSetToc(channelId);
+  setJ3ThreadContextPart(agentId, "working_set", toc);
 });
 
 const directChannelForThread = Effect.fn("J3Tools.directChannelForThread")(function* (
@@ -494,6 +531,20 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       return { ok: true as const };
     }).pipe(failing),
   ),
+  channel_move_project: McpToolAccess.actsAsCaller(({ room, projectId }) =>
+    Effect.gen(function* () {
+      const ownThreadId = yield* callerId;
+      const found = yield* findRoom(ownThreadId, room);
+      const { sql } = yield* J3Database;
+      const now = DateTime.formatIso(yield* DateTime.now);
+      yield* sql`
+        UPDATE j3_channels
+        SET project_id = ${projectId}, updated_at = ${now}
+        WHERE id = ${found.id}
+      `;
+      return { ok: true as const, channelId: found.id, projectId };
+    }).pipe(failing),
+  ),
   bot_make: McpToolAccess.actsAsCaller(({ threadId, name, systemPrompt }) =>
     Effect.gen(function* () {
       const targetId = threadId ? String(threadId) : yield* callerId;
@@ -567,27 +618,31 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       return { ok: true as const };
     }).pipe(failing),
   ),
-  working_set_list: McpToolAccess.readsAsCaller(({ room }) =>
+  working_set_list: McpToolAccess.readsAsCaller(({ room, agent }) =>
     Effect.gen(function* () {
-      const { channelId } = yield* place(room);
-      return { items: yield* (yield* RefGraphService).listWorkingSet(channelId) };
+      const { channelId, agentId } = yield* workingSetTarget(room, agent);
+      const items = yield* (yield* RefGraphService).listWorkingSet(channelId);
+      yield* syncAgentWorkingSet(channelId, agentId);
+      return { items };
     }).pipe(failing),
   ),
-  working_set_pin: McpToolAccess.actsAsCaller(({ ref, folder, room }) =>
+  working_set_pin: McpToolAccess.actsAsCaller(({ ref, folder, room, agent }) =>
     Effect.gen(function* () {
-      const { channelId } = yield* place(room);
+      const { channelId, agentId } = yield* workingSetTarget(room, agent);
       yield* (yield* RefGraphService).pinToWorkingSet({
         channelId,
         refUri: ref,
         ...(folder === undefined ? {} : { folder }),
       });
+      yield* syncAgentWorkingSet(channelId, agentId);
       return { ok: true as const };
     }).pipe(failing),
   ),
-  working_set_unpin: McpToolAccess.actsAsCaller(({ ref, room }) =>
+  working_set_unpin: McpToolAccess.actsAsCaller(({ ref, room, agent }) =>
     Effect.gen(function* () {
-      const { channelId } = yield* place(room);
+      const { channelId, agentId } = yield* workingSetTarget(room, agent);
       yield* (yield* RefGraphService).unpinFromWorkingSet(channelId, ref);
+      yield* syncAgentWorkingSet(channelId, agentId);
       return { ok: true as const };
     }).pipe(failing),
   ),

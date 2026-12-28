@@ -109,6 +109,7 @@ const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const isThreadLaunchError = Schema.is(ThreadLaunchService.ThreadLaunchError);
 const isOrchestratorThreadMovedError = Schema.is(OrchestratorThreadMovedError);
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
+const MANUAL_WEBHOOK_REQUEST_BODY = '{"test":true,"triggeredBy":"manual"}';
 const GATE_TIMEOUT = "60 seconds";
 const WEBHOOK_DELIVERY_RETENTION = 50;
 const WEBHOOK_DEDUPE_DELIVERY_RETENTION = 20;
@@ -1341,6 +1342,32 @@ export const layer = Layer.effect(
       return result.success.code === 0 ? "passed" : "skipped";
     });
 
+    const renderManualWebhookPrompt = Effect.fn("ScheduledTaskService.renderManualWebhookPrompt")(
+      function* (task: ScheduledTask) {
+        const frameId = yield* random.randomBytes(6).pipe(
+          Effect.map((bytes) => Buffer.from(bytes).toString("hex")),
+          Effect.mapError((cause) =>
+            taskError("Could not generate frame id.", { taskId: task.id, cause }),
+          ),
+        );
+        const rendered = renderWebhookPrompt(
+          task.prompt,
+          {
+            method: "POST",
+            path: `${WEBHOOK_ROUTE_PREFIX}/${encodeURIComponent(task.id)}`,
+            query: "",
+            headers: { "content-type": "application/json" },
+            bodyText: MANUAL_WEBHOOK_REQUEST_BODY,
+          },
+          frameId,
+        );
+        if (rendered.prompt.trim().length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
+          return yield* taskError(PROMPT_TOO_LONG, { taskId: task.id });
+        }
+        return rendered.prompt;
+      },
+    );
+
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
       task: ScheduledTask,
       trigger: "scheduled" | "manual" | "webhook",
@@ -1500,6 +1527,12 @@ export const layer = Layer.effect(
           if (reason !== null) return yield* new WebhookDeliverySkipped({ reason });
         }
 
+        const prompt =
+          webhook?.prompt ??
+          (trigger === "manual" && active.schedule.type === "webhook"
+            ? yield* renderManualWebhookPrompt(active)
+            : active.prompt);
+
         if (webhook === undefined) yield* markRunning(active.id, startedAtIso);
         else
           yield* sql
@@ -1524,7 +1557,6 @@ export const layer = Layer.effect(
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const prompt = webhook?.prompt ?? active.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
         const boundThreadId = active.threadId === null ? null : ThreadId.make(active.threadId);
@@ -2337,11 +2369,6 @@ export const layer = Layer.effect(
       "ScheduledTaskService.runNow",
     )(function* (input: ScheduledTaskRunNowInput) {
       const task = yield* loadTask(input.id);
-      if (task.schedule.type === "webhook") {
-        return yield* taskError("Webhook tasks run when their URL receives a request.", {
-          taskId: input.id,
-        });
-      }
       return yield* runTask(task, "manual").pipe(
         Effect.mapError((cause) =>
           isScheduledTaskError(cause)

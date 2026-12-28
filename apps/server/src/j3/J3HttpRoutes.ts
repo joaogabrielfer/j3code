@@ -143,6 +143,37 @@ const pathSegment = (prefix: string, suffix = "") =>
     return segment ?? (yield* new J3OperationError({ message: `Invalid path: ${pathname}` }));
   });
 
+const PATH_ID_MISMATCH_ERROR = "Path ID does not match body ID";
+
+const readJsonObject = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const raw = yield* request.json;
+  return raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+});
+
+const bodyIdConflicts = (
+  raw: Record<string, unknown>,
+  pathId: string,
+  bodyIdKeys: ReadonlyArray<string>,
+): boolean =>
+  bodyIdKeys.some((key) => {
+    const value = raw[key];
+    if (typeof value !== "string" && typeof value !== "number") return false;
+    const id = typeof value === "number" ? String(value) : value.trim();
+    return id.length > 0 && id !== pathId;
+  });
+
+const readBodyWithPathId = (pathId: string, bodyIdKeys: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const raw = yield* readJsonObject;
+    if (bodyIdConflicts(raw, pathId, bodyIdKeys)) {
+      return yield* new J3OperationError({ message: PATH_ID_MISMATCH_ERROR });
+    }
+    return raw;
+  });
+
 export const routesLayer = Layer.unwrap(
   Effect.gen(function* () {
     const scratch = yield* ScratchChannelService.ScratchChannelService;
@@ -209,7 +240,8 @@ export const routesLayer = Layer.unwrap(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
             const threadId = yield* pathSegment("/api/j3/threads/", "/policy");
-            const policy = yield* readJsonBody(J3DelegationPolicy);
+            const raw = yield* readBodyWithPathId(threadId, ["threadId", "id"]);
+            const policy = yield* Schema.decodeUnknownEffect(J3DelegationPolicy)(raw);
             return jsonResponse({ channel: yield* rooms.setThreadPolicy(threadId, policy) });
           }),
         ),
@@ -265,7 +297,10 @@ export const routesLayer = Layer.unwrap(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
             const threadId = yield* pathSegment("/api/j3/threads/", "/buffer");
-            const input = yield* readJsonBody(Schema.Struct({ body: TrimmedNonEmptyString }));
+            const raw = yield* readBodyWithPathId(threadId, ["threadId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(
+              Schema.Struct({ body: TrimmedNonEmptyString }),
+            )(raw);
             const item = yield* rooms.appendDmBuffer(threadId, input.body);
             return jsonResponse({ item }, 201);
           }),
@@ -300,9 +335,10 @@ export const routesLayer = Layer.unwrap(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
             const threadId = yield* pathSegment("/api/j3/threads/", "/buffer/flush");
-            const input = yield* readJsonBody(
+            const raw = yield* readBodyWithPathId(threadId, ["threadId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(
               Schema.Struct({ wakeBody: Schema.optionalKey(Schema.String) }),
-            );
+            )(raw);
             const result = yield* rooms.flushDmBuffer(threadId, input.wakeBody);
             return jsonResponse(result);
           }),
@@ -381,7 +417,7 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const channelId = parsePathSegment(url.pathname, "/api/j3/scratch/", "/messages");
             if (!channelId) return jsonResponse({ error: "Invalid channelId" }, 400);
-            const raw = (yield* request.json) as Record<string, unknown>;
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
             const input = yield* Schema.decodeUnknownEffect(J3PostScratchMessageInput)({
               ...raw,
               channelId,
@@ -401,7 +437,7 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const channelId = parsePathSegment(url.pathname, "/api/j3/scratch/", "/promote");
             if (!channelId) return jsonResponse({ error: "Invalid channelId" }, 400);
-            const raw = (yield* request.json) as Record<string, unknown>;
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
             const input = yield* Schema.decodeUnknownEffect(J3PromoteScratchInput)({
               ...raw,
               channelId,
@@ -477,7 +513,7 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const id = parsePathSegment(url.pathname, "/api/j3/queue/");
             if (!id) return jsonResponse({ error: "Invalid queue id" }, 400);
-            const raw = (yield* request.json) as Record<string, unknown>;
+            const raw = yield* readBodyWithPathId(id, ["id"]);
             const input = yield* Schema.decodeUnknownEffect(J3UpdateQueuedMessageInput)({
               ...raw,
               id,
@@ -552,7 +588,7 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const id = parsePathSegment(url.pathname, "/api/j3/agents/");
             if (!id) return jsonResponse({ error: "Invalid agent id" }, 400);
-            const raw = (yield* request.json) as Record<string, unknown>;
+            const raw = yield* readBodyWithPathId(id, ["id"]);
             const input = yield* Schema.decodeUnknownEffect(J3UpdateAgentInput)({ ...raw, id });
             const agent = yield* agents.updateAgent(input);
             return jsonResponse({ agent });
@@ -634,7 +670,7 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const channelId = parsePathSegment(url.pathname, "/api/j3/channels/", "/members");
             if (!channelId) return jsonResponse({ error: "Invalid channelId" }, 400);
-            const raw = (yield* request.json) as Record<string, unknown>;
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
             const input = yield* Schema.decodeUnknownEffect(J3AddChannelMemberInput)({
               ...raw,
               channelId,
@@ -673,7 +709,11 @@ export const routesLayer = Layer.unwrap(
               "/subchats",
             );
             if (!parentChannelId) return jsonResponse({ error: "Invalid channelId" }, 400);
-            const raw = (yield* request.json) as Record<string, unknown>;
+            const raw = yield* readBodyWithPathId(parentChannelId, [
+              "parentChannelId",
+              "channelId",
+              "id",
+            ]);
             const input = yield* Schema.decodeUnknownEffect(J3SpawnSubchatInput)({
               ...raw,
               parentChannelId,
@@ -709,7 +749,7 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const channelId = parsePathSegment(url.pathname, "/api/j3/channels/", "/messages");
             if (!channelId) return jsonResponse({ error: "Invalid channelId" }, 400);
-            const raw = (yield* request.json) as Record<string, unknown>;
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
             const input = yield* Schema.decodeUnknownEffect(J3PostChannelMessageInput)({
               ...raw,
               channelId,
@@ -775,7 +815,7 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const id = parsePathSegment(url.pathname, "/api/j3/inbox/");
             if (!id) return jsonResponse({ error: "Invalid inbox id" }, 400);
-            const raw = (yield* request.json) as { status?: unknown };
+            const raw = yield* readBodyWithPathId(id, ["id"]);
             const status = yield* Schema.decodeUnknownEffect(J3InboxStatus)(raw.status);
             const item = yield* inbox.setInboxStatus(id, status);
             return jsonResponse({ item });
@@ -874,7 +914,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3OptMemNoteInput);
+            const treeId = yield* pathSegment("/api/j3/memory/", "/note");
+            const raw = yield* readBodyWithPathId(treeId, ["treeId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3OptMemNoteInput)({
+              ...raw,
+              treeId,
+            });
             const entry = yield* optMem.memoNote(input);
             return jsonResponse({ entry }, 201);
           }),
@@ -886,7 +931,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3OptMemNapInput);
+            const treeId = yield* pathSegment("/api/j3/memory/", "/nap");
+            const raw = yield* readBodyWithPathId(treeId, ["treeId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3OptMemNapInput)({
+              ...raw,
+              treeId,
+            });
             const nodes = yield* optMem.memoNap(input);
             return jsonResponse({ nodes });
           }),
@@ -898,7 +948,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationReadScope);
-            const input = yield* readJsonBody(J3OptMemRecallInput);
+            const treeId = yield* pathSegment("/api/j3/memory/", "/recall");
+            const raw = yield* readBodyWithPathId(treeId, ["treeId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3OptMemRecallInput)({
+              ...raw,
+              treeId,
+            });
             const entries = yield* optMem.memoRecall(input);
             return jsonResponse({ entries });
           }),
@@ -930,7 +985,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3OptMemForgetInput);
+            const treeId = yield* pathSegment("/api/j3/memory/", "/forget");
+            const raw = yield* readBodyWithPathId(treeId, ["treeId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3OptMemForgetInput)({
+              ...raw,
+              treeId,
+            });
             const markedCount = yield* optMem.memoForget(input);
             return jsonResponse({ markedCount });
           }),
@@ -1005,7 +1065,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3PatchArtifactInput);
+            const idOrSlug = yield* pathSegment("/api/j3/artifacts/");
+            const raw = yield* readBodyWithPathId(idOrSlug, ["idOrSlug", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3PatchArtifactInput)({
+              ...raw,
+              idOrSlug,
+            });
             const artifact = yield* artifacts.patchArtifact(input);
             return jsonResponse({ artifact });
           }),
@@ -1036,9 +1101,10 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const idOrSlug = parsePathSegment(url.pathname, "/api/j3/artifacts/", "/export");
             if (!idOrSlug) return jsonResponse({ error: "Invalid artifact id" }, 400);
-            const body = yield* readJsonBody(
+            const raw = yield* readBodyWithPathId(idOrSlug, ["idOrSlug", "id"]);
+            const body = yield* Schema.decodeUnknownEffect(
               Schema.Struct({ targetPath: Schema.optionalKey(Schema.String) }),
-            );
+            )(raw);
             const result = yield* artifacts.exportArtifactToFile(idOrSlug, body.targetPath);
             return jsonResponse(result);
           }),
@@ -1050,7 +1116,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3DistillChannelInput);
+            const channelId = yield* pathSegment("/api/j3/channels/", "/distill");
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3DistillChannelInput)({
+              ...raw,
+              channelId,
+            });
             const result = yield* artifacts.distillChannel(input);
             return jsonResponse(result, 201);
           }),
@@ -1066,7 +1137,8 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const channelId = parsePathSegment(url.pathname, "/api/j3/channels/", "/policy");
             if (!channelId) return jsonResponse({ error: "Invalid channelId" }, 400);
-            const policy = yield* readJsonBody(J3DelegationPolicy);
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
+            const policy = yield* Schema.decodeUnknownEffect(J3DelegationPolicy)(raw);
             const channel = yield* channels.updateDelegationPolicy(channelId, policy);
             return jsonResponse({ channel });
           }),
@@ -1082,8 +1154,25 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const channelId = parsePathSegment(url.pathname, "/api/j3/channels/", "/rename");
             if (!channelId) return jsonResponse({ error: "Invalid channelId" }, 400);
-            const input = yield* readJsonBody(J3SelfRenameInput);
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3SelfRenameInput)(raw);
             const channel = yield* channels.selfRenameChannel(channelId, input.name);
+            return jsonResponse({ channel });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "PATCH",
+        "/api/j3/channels/:channelId/project",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const channelId = yield* pathSegment("/api/j3/channels/", "/project");
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(
+              Schema.Struct({ projectId: Schema.NullOr(TrimmedNonEmptyString) }),
+            )(raw);
+            const channel = yield* channels.moveChannelProject(channelId, input.projectId);
             return jsonResponse({ channel });
           }),
         ),
@@ -1122,7 +1211,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3BoardAddNodeInput);
+            const boardId = yield* pathSegment("/api/j3/boards/", "/nodes");
+            const raw = yield* readBodyWithPathId(boardId, ["boardId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3BoardAddNodeInput)({
+              ...raw,
+              boardId,
+            });
             const node = yield* boards.addNode(input);
             return jsonResponse({ node }, 201);
           }),
@@ -1134,7 +1228,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3BoardUpdateNodeInput);
+            const id = yield* pathSegment("/api/j3/boards/nodes/");
+            const raw = yield* readBodyWithPathId(id, ["id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3BoardUpdateNodeInput)({
+              ...raw,
+              id,
+            });
             const node = yield* boards.updateNode(input);
             return jsonResponse({ node });
           }),
@@ -1146,7 +1245,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3BoardPinPositionInput);
+            const id = yield* pathSegment("/api/j3/boards/nodes/", "/pin");
+            const raw = yield* readBodyWithPathId(id, ["id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3BoardPinPositionInput)({
+              ...raw,
+              id,
+            });
             const node = yield* boards.pinNodePosition(input);
             return jsonResponse({ node });
           }),
@@ -1173,7 +1277,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3BoardConnectInput);
+            const boardId = yield* pathSegment("/api/j3/boards/", "/edges");
+            const raw = yield* readBodyWithPathId(boardId, ["boardId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3BoardConnectInput)({
+              ...raw,
+              boardId,
+            });
             const edge = yield* boards.connect(input);
             return jsonResponse({ edge }, 201);
           }),
@@ -1237,7 +1346,10 @@ export const routesLayer = Layer.unwrap(
             const idStr = parsePathSegment(url.pathname, "/api/j3/tasks/", "/claim");
             const id = idStr ? Number.parseInt(idStr, 10) : Number.NaN;
             if (!Number.isFinite(id)) return jsonResponse({ error: "Invalid task id" }, 400);
-            const body = yield* readJsonBody(Schema.Struct({ agentId: Schema.String }));
+            const raw = yield* readBodyWithPathId(String(id), ["id"]);
+            const body = yield* Schema.decodeUnknownEffect(
+              Schema.Struct({ agentId: Schema.String }),
+            )(raw);
             const task = yield* tasks.claimTask(id, body.agentId);
             return jsonResponse({ task });
           }),
@@ -1249,7 +1361,14 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3UpdateQueueTaskInput);
+            const idStr = yield* pathSegment("/api/j3/tasks/");
+            const id = Number.parseInt(idStr, 10);
+            if (!Number.isFinite(id)) return jsonResponse({ error: "Invalid task id" }, 400);
+            const raw = yield* readBodyWithPathId(String(id), ["id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3UpdateQueueTaskInput)({
+              ...raw,
+              id,
+            });
             const task = yield* tasks.updateTask(input);
             return jsonResponse({ task });
           }),
@@ -1294,7 +1413,12 @@ export const routesLayer = Layer.unwrap(
         handleRoute(
           Effect.gen(function* () {
             yield* authenticate(AuthOrchestrationOperateScope);
-            const input = yield* readJsonBody(J3WorkingSetPinInput);
+            const channelId = yield* pathSegment("/api/j3/channels/", "/working-set");
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3WorkingSetPinInput)({
+              ...raw,
+              channelId,
+            });
             const item = yield* refGraph.pinToWorkingSet(input);
             return jsonResponse({ item }, 201);
           }),

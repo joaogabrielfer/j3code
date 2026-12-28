@@ -126,3 +126,13 @@ describe("T3 device instructions", () => {
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
   });
 });
+
+describe("T3 J3 instructions", () => {
+  it("tell agents to link J3 entities with markdown instead of plain titles or backticked URIs", () => {
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "always link it with markdown");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "[Title](art:slug)");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "[Name](agent:handle)");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "[Project](project:slug)");
+    assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "[#Room](chan:id)");
+  });
+});

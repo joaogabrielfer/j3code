@@ -320,7 +320,10 @@ export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
 
 export const J3_MIGRATION_HEAD = J3_MIGRATIONS[J3_MIGRATIONS.length - 1]?.id ?? 0;
 
-export const runJ3Migrations = Effect.fn("J3Migrations.run")(function* (sql: SqlClient.SqlClient) {
+export const runJ3MigrationList = Effect.fn("J3Migrations.runList")(function* (
+  sql: SqlClient.SqlClient,
+  migrations: ReadonlyArray<J3Migration>,
+) {
   yield* sql`
     CREATE TABLE IF NOT EXISTS j3_schema_migrations (
       id INTEGER PRIMARY KEY,
@@ -334,13 +337,21 @@ export const runJ3Migrations = Effect.fn("J3Migrations.run")(function* (sql: Sql
   `;
   const applied = new Set(appliedRows.map((row) => row.id));
 
-  for (const migration of J3_MIGRATIONS) {
+  for (const migration of migrations) {
     if (applied.has(migration.id)) continue;
-    yield* migration.run(sql);
     const now = new Date().toISOString();
-    yield* sql`
-      INSERT INTO j3_schema_migrations (id, name, applied_at)
-      VALUES (${migration.id}, ${migration.name}, ${now})
-    `;
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* migration.run(sql);
+        yield* sql`
+          INSERT INTO j3_schema_migrations (id, name, applied_at)
+          VALUES (${migration.id}, ${migration.name}, ${now})
+        `;
+      }),
+    );
   }
+});
+
+export const runJ3Migrations = Effect.fn("J3Migrations.run")(function* (sql: SqlClient.SqlClient) {
+  yield* runJ3MigrationList(sql, J3_MIGRATIONS);
 });

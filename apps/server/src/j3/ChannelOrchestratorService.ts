@@ -3,6 +3,7 @@ import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import {
   J3OperationError,
   type J3AddChannelMemberInput,
@@ -84,6 +85,10 @@ export function bodyPingsUser(body: string, userHandle: string): boolean {
   return false;
 }
 
+export class J3NotFoundError extends Schema.TaggedError<J3NotFoundError>()("J3NotFoundError", {
+  message: Schema.String,
+}) {}
+
 export interface ChannelOrchestratorServiceShape {
   readonly listChannels: (filter?: {
     readonly kind?: J3ChannelKind;
@@ -128,6 +133,10 @@ export interface ChannelOrchestratorServiceShape {
     channelId: string,
     newName: string,
   ) => Effect.Effect<J3Channel, J3OperationError>;
+  readonly moveChannelProject: (
+    channelId: string,
+    projectId: string | null,
+  ) => Effect.Effect<J3Channel, J3OperationError | J3NotFoundError>;
 }
 
 export class ChannelOrchestratorService extends Context.Service<
@@ -315,7 +324,7 @@ export const layer = Layer.effect(
         const pingByDefault = input.pingByDefault ?? input.kind === "direct";
         const userJoined = input.userJoined ?? input.kind !== "subagent";
         const maxAgentHops = Math.max(1, Math.floor(input.maxAgentHops ?? 5));
-        const memoryTreeId = `mem_chan_${id}`;
+        const memoryTreeId = `mem_${id}`;
         const defaultAgentId = input.defaultAgentId ?? input.agentIds?.[0] ?? null;
 
         yield* sql`
@@ -732,6 +741,24 @@ export const layer = Layer.effect(
         return { ...existing, title: kebab, previousName: prevName, updatedAt: now };
       });
 
+    const moveChannelProject: ChannelOrchestratorServiceShape["moveChannelProject"] = (
+      channelId,
+      projectId,
+    ) =>
+      Effect.gen(function* () {
+        const existing = yield* getChannel(channelId);
+        if (!existing) {
+          return yield* new J3NotFoundError({ message: `Channel not found: ${channelId}` });
+        }
+        const now = new Date().toISOString();
+        yield* sql`
+          UPDATE j3_channels
+          SET project_id = ${projectId}, updated_at = ${now}
+          WHERE id = ${channelId}
+        `.pipe(Effect.mapError(toOpError("Failed to move channel to project")));
+        return { ...existing, projectId, updatedAt: now };
+      });
+
     return {
       listChannels,
       getChannel,
@@ -747,6 +774,7 @@ export const layer = Layer.effect(
       advanceAgentCursor,
       updateDelegationPolicy,
       selfRenameChannel,
+      moveChannelProject,
     };
   }),
 );

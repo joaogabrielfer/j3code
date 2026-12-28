@@ -294,33 +294,41 @@ export const layer = Layer.effect(
           });
         }
 
-        const idxRows = yield* sql<{ readonly next_idx: number }>`
-          SELECT COALESCE(MAX(idx) + 1, 0) AS next_idx
-          FROM j3_optmem_entries
-          WHERE tree_id = ${input.treeId}
-        `.pipe(Effect.mapError(toOpError("Failed to compute OptMem entry index")));
-        const idx = idxRows[0]?.next_idx ?? 0;
         const now = DateTime.formatIso(yield* DateTime.now);
 
-        const insertedRows = yield* sql<{ readonly id: number }>`
-          INSERT INTO j3_optmem_entries (tree_id, idx, author, content, created_at)
-          VALUES (${input.treeId}, ${idx}, ${input.author}, ${content}, ${now})
-          RETURNING id
-        `.pipe(Effect.mapError(toOpError("Failed to create OptMem entry")));
-        const id = insertedRows[0]?.id;
-        if (id === undefined) {
-          return yield* new J3OperationError({ message: "Failed to create OptMem entry" });
-        }
+        const note = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const insertedRows = yield* sql<{ readonly id: number; readonly idx: number }>`
+                INSERT INTO j3_optmem_entries (tree_id, idx, author, content, created_at)
+                SELECT ${input.treeId}, COALESCE(MAX(idx), -1) + 1, ${input.author}, ${content}, ${now}
+                FROM j3_optmem_entries
+                WHERE tree_id = ${input.treeId}
+                RETURNING id, idx
+              `.pipe(Effect.mapError(toOpError("Failed to create OptMem entry")));
+              const inserted = insertedRows[0];
+              if (inserted === undefined) {
+                return yield* new J3OperationError({ message: "Failed to create OptMem entry" });
+              }
 
-        yield* sql`
-          INSERT INTO j3_optmem_fts (tree_id, idx, content)
-          VALUES (${input.treeId}, ${idx}, ${content})
-        `.pipe(Effect.mapError(toOpError("Failed to index OptMem entry")));
+              yield* sql`
+                INSERT INTO j3_optmem_fts (tree_id, idx, content)
+                VALUES (${input.treeId}, ${inserted.idx}, ${content})
+              `.pipe(Effect.mapError(toOpError("Failed to index OptMem entry")));
+
+              return inserted;
+            }),
+          )
+          .pipe(
+            Effect.catchTags({
+              SqlError: (cause) => toOpError("Failed to create OptMem entry")(cause),
+            }),
+          );
 
         return {
-          id,
+          id: note.id,
           treeId: input.treeId,
-          idx,
+          idx: note.idx,
           author: input.author,
           content,
           createdAt: now,

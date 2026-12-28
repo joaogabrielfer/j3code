@@ -236,7 +236,10 @@ export interface OrchestratorMcpServiceShape {
   readonly scheduleTask: (
     scope: McpInvocationScope,
     input: OrchestratorMcpScheduleTaskInput,
-  ) => Effect.Effect<OrchestratorMcpScheduleTaskResult, OrchestratorMcpFailure>;
+  ) => Effect.Effect<
+    OrchestratorMcpScheduleTaskResult & { readonly webhookPath?: string },
+    OrchestratorMcpFailure
+  >;
   readonly listScheduledTasks: (
     scope: McpInvocationScope,
     input: OrchestratorMcpListScheduledTasksInput,
@@ -328,7 +331,10 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): OrchestratorMcpScheduledTask {
+function scheduledTaskSummary(
+  task: ScheduledTask,
+  mayRun: boolean,
+): OrchestratorMcpScheduledTask & { readonly webhookPath?: string } {
   return {
     scheduledTaskId: task.id,
     title: task.title,
@@ -349,6 +355,9 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
     ...(task.webhook?.url == null || !mayRun || task.blockedByPolicy !== undefined
       ? {}
       : { webhookUrl: task.webhook.url }),
+    ...(task.webhook === undefined || !mayRun || task.blockedByPolicy !== undefined
+      ? {}
+      : { webhookPath: task.webhook.path }),
     ...(task.webhook === undefined
       ? {}
       : { webhookSignature: task.webhook.hasSecret ? "set" : "none" }),
@@ -2624,8 +2633,9 @@ const make = Effect.gen(function* () {
     interactionModeRank(modes.interactionMode) <= interactionModeRank(limits.interactionMode);
 
   /**
-   * Creation returns a webhook URL only to callers allowed to start its runs: never a read-only
-   * client, and a thread caller only with a live turn at modes covering every mode the task runs at.
+   * Creation returns a webhook URL and local path only to callers allowed to start its runs: never
+   * a read-only client, and a thread caller only with a live turn at modes covering every mode the
+   * task runs at.
    */
   const summarizeScheduledTask = Effect.fn("OrchestratorMcpService.summarizeScheduledTask")(
     function* (

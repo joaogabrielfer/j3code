@@ -41,6 +41,44 @@ describe("OptMemService", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect("memoNote allocates unique contiguous indices under concurrent writes", () =>
+    Effect.gen(function* () {
+      const optmem = yield* OptMemService;
+      const { sql } = yield* J3Database;
+      const treeId = "tree_concurrent";
+      const count = 20;
+
+      const entries = yield* Effect.all(
+        Array.from({ length: count }, (_, index) =>
+          optmem.memoNote({
+            treeId,
+            author: `author-${index}`,
+            content: `concurrent-note-${index}`,
+          }),
+        ),
+        { concurrency: "unbounded" },
+      );
+
+      const expectedIndices = Array.from({ length: count }, (_, index) => index);
+      expect(entries.map((entry) => entry.idx).sort((a, b) => a - b)).toEqual(expectedIndices);
+      expect(new Set(entries.map((entry) => entry.id)).size).toBe(count);
+
+      const entryRows = yield* sql<{ readonly idx: number }>`
+        SELECT idx FROM j3_optmem_entries
+        WHERE tree_id = ${treeId}
+        ORDER BY idx ASC
+      `;
+      expect(entryRows.map((row) => row.idx)).toEqual(expectedIndices);
+
+      const ftsRows = yield* sql<{ readonly idx: number }>`
+        SELECT idx FROM j3_optmem_fts
+        WHERE tree_id = ${treeId}
+        ORDER BY idx ASC
+      `;
+      expect(ftsRows.map((row) => row.idx)).toEqual(expectedIndices);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
   it.effect("memoNap builds the power-of-2 summary tree bottom-up", () =>
     Effect.gen(function* () {
       const optmem = yield* OptMemService;
