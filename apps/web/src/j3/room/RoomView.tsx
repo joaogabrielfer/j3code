@@ -297,32 +297,6 @@ const continues = (previous: J3ChannelMessage | undefined, message: J3ChannelMes
   (previous.visibleTo === null) === (message.visibleTo === null) &&
   Date.parse(message.createdAt) - Date.parse(previous.createdAt) < RUN_GAP_MS;
 
-const MENTION_RE = /(^|[\s([{'"`])(@([a-z0-9][a-z0-9_-]*)(!?))/gi;
-
-/** Turns @bot / @bot! mentions outside code spans into clickable thread links. */
-function linkifyRoomMentions(
-  body: string,
-  bots: ReadonlyArray<{ readonly id: string; readonly name: string }>,
-  environmentId: string,
-): string {
-  if (!body.includes("@")) return body;
-  const byHandle = new Map(bots.map((bot) => [bot.name.toLowerCase(), bot.id]));
-  // Split on fenced code blocks and inline code spans so code stays untouched.
-  const parts = body.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
-  return parts
-    .map((segment, index) => {
-      if (index % 2 === 1) return segment;
-      return segment.replace(MENTION_RE, (full, prefix: string, token: string, handle: string) => {
-        const lower = handle.toLowerCase();
-        if (lower === "all") return `${prefix}**${token}**`;
-        const botId = byHandle.get(lower);
-        if (!botId) return full;
-        return `${prefix}[${token}](t3-thread://v2/${encodeURIComponent(environmentId)}/${encodeURIComponent(botId)})`;
-      });
-    })
-    .join("");
-}
-
 function Message(props: {
   readonly message: J3ChannelMessage;
   readonly first: boolean;
@@ -331,8 +305,8 @@ function Message(props: {
   readonly panelRef: ScopedThreadRef;
   readonly onShare: (id: string) => Promise<void>;
 }) {
-  const { message, first, botName, bots, panelRef } = props;
-  const renderedBody = linkifyRoomMentions(message.body, bots, panelRef.environmentId);
+  const { message, first, botName, panelRef } = props;
+  const renderedBody = message.body;
   const gap = first ? "mt-5 first:mt-0" : "mt-1.5";
   if (message.senderKind === "system") {
     return <li className={cn("text-center text-xs text-muted-foreground", gap)}>{message.body}</li>;

@@ -124,6 +124,7 @@ export function resolveSilentTabComplete(
     const snippets = ctx.snippets ?? DEFAULT_J3_SNIPPETS;
     const skills = ctx.skills ?? [];
     const harnessCommands = ctx.harnessCommands ?? [];
+    const agents = ctx.agents ?? [];
 
     const snippetCandidates: Array<SilentTabCandidate> = snippets.map((snippet) => {
       const expanded = expandTemplate(snippet.template);
@@ -160,6 +161,17 @@ export function resolveSilentTabComplete(
         cursorOffsetFromReplacementStart: text.length,
       };
     });
+    const agentUriCandidates: Array<SilentTabCandidate> = agents.map((agent) => {
+      const text = `agent:${agent.handle} `;
+      return {
+        id: `uri-agent:${agent.handle}`,
+        trigger: `/agent:${agent.handle}`,
+        label: agent.displayName ? `${agent.displayName} (passive ref)` : `agent:${agent.handle}`,
+        category: "agent",
+        replacement: text,
+        cursorOffsetFromReplacementStart: text.length,
+      };
+    });
 
     const colonIndex = rawQuery.indexOf(":");
     let matches: ReadonlyArray<SilentTabCandidate>;
@@ -174,7 +186,9 @@ export function resolveSilentTabComplete(
             ? skillCandidates
             : ns === "harness"
               ? harnessCandidates
-              : [];
+              : ns === "agent"
+                ? agentUriCandidates
+                : [];
       const exact = pool.filter((c) => c.trigger.slice(colonIndex + 2).toLowerCase() === itemQuery);
       matches =
         exact.length === 1
@@ -211,6 +225,14 @@ export function resolveSilentTabComplete(
           category: "namespace",
           replacement: "/harness:",
           cursorOffsetFromReplacementStart: "/harness:".length,
+        },
+        {
+          id: "ns:agent",
+          trigger: "/agent:",
+          label: "Mention agent without pinging (/agent:<handle>)",
+          category: "namespace",
+          replacement: "/agent:",
+          cursorOffsetFromReplacementStart: "/agent:".length,
         },
       ];
       const flatCandidates: Array<SilentTabCandidate> = [

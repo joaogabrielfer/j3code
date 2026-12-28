@@ -98,8 +98,8 @@ import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 import { parseWorkflowRunHref } from "@t3tools/shared/workflowRunLinks";
 import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
-import { openJ3Ref } from "../j3/plugins/J3PluginSurface";
-import { pluginForRef } from "../j3/plugins/types";
+import { isJ3InlineHref, preprocessJ3MarkdownRefs } from "../j3/j3MarkdownRefs";
+import { J3InlineRefChip } from "../j3/J3InlineRefChip";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
@@ -471,17 +471,11 @@ const parseChatThreadLinkHref = (href: string, environmentId: EnvironmentId | nu
     ...(environmentId ? [readPreparedConnection(environmentId)?.httpBaseUrl ?? ""] : []),
   ]);
 
-const J3_REF_HREF_RE = /^(?:art|adr|board|node|task|mem|xray):[a-zA-Z0-9][a-zA-Z0-9._/-]*$/;
-
-function isJ3RefHref(href: string): boolean {
-  return J3_REF_HREF_RE.test(href) && pluginForRef(href) !== null;
-}
-
 function markdownUrlTransform(href: string) {
   if (parseAssistantCitationHref(href)) return href;
   if (parseComposerContextHref(href)) return href;
   if (parseThreadLinkHref(href)) return href;
-  if (isJ3RefHref(href)) return href;
+  if (isJ3InlineHref(href)) return href;
   if (isWindowsDrivePathHref(href)) return href;
   if (isLocalEditorFileHref(href)) return href;
   if (parseMarkdownSandboxFileLink(href)) return href;
@@ -1532,7 +1526,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
         written && parseChatThreadLinkHref(written, environmentId) === null ? written : null;
       return environmentId ? (
         <MarkdownThreadLink
-          environmentId={environmentId}
+          environmentId={environmentId ?? undefined}
           threadRef={threadRef}
           link={threadLink}
           label={label}
@@ -1541,22 +1535,17 @@ const CHAT_MARKDOWN_COMPONENTS = {
         <span>{label ?? gt`Thread`}</span>
       );
     }
-    if (href && isJ3RefHref(href)) {
+    if (href && isJ3InlineHref(href)) {
       const label = hastPlainTextDeep(node) || href;
-      const openRef =
-        onOpenJ3Ref ?? (threadRef ? (ref: string) => openJ3Ref(threadRef, ref) : null);
-      if (openRef) {
-        return (
-          <button
-            type="button"
-            onClick={() => openRef(href)}
-            className="inline-flex cursor-pointer items-center gap-1 rounded bg-muted/70 px-1.5 py-0.5 align-baseline font-medium text-foreground transition-colors hover:bg-muted"
-          >
-            {label}
-          </button>
-        );
-      }
-      return <span>{label}</span>;
+      return (
+        <J3InlineRefChip
+          href={href}
+          label={label}
+          environmentId={environmentId ?? undefined}
+          threadRef={threadRef}
+          onOpenJ3Ref={onOpenJ3Ref}
+        />
+      );
     }
     const contextReference = href ? parseComposerContextHref(href) : null;
     if (contextReference) {
@@ -1998,7 +1987,7 @@ const CHAT_MARKDOWN_COMPONENTS = {
     ) {
       return (
         <ChatMarkdownAssetImage
-          environmentId={environmentId}
+          environmentId={environmentId ?? undefined}
           resource={{
             _tag: SOURCE_CONTROL_MEDIA_ASSET,
             cwd,
@@ -2438,7 +2427,7 @@ const MarkdownSource = memo(function MarkdownSource({
 });
 
 function ChatMarkdown({
-  text,
+  text: rawText,
   className,
   inline = false,
   lineBreaks = false,
@@ -2447,6 +2436,7 @@ function ChatMarkdown({
   renderInsights = false,
   ...props
 }: ChatMarkdownProps) {
+  const text = props.onTaskListChange ? rawText : preprocessJ3MarkdownRefs(rawText);
   const { isStreaming, streamingId } = props;
   // Merging the blocks at completion would clear the reader's selection and reset code wrapping.
   const [streamedId, setStreamedId] = useState(isStreaming ? streamingId : undefined);
