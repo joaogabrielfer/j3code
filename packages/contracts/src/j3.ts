@@ -626,6 +626,7 @@ export const J3DelegationPolicy = Schema.Struct({
   mode: J3DelegationMode,
   swarmEffort: Schema.optional(J3SwarmEffort),
   dmDelivery: Schema.optional(J3DmDeliveryMode),
+  muted: Schema.optional(Schema.Boolean),
   defaultWorker: Schema.NullOr(Schema.String),
   allowedWorkers: Schema.Array(Schema.String),
   maxParallel: Schema.Number,
@@ -664,6 +665,19 @@ export const J3SpawnSiblingInput = Schema.Struct({
 export type J3SpawnSiblingInput = typeof J3SpawnSiblingInput.Type;
 
 /** Everything the sidebar and chat header show, read in one request. */
+export const J3UserProfile = Schema.Struct({
+  handle: Schema.String,
+});
+export type J3UserProfile = typeof J3UserProfile.Type;
+
+export const J3DmBufferMessage = Schema.Struct({
+  id: Schema.String,
+  threadId: Schema.String,
+  body: Schema.String,
+  createdAt: Schema.String,
+});
+export type J3DmBufferMessage = typeof J3DmBufferMessage.Type;
+
 export const J3WorkspaceSnapshot = Schema.Struct({
   /** A bot's id is the id of the thread it lives in. */
   bots: Schema.Array(J3Agent),
@@ -672,11 +686,17 @@ export const J3WorkspaceSnapshot = Schema.Struct({
       channel: J3Channel,
       botIds: Schema.Array(Schema.String),
       thinkingBotIds: Schema.Array(Schema.String),
+      unreadCount: Schema.optional(Schema.Number),
+      mentionCount: Schema.optional(Schema.Number),
     }),
   ),
   policies: Schema.Array(Schema.Struct({ threadId: Schema.String, policyJson: Schema.String })),
   inbox: Schema.Array(J3InboxItem),
   activity: Schema.Array(J3ActivityEvent),
+  userHandle: Schema.optional(Schema.String),
+  dmBufferCounts: Schema.optional(
+    Schema.Array(Schema.Struct({ threadId: Schema.String, count: Schema.Number })),
+  ),
 });
 export type J3WorkspaceSnapshot = typeof J3WorkspaceSnapshot.Type;
 
