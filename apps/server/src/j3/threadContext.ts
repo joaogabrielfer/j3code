@@ -1,3 +1,11 @@
+import {
+  DEFAULT_J3_AGENT_PERMISSIONS,
+  DEFAULT_J3_DELEGATION_POLICY,
+  type J3AgentPermissions,
+  type J3DelegationPolicy,
+  resolveJ3AgentPermissions,
+} from "@t3tools/contracts";
+
 /**
  * What J3 adds ahead of a thread's turns. The provider layer reads it synchronously on every
  * turn start, and J3's own database sits above that layer, so J3 pushes text in here.
@@ -74,4 +82,71 @@ export const registerJ3CrossDmPingHandler = (handler: J3CrossDmPingHandler | nul
 
 export const notifyJ3UserMessageDispatched = (input: J3CrossDmPingInput): void => {
   crossDmPingHandler?.(input);
+};
+
+let globalDefaultPolicy: J3DelegationPolicy = DEFAULT_J3_DELEGATION_POLICY;
+let globalDefaultPermissions: J3AgentPermissions = DEFAULT_J3_AGENT_PERMISSIONS;
+const policyOverridesByThreadId = new Map<string, J3DelegationPolicy>();
+let policyEnforcementActive = false;
+
+export const setJ3DefaultPolicy = (
+  delegation: J3DelegationPolicy,
+  permissions: J3AgentPermissions,
+): void => {
+  globalDefaultPolicy = { ...DEFAULT_J3_DELEGATION_POLICY, ...delegation, permissions };
+  globalDefaultPermissions = { ...DEFAULT_J3_AGENT_PERMISSIONS, ...permissions };
+  policyEnforcementActive = true;
+};
+
+export const getJ3DefaultPolicy = (): {
+  readonly delegation: J3DelegationPolicy;
+  readonly permissions: J3AgentPermissions;
+} => ({
+  delegation: globalDefaultPolicy,
+  permissions: globalDefaultPermissions,
+});
+
+export const setJ3ThreadPolicyCache = (
+  threadId: string,
+  policy: J3DelegationPolicy | null,
+): void => {
+  if (policy === null) {
+    policyOverridesByThreadId.delete(threadId);
+    return;
+  }
+  policyOverridesByThreadId.set(threadId, policy);
+  policyEnforcementActive = true;
+};
+
+/**
+ * Returns the effective merged policy + permissions for a thread (resolving room workers back to
+ * their owning bot), or null when J3 policy enforcement has not been initialized (e.g. unit tests
+ * that run OrchestratorMcpService without J3).
+ */
+export const getJ3EffectivePolicy = (
+  threadId: string,
+): {
+  readonly policy: J3DelegationPolicy;
+  readonly permissions: J3AgentPermissions;
+} | null => {
+  const ownerId = resolveJ3BotId(threadId);
+  const override =
+    policyOverridesByThreadId.get(ownerId) ?? policyOverridesByThreadId.get(threadId);
+  if (!override && !policyEnforcementActive) return null;
+  const merged: J3DelegationPolicy = {
+    ...globalDefaultPolicy,
+    ...override,
+  };
+  const permissions = resolveJ3AgentPermissions(override ?? merged, globalDefaultPermissions);
+  return {
+    policy: { ...merged, permissions },
+    permissions,
+  };
+};
+
+export const resetJ3PolicyCacheForTests = (): void => {
+  globalDefaultPolicy = DEFAULT_J3_DELEGATION_POLICY;
+  globalDefaultPermissions = DEFAULT_J3_AGENT_PERMISSIONS;
+  policyOverridesByThreadId.clear();
+  policyEnforcementActive = false;
 };

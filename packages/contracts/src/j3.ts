@@ -622,11 +622,54 @@ export type J3SwarmEffort = typeof J3SwarmEffort.Type;
 export const J3DmDeliveryMode = Schema.Literals(["wake", "buffer"]);
 export type J3DmDeliveryMode = typeof J3DmDeliveryMode.Type;
 
+export const J3PermissionDecision = Schema.Literals(["deny", "ask", "allow"]);
+export type J3PermissionDecision = typeof J3PermissionDecision.Type;
+
+export const J3GlobalMemoryPermission = Schema.Literals(["deny", "read", "ask", "allow"]);
+export type J3GlobalMemoryPermission = typeof J3GlobalMemoryPermission.Type;
+
+/**
+ * Unified cohesive permission model for an agent across workspace tools, delegation/swarming,
+ * cross-agent mutations, and global scope (OptMem + skills/defaults).
+ */
+export const J3AgentPermissions = Schema.Struct({
+  /** Alter files in workspace (correlates with T3 runtimeMode). */
+  files: J3PermissionDecision,
+  /** Run shell commands (correlates with T3 runtimeMode). */
+  shell: J3PermissionDecision,
+  /** Spawn subagents / subagent rooms. */
+  spawnSubagents: J3PermissionDecision,
+  /** Spawn top-level sibling threads. */
+  siblingThreads: J3PermissionDecision,
+  /** Change another agent's model, instructions, or config. */
+  modifyOtherAgents: J3PermissionDecision,
+  /** Create/delete/move rooms and share artifacts to other agents' working sets. */
+  manageRoomsAndSharing: J3PermissionDecision,
+  /** Access shared/global OptMem memory (`mem_global`). */
+  globalMemory: J3GlobalMemoryPermission,
+  /** Alter global skills, defaults, or workspace-wide settings. */
+  globalConfig: J3PermissionDecision,
+});
+export type J3AgentPermissions = typeof J3AgentPermissions.Type;
+
+/** Default permissions: Allow all except Global scope (and sibling threads stays ask). */
+export const DEFAULT_J3_AGENT_PERMISSIONS: J3AgentPermissions = {
+  files: "allow",
+  shell: "allow",
+  spawnSubagents: "allow",
+  siblingThreads: "ask",
+  modifyOtherAgents: "allow",
+  manageRoomsAndSharing: "allow",
+  globalMemory: "read",
+  globalConfig: "ask",
+};
+
 export const J3DelegationPolicy = Schema.Struct({
   mode: J3DelegationMode,
   swarmEffort: Schema.optional(J3SwarmEffort),
   dmDelivery: Schema.optional(J3DmDeliveryMode),
   muted: Schema.optional(Schema.Boolean),
+  permissions: Schema.optional(J3AgentPermissions),
   defaultWorker: Schema.NullOr(Schema.String),
   allowedWorkers: Schema.Array(Schema.String),
   maxParallel: Schema.Number,
@@ -640,6 +683,8 @@ export type J3DelegationPolicy = typeof J3DelegationPolicy.Type;
 
 export const DEFAULT_J3_DELEGATION_POLICY: J3DelegationPolicy = {
   mode: "subchats_and_siblings",
+  swarmEffort: "balanced",
+  permissions: DEFAULT_J3_AGENT_PERMISSIONS,
   defaultWorker: "opencode/deepseek-v4.1-flash",
   allowedWorkers: ["opencode/deepseek-v4.1-flash"],
   maxParallel: 5,
@@ -649,6 +694,28 @@ export const DEFAULT_J3_DELEGATION_POLICY: J3DelegationPolicy = {
   siblingPolicy: "propose",
   maxSiblings: 3,
 };
+
+export const J3DefaultAgentConfig = Schema.Struct({
+  permissions: J3AgentPermissions,
+  delegation: J3DelegationPolicy,
+});
+export type J3DefaultAgentConfig = typeof J3DefaultAgentConfig.Type;
+
+export function resolveJ3AgentPermissions(
+  policy: Partial<J3DelegationPolicy> | null | undefined,
+  defaults: J3AgentPermissions = DEFAULT_J3_AGENT_PERMISSIONS,
+): J3AgentPermissions {
+  const base = { ...defaults, ...policy?.permissions };
+  // Keep legacy delegation mode / siblingPolicy consistent when permissions were not set explicitly.
+  if (!policy?.permissions) {
+    if (policy?.mode === "off") base.spawnSubagents = "deny";
+    else if (policy?.mode === "ask") base.spawnSubagents = "ask";
+    if (policy?.siblingPolicy === "off") base.siblingThreads = "deny";
+    else if (policy?.siblingPolicy === "propose") base.siblingThreads = "ask";
+    else if (policy?.siblingPolicy === "auto") base.siblingThreads = "allow";
+  }
+  return base;
+}
 
 export const J3SelfRenameInput = Schema.Struct({
   name: TrimmedNonEmptyString,
@@ -678,22 +745,27 @@ export const J3DmBufferMessage = Schema.Struct({
 });
 export type J3DmBufferMessage = typeof J3DmBufferMessage.Type;
 
+export const J3WorkspaceRoomSummary = Schema.Struct({
+  channel: J3Channel,
+  botIds: Schema.Array(Schema.String),
+  thinkingBotIds: Schema.Array(Schema.String),
+  unreadCount: Schema.optional(Schema.Number),
+  mentionCount: Schema.optional(Schema.Number),
+});
+export type J3WorkspaceRoomSummary = typeof J3WorkspaceRoomSummary.Type;
+
 export const J3WorkspaceSnapshot = Schema.Struct({
   /** A bot's id is the id of the thread it lives in. */
   bots: Schema.Array(J3Agent),
-  rooms: Schema.Array(
-    Schema.Struct({
-      channel: J3Channel,
-      botIds: Schema.Array(Schema.String),
-      thinkingBotIds: Schema.Array(Schema.String),
-      unreadCount: Schema.optional(Schema.Number),
-      mentionCount: Schema.optional(Schema.Number),
-    }),
-  ),
+  rooms: Schema.Array(J3WorkspaceRoomSummary),
+  /** Subagent rooms attached beneath their parent thread/channel. */
+  subagentRooms: Schema.optional(Schema.Array(J3WorkspaceRoomSummary)),
   policies: Schema.Array(Schema.Struct({ threadId: Schema.String, policyJson: Schema.String })),
   inbox: Schema.Array(J3InboxItem),
   activity: Schema.Array(J3ActivityEvent),
   userHandle: Schema.optional(Schema.String),
+  defaultPermissions: Schema.optional(J3AgentPermissions),
+  defaultDelegationPolicy: Schema.optional(J3DelegationPolicy),
   dmBufferCounts: Schema.optional(
     Schema.Array(Schema.Struct({ threadId: Schema.String, count: Schema.Number })),
   ),
