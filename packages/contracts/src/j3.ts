@@ -619,9 +619,13 @@ export type J3IsolationDefault = typeof J3IsolationDefault.Type;
 export const J3SwarmEffort = Schema.Literals(["solo", "light", "balanced", "deep"]);
 export type J3SwarmEffort = typeof J3SwarmEffort.Type;
 
+export const J3DmDeliveryMode = Schema.Literals(["wake", "buffer"]);
+export type J3DmDeliveryMode = typeof J3DmDeliveryMode.Type;
+
 export const J3DelegationPolicy = Schema.Struct({
   mode: J3DelegationMode,
   swarmEffort: Schema.optional(J3SwarmEffort),
+  dmDelivery: Schema.optional(J3DmDeliveryMode),
   defaultWorker: Schema.NullOr(Schema.String),
   allowedWorkers: Schema.Array(Schema.String),
   maxParallel: Schema.Number,

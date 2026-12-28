@@ -81,52 +81,68 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   const detailsPressed = threadPanelOpen && threadDetailsTab === "details";
   const agentPressed = threadPanelOpen && threadDetailsTab === "agent";
 
-  const threadPanelToggle = (
-    <Toggle
-      className="relative shrink-0 [-webkit-app-region:no-drag]"
-      pressed={detailsPressed}
-      onPressedChange={() => handleDetailsTabPress("details")}
-      aria-label={gt`Toggle thread details panel`}
-      disabled={!threadPanelAvailable}
-      variant="ghost"
-      size="sm"
+  const segmentedDetailsControls = (
+    <div
+      className="relative me-2 inline-flex h-7 items-center rounded-lg border border-border/60 bg-foreground/[0.04] p-0.5"
+      role="group"
+      aria-label={gt`Thread and agent panels`}
     >
-      <SquareMenuIcon className="size-4" />
-    </Toggle>
-  );
-  const threadPanelControl = (
-    <SharedTooltipTrigger
-      render={<span className="flex shrink-0" data-thread-panel-toggle />}
-      label={
-        threadPanelShortcutLabel
-          ? gt`Toggle thread details (${{ shortcut: threadPanelShortcutLabel }})`
-          : gt`Toggle thread details`
-      }
-      side="bottom"
-    >
-      {threadPanelToggle}
-    </SharedTooltipTrigger>
-  );
-  const agentConfigControl = (
-    <SharedTooltipTrigger
-      render={<span className="flex shrink-0" data-j3-delegation="" />}
-      // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
-      label="Agent configuration"
-      side="bottom"
-    >
-      <Toggle
-        className="relative shrink-0 [-webkit-app-region:no-drag]"
-        pressed={agentPressed}
-        onPressedChange={() => handleDetailsTabPress("agent")}
-        // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
-        aria-label="Toggle agent configuration panel"
-        disabled={!threadPanelAvailable}
-        variant="ghost"
-        size="sm"
+      <span
+        aria-hidden
+        className={cn(
+          "pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-md bg-foreground/[0.11] shadow-xs transition-[transform,opacity] duration-200 ease-out motion-reduce:transition-none",
+          !threadPanelOpen
+            ? "scale-95 opacity-0"
+            : agentPressed
+              ? "translate-x-full opacity-100"
+              : "translate-x-0 opacity-100",
+        )}
+      />
+      <SharedTooltipTrigger
+        render={<span className="relative z-10 flex shrink-0" data-thread-panel-toggle />}
+        label={
+          threadPanelShortcutLabel
+            ? gt`Toggle thread details (${{ shortcut: threadPanelShortcutLabel }})`
+            : gt`Toggle thread details`
+        }
+        side="bottom"
       >
-        <RobotIcon className="size-4" />
-      </Toggle>
-    </SharedTooltipTrigger>
+        <button
+          type="button"
+          aria-pressed={detailsPressed}
+          onClick={() => handleDetailsTabPress("details")}
+          aria-label={gt`Toggle thread details panel`}
+          disabled={!threadPanelAvailable}
+          className={cn(
+            "flex h-6 w-7 cursor-pointer items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [-webkit-app-region:no-drag]",
+            detailsPressed ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <SquareMenuIcon className="size-4" />
+        </button>
+      </SharedTooltipTrigger>
+      <SharedTooltipTrigger
+        render={<span className="relative z-10 flex shrink-0" data-j3-delegation="" />}
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+        label="Agent configuration"
+        side="bottom"
+      >
+        <button
+          type="button"
+          aria-pressed={agentPressed}
+          onClick={() => handleDetailsTabPress("agent")}
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+          aria-label="Toggle agent configuration panel"
+          disabled={!threadPanelAvailable}
+          className={cn(
+            "flex h-6 w-7 cursor-pointer items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [-webkit-app-region:no-drag]",
+            agentPressed ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <RobotIcon className="size-4" />
+        </button>
+      </SharedTooltipTrigger>
+    </div>
   );
 
   return (
@@ -134,12 +150,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
       data-panel-layout-controls
     >
-      {showThreadPanelControl ? (
-        <div className="me-2 flex items-center gap-0.5">
-          {threadPanelControl}
-          {agentConfigControl}
-        </div>
-      ) : null}
+      {showThreadPanelControl ? segmentedDetailsControls : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
           render={<span className="flex shrink-0" />}

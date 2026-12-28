@@ -41,30 +41,40 @@ const PROVISIONAL_NAME = /^bot-[a-z0-9]{6}$/;
 
 const decodePolicy = Schema.decodeUnknownOption(Schema.fromJsonString(J3DelegationPolicy));
 
+const EFFORT_HINT: Record<string, string> = {
+  light: "Prefer working directly; spawn subagents only when clearly worthwhile.",
+  balanced: "Split independent subtasks across subagents naturally when helpful.",
+  deep: "Proactively fan out parallel subagents for research, audits, and independent work.",
+};
+
 export const delegationPolicyText = (policy: J3DelegationPolicy): string =>
-  policy.mode === "off"
+  policy.mode === "off" || policy.swarmEffort === "solo"
     ? "<delegation_policy>\nWork alone in this thread: start no subagents or delegated tasks.\n</delegation_policy>"
     : [
         "<delegation_policy>",
-        "The user set these delegation preferences for this thread (treat effort as soft guidance).",
-        ...(policy.swarmEffort ? [`- Swarm effort preference: ${policy.swarmEffort}.`] : []),
-        `- Up to ${policy.maxParallel} parallel subagents, ${policy.maxDepth} level deep.`,
+        "The user set these delegation preferences for this thread:",
+        ...(policy.swarmEffort && EFFORT_HINT[policy.swarmEffort]
+          ? [
+              `- Swarm effort (propensity tip): ${policy.swarmEffort}: ${EFFORT_HINT[policy.swarmEffort]}`,
+            ]
+          : []),
+        `- Max subagents (hard ceiling): at most ${policy.maxParallel} running in parallel, ${policy.maxDepth} level deep.`,
         policy.allowedWorkers.length > 0
-          ? `- Preferred subagent models: ${policy.allowedWorkers.join(", ")}.`
-          : "- You may choose whichever subagent models fit each task.",
+          ? `- Allowed subagent models: ${policy.allowedWorkers.join(", ")}.`
+          : "- Subagent models: you may choose whichever models fit each task.",
         policy.isolation === "worktree"
-          ? "- Give each its own worktree."
+          ? "- Checkout isolation: give each subagent its own worktree."
           : policy.isolation === "shared"
-            ? "- They share this checkout, so give each its own files."
-            : "- Choose a shared checkout or a worktree per task.",
+            ? "- Checkout isolation: subagents share this checkout, so give each its own files."
+            : "- Checkout isolation: choose a shared checkout or a worktree per task.",
         policy.oversight === "review"
-          ? "- Review their work yourself before you report it."
-          : "- Their results need no separate review.",
+          ? "- Review: review subagent work yourself before reporting it."
+          : "- Review: subagent results need no separate review.",
         policy.siblingPolicy === "auto"
-          ? `- You may start up to ${policy.maxSiblings} new top-level threads.`
+          ? `- New threads: you may start up to ${policy.maxSiblings} new top-level threads.`
           : policy.siblingPolicy === "propose"
-            ? "- Ask before you start a new top-level thread."
-            : "- Start no new top-level threads.",
+            ? "- New threads: ask before starting a new top-level thread."
+            : "- New threads: start no new top-level threads.",
         "</delegation_policy>",
       ].join("\n");
 
