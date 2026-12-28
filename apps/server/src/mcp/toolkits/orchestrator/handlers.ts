@@ -8,6 +8,7 @@ import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as RemoteDelegation from "../../../peer/RemoteDelegation.ts";
 import * as ThreadHandoff from "../../../peer/handoff/ThreadHandoff.ts";
 import { readCaller } from "../../threadAccess.ts";
+import { isRegisteredJ3Bot } from "../../../j3/threadContext.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as ToolFailures from "../../ToolFailures.ts";
@@ -224,6 +225,17 @@ const handlers = {
       (input) =>
         Effect.gen(function* () {
           const scope = yield* McpInvocationContext.McpInvocationContext;
+          if (
+            scope.thread !== undefined &&
+            String(input.threadId) !== String(scope.thread.threadId) &&
+            isRegisteredJ3Bot(String(input.threadId))
+          ) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message:
+                "Only the user can DM a bot directly. Use `channel_create` or `channel_post` to collaborate with another bot in a shared #room.",
+            });
+          }
           const service = yield* OrchestratorMcpService.OrchestratorMcpService;
           return yield* service.sendToThread(scope, input);
         }),

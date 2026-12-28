@@ -39,3 +39,20 @@ export const setJ3ThreadContextPart = (
 export const setJ3TurnContext = (threadId: string, text: string): void => {
   setJ3ThreadContextPart(threadId, "bot_and_policy", text);
 };
+
+const registeredBots = new Set<string>();
+const roomWorkerToBot = new Map<string, string>();
+
+export const setRegisteredJ3Bot = (threadId: string, registered: boolean): void => {
+  if (registered) registeredBots.add(threadId);
+  else registeredBots.delete(threadId);
+};
+
+export const isRegisteredJ3Bot = (threadId: string): boolean => registeredBots.has(threadId);
+
+export const registerJ3RoomWorkerThread = (roomThreadId: string, botId: string): void => {
+  roomWorkerToBot.set(roomThreadId, botId);
+};
+
+export const resolveJ3BotId = (threadId: string): string =>
+  roomWorkerToBot.get(threadId) ?? threadId;

@@ -13,6 +13,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
@@ -24,7 +25,11 @@ import { AgentRegistryService, normalizeAgentHandle } from "./AgentRegistryServi
 import { ChannelOrchestratorService } from "./ChannelOrchestratorService.ts";
 import { InboxActivityService } from "./InboxActivityService.ts";
 import { J3Database } from "./persistence/J3Database.ts";
-import { setJ3TurnContext } from "./threadContext.ts";
+import {
+  registerJ3RoomWorkerThread,
+  setJ3TurnContext,
+  setRegisteredJ3Bot,
+} from "./threadContext.ts";
 
 const REPLY_TIMEOUT_MS = 30 * 60_000;
 const NO_REPLY = "NO_REPLY";
@@ -83,6 +88,12 @@ export class RoomService extends Context.Service<
     readonly post: (
       input: J3PostChannelMessageInput,
     ) => Effect.Effect<J3PostChannelMessageResult, J3OperationError>;
+    readonly scheduleCheckInbox: (input: {
+      readonly channelId: string;
+      readonly agentId: string;
+      readonly afterSeconds: number;
+      readonly reason?: string;
+    }) => Effect.Effect<{ readonly dueAt: string }, J3OperationError>;
   }
 >()("j3/RoomService") {}
 
@@ -101,12 +112,21 @@ export const layer = Layer.effect(
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const fork = yield* FiberSet.makeRuntime<never>();
     const thinking = new Map<string, Set<string>>();
+    const inFlightWakes = new Set<string>();
+    const pendingWakes = new Map<
+      string,
+      { readonly room: J3Channel; readonly botId: string; readonly hopCount: number }
+    >();
+    const checkTokens = new Map<string, string>();
+
+    const wakeKey = (channelId: string, botId: string) => `${channelId}:${botId}`;
 
     const readShell = (threadId: string) =>
       threads.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null));
 
     const refreshContext = Effect.fn("RoomService.refreshContext")(function* (threadId: string) {
       const bot = (yield* agents.listAgents()).find((agent) => agent.id === threadId);
+      setRegisteredJ3Bot(threadId, bot !== undefined);
       const rows = yield* sql<{ readonly policy: string | null }>`
         SELECT delegation_policy_json AS policy FROM j3_channels
         WHERE t3_thread_id = ${threadId} AND delegation_policy_json IS NOT NULL LIMIT 1
@@ -150,6 +170,55 @@ export const layer = Layer.effect(
       return bots;
     });
 
+    const ensureRoomThread = Effect.fn("RoomService.ensureRoomThread")(function* (
+      room: J3Channel,
+      bot: J3Agent,
+      homeShell: NonNullable<
+        Awaited<ReturnType<typeof readShell> extends Effect.Effect<infer A, any, any> ? A : never>
+      >,
+    ) {
+      const rows = yield* sql<{ readonly room_thread_id: string | null }>`
+        SELECT room_thread_id FROM j3_channel_members
+        WHERE channel_id = ${room.id} AND member_kind = 'agent' AND member_id = ${bot.id}
+        LIMIT 1
+      `.pipe(Effect.mapError(toOpError("Failed to read room worker thread")));
+      const existingId = rows[0]?.room_thread_id ?? null;
+      if (existingId !== null) {
+        const existingShell = yield* readShell(existingId);
+        if (existingShell !== null && existingShell.deletedAt === null) {
+          registerJ3RoomWorkerThread(existingId, bot.id);
+          setJ3TurnContext(existingId, botContextText(bot, !PROVISIONAL_NAME.test(bot.name)));
+          return existingShell;
+        }
+      }
+      const targetThreadId = ThreadId.make(NodeCrypto.randomUUID());
+      yield* threads
+        .dispatch({
+          type: "thread.fork",
+          commandId: CommandId.make(`j3-room-worker:${room.id}:${bot.id}:${targetThreadId}`),
+          sourceThreadId: homeShell.id,
+          targetThreadId,
+          sourcePoint: { type: "latest_stable" },
+          title: `#${room.title} · @${bot.name}`,
+          sideChat: true,
+          createdBy: "agent",
+          creationSource: "server",
+        })
+        .pipe(Effect.mapError(toOpError("Failed to create room worker thread")));
+      yield* sql`
+        UPDATE j3_channel_members
+        SET room_thread_id = ${String(targetThreadId)}
+        WHERE channel_id = ${room.id} AND member_kind = 'agent' AND member_id = ${bot.id}
+      `.pipe(Effect.mapError(toOpError("Failed to save room worker thread")));
+      registerJ3RoomWorkerThread(String(targetThreadId), bot.id);
+      setJ3TurnContext(
+        String(targetThreadId),
+        botContextText(bot, !PROVISIONAL_NAME.test(bot.name)),
+      );
+      const created = yield* readShell(String(targetThreadId));
+      return created ?? homeShell;
+    });
+
     const wake: (input: {
       readonly room: J3Channel;
       readonly botId: string;
@@ -159,6 +228,8 @@ export const layer = Layer.effect(
       botId,
       hopCount,
     }) {
+      // Cancel any pending scheduled inbox check since this bot is waking now.
+      checkTokens.delete(wakeKey(room.id, botId));
       const shell = yield* readShell(botId);
       if (shell === null) {
         return yield* new J3OperationError({ message: "This bot's thread no longer exists." });
@@ -169,6 +240,10 @@ export const layer = Layer.effect(
       ]);
       const latest = delta.entries.at(-1);
       if (latest === undefined) return;
+      const botRecord = bots.find((candidate) => candidate.id === botId);
+      const workerShell = botRecord
+        ? yield* ensureRoomThread(room, botRecord, shell).pipe(Effect.orElseSucceed(() => shell))
+        : shell;
       const nameOf = (senderId: string) => {
         const bot = bots.find((candidate) => candidate.id === senderId);
         return bot ? `@${bot.name}` : senderId;
@@ -180,7 +255,7 @@ export const layer = Layer.effect(
             `${nameOf(entry.senderId)}${entry.tag === "ambient" ? "" : ` (${entry.tag})`}: ${entry.body}`,
         ),
       ].join("\n\n");
-      const target = { projectId: shell.projectId, threadId: shell.id };
+      const target = { projectId: workerShell.projectId, threadId: workerShell.id };
       const wakeStartedAt = DateTime.formatIso(yield* DateTime.now);
       const sent = yield* threads
         .sendToThread({
@@ -194,7 +269,11 @@ export const layer = Layer.effect(
           creationSource: "server",
         })
         .pipe(Effect.mapError(toOpError("Could not reach the bot")));
-      yield* channels.advanceAgentCursor(room.id, botId, latest.messageId);
+      yield* sql`
+        UPDATE j3_channel_members
+        SET last_delivered_message_id = ${latest.messageId}
+        WHERE channel_id = ${room.id} AND member_kind = 'agent' AND member_id = ${botId}
+      `.pipe(Effect.ignore({ log: true }));
       const { run, timedOut } = yield* threads
         .waitForThread({ ...target, runId: sent.run.id, timeoutMs: REPLY_TIMEOUT_MS })
         .pipe(Effect.mapError(toOpError("Lost track of the bot's answer")));
@@ -203,6 +282,8 @@ export const layer = Layer.effect(
           message: timedOut ? "The bot is still working." : "The bot stopped before it answered.",
         });
       }
+      // Only advance last_seen_message_id after the run actually completes so failed/cancelled runs do not lose unread messages.
+      yield* channels.advanceAgentCursor(room.id, botId, latest.messageId);
       const { messages } = yield* threads
         .getProjectThreadRecords(target, ["messages"], { runIds: [run.id] })
         .pipe(Effect.mapError(toOpError("Could not read the bot's answer")));
@@ -232,6 +313,42 @@ export const layer = Layer.effect(
       });
     });
 
+    const dispatchWake = (room: J3Channel, botId: string, hopCount: number): void => {
+      const key = wakeKey(room.id, botId);
+      if (inFlightWakes.has(key)) {
+        pendingWakes.set(key, { room, botId, hopCount });
+        return;
+      }
+      inFlightWakes.add(key);
+      const active = thinking.get(room.id) ?? new Set<string>();
+      thinking.set(room.id, active.add(botId));
+      fork(
+        wake({ room, botId, hopCount }).pipe(
+          Effect.catch((error) =>
+            channels.postMessage({
+              channelId: room.id,
+              body: error.message,
+              senderKind: "system",
+              senderId: botId,
+              deliveryMode: "ambient",
+            }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              inFlightWakes.delete(key);
+              active.delete(botId);
+              const queued = pendingWakes.get(key);
+              if (queued !== undefined) {
+                pendingWakes.delete(key);
+                dispatchWake(queued.room, queued.botId, queued.hopCount);
+              }
+            }),
+          ),
+          Effect.ignoreCause({ log: true }),
+        ),
+      );
+    };
+
     const post = Effect.fn("RoomService.post")(function* (input: J3PostChannelMessageInput) {
       yield* syncBots();
       const room = yield* channels.getChannel(input.channelId);
@@ -239,25 +356,50 @@ export const layer = Layer.effect(
       if (room === null) return result;
       for (const botId of result.wakeAgentIds) {
         if (botId === "user") continue;
-        const active = thinking.get(room.id) ?? new Set<string>();
-        thinking.set(room.id, active.add(botId));
-        fork(
-          wake({ room, botId, hopCount: result.message.hopCount }).pipe(
-            Effect.catch((error) =>
-              channels.postMessage({
-                channelId: room.id,
-                body: error.message,
-                senderKind: "system",
-                senderId: botId,
-                deliveryMode: "ambient",
-              }),
-            ),
-            Effect.ensuring(Effect.sync(() => active.delete(botId))),
-            Effect.ignoreCause({ log: true }),
-          ),
-        );
+        dispatchWake(room, botId, result.message.hopCount);
       }
       return result;
+    });
+
+    const scheduleCheckInbox: RoomService["Service"]["scheduleCheckInbox"] = Effect.fn(
+      "RoomService.scheduleCheckInbox",
+    )(function* ({ channelId, agentId, afterSeconds, reason }) {
+      const clampedSeconds = Math.min(86_400, Math.max(5, Math.floor(afterSeconds)));
+      const now = yield* DateTime.now;
+      const nowIso = DateTime.formatIso(now);
+      const dueAt = DateTime.formatIso(DateTime.add(now, { seconds: clampedSeconds }));
+      yield* sql`
+        INSERT INTO j3_scheduled_checks (channel_id, agent_id, due_at, reason, created_at)
+        VALUES (${channelId}, ${agentId}, ${dueAt}, ${reason ?? null}, ${nowIso})
+        ON CONFLICT(channel_id, agent_id) DO UPDATE SET
+          due_at = excluded.due_at,
+          reason = excluded.reason,
+          created_at = excluded.created_at
+      `.pipe(Effect.mapError(toOpError("Failed to schedule inbox check")));
+      const key = wakeKey(channelId, agentId);
+      const token = NodeCrypto.randomUUID();
+      checkTokens.set(key, token);
+      fork(
+        Effect.sleep(Duration.seconds(clampedSeconds)).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              if (checkTokens.get(key) !== token) return;
+              checkTokens.delete(key);
+              yield* sql`
+                DELETE FROM j3_scheduled_checks
+                WHERE channel_id = ${channelId} AND agent_id = ${agentId}
+              `.pipe(Effect.ignore({ log: true }));
+              const delta = yield* channels.compileAgentDelta(channelId, agentId);
+              if (delta.entries.length === 0) return;
+              const room = yield* channels.getChannel(channelId);
+              if (room === null) return;
+              dispatchWake(room, agentId, 0);
+            }),
+          ),
+          Effect.ignoreCause({ log: true }),
+        ),
+      );
+      return { dueAt };
     });
 
     const makeBot = Effect.fn("RoomService.makeBot")(function* (threadId: string) {
@@ -347,6 +489,6 @@ export const layer = Layer.effect(
       Effect.ignore({ log: true }),
     );
 
-    return { snapshot, makeBot, removeBot, deleteRoom, setThreadPolicy, post };
+    return { snapshot, makeBot, removeBot, deleteRoom, setThreadPolicy, post, scheduleCheckInbox };
   }),
 );

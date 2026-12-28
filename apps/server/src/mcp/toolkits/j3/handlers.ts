@@ -16,6 +16,7 @@ import { QueueService } from "../../../j3/QueueService.ts";
 import { RefGraphService } from "../../../j3/RefGraphService.ts";
 import { RoomService } from "../../../j3/RoomService.ts";
 import { SemanticBoardService } from "../../../j3/SemanticBoardService.ts";
+import { resolveJ3BotId } from "../../../j3/threadContext.ts";
 import { ThreadWorkspaceService } from "../../../project/ThreadWorkspaceService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -38,7 +39,7 @@ const failing = <A, E, R>(effect: Effect.Effect<A, E | J3OperationError, R>) =>
 
 const callerId = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
-  Effect.map((scope) => String(scope.thread.threadId)),
+  Effect.map((scope) => resolveJ3BotId(String(scope.thread.threadId))),
 );
 
 const roomsOf = Effect.fn("J3Tools.roomsOf")(function* (threadId: string) {
@@ -334,6 +335,45 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
           };
         }),
       };
+    }).pipe(failing),
+  ),
+  channel_check_unread: McpToolAccess.readsAsCaller(({ room, ack }) =>
+    Effect.gen(function* () {
+      const threadId = yield* callerId;
+      const found = yield* findRoom(threadId, room);
+      const channels = yield* ChannelOrchestratorService;
+      const { bots } = yield* (yield* RoomService).snapshot();
+      const delta = yield* channels.compileAgentDelta(found.id, threadId);
+      const latest = delta.entries.at(-1);
+      if (ack !== false && latest !== undefined) {
+        yield* channels.advanceAgentCursor(found.id, threadId, latest.messageId);
+      }
+      return {
+        latestSeq: delta.latestSeq,
+        messages: delta.entries.map((entry) => {
+          const bot = bots.find(({ id }) => id === entry.senderId);
+          return {
+            id: entry.messageId,
+            seq: entry.seq,
+            from: bot ? `@${bot.name}` : entry.senderId,
+            tag: entry.tag,
+            body: entry.body,
+            at: entry.createdAt,
+          };
+        }),
+      };
+    }).pipe(failing),
+  ),
+  schedule_check_inbox: McpToolAccess.actsAsCaller(({ room, afterSeconds, reason }) =>
+    Effect.gen(function* () {
+      const threadId = yield* callerId;
+      const found = yield* findRoom(threadId, room);
+      return yield* (yield* RoomService).scheduleCheckInbox({
+        channelId: found.id,
+        agentId: threadId,
+        afterSeconds,
+        ...(reason === undefined ? {} : { reason }),
+      });
     }).pipe(failing),
   ),
   channel_post: McpToolAccess.actsAsCaller(({ room, body }) =>

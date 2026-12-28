@@ -368,6 +368,45 @@ const ChannelPost = writing(
     success: Schema.Struct({ woke: Schema.Number }),
   }),
 );
+const ChannelCheckUnread = reading(
+  "Check unread room messages",
+  Tool.make("channel_check_unread", {
+    ...shared,
+    description:
+      "Pull unseen messages in a #room since your read cursor (never echoes your own messages). Advances your read cursor by default unless `ack: false`.",
+    parameters: Schema.Struct({
+      room: TrimmedNonEmptyString,
+      ack: Schema.optionalKey(Schema.Boolean),
+    }),
+    success: Schema.Struct({
+      latestSeq: Schema.Number,
+      messages: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          seq: Schema.Number,
+          from: Schema.String,
+          tag: Schema.String,
+          body: Schema.String,
+          at: Schema.String,
+        }),
+      ),
+    }),
+  }),
+);
+const ScheduleCheckInbox = writing(
+  "Schedule conditional inbox check",
+  Tool.make("schedule_check_inbox", {
+    ...shared,
+    description:
+      "Schedule a delayed check on a #room (5s to 24h). Zero tokens if nothing new arrived; wakes you only if unread messages exist when the timer fires.",
+    parameters: Schema.Struct({
+      room: TrimmedNonEmptyString,
+      afterSeconds: Schema.Number,
+      reason: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+    success: Schema.Struct({ dueAt: Schema.String }),
+  }),
+);
 const ChannelBroadcastWhisper = writing(
   "Broadcast a whispered message",
   Tool.make("channel_broadcast_whisper", {
@@ -543,6 +582,8 @@ export const J3Toolkit = Toolkit.make(
   MemoNap,
   MemoForget,
   ChannelRead,
+  ChannelCheckUnread,
+  ScheduleCheckInbox,
   ChannelPost,
   ChannelBroadcastWhisper,
   ChannelCreate,
