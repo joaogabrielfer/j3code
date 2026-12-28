@@ -10,11 +10,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import {
@@ -63,6 +65,14 @@ export class ThreadWorkspaceService extends Context.Service<
       { readonly projectId: ProjectId; readonly cwd: string },
       ThreadWorkspaceError
     >;
+    readonly moveWorkspaceWhenIdle: (input: {
+      readonly threadId: ThreadId;
+      readonly target: ThreadWorkspaceDestination;
+      readonly deferIfRunning?: boolean;
+    }) => Effect.Effect<
+      { readonly projectId: ProjectId; readonly cwd: string; readonly movesWhenTurnEnds: boolean },
+      ThreadWorkspaceError
+    >;
     /**
      * Turns a No project thread's folder into a project, in place, and moves every
      * thread working in that folder into it. Running it again finishes a partial move.
@@ -74,6 +84,7 @@ export class ThreadWorkspaceService extends Context.Service<
 >()("t3/project/ThreadWorkspaceService") {}
 
 const make = Effect.gen(function* () {
+  const layerScope = yield* Effect.scope;
   const managedFolders = yield* ManagedProjectFolders.ManagedProjectFolders;
   const projects = yield* ProjectService.ProjectService;
   const threads = yield* ThreadManagementService.ThreadManagementService;
@@ -391,7 +402,60 @@ const make = Effect.gen(function* () {
     (effect, input) => moves.withLock(input.threadId, effect),
   );
 
-  return ThreadWorkspaceService.of({ promote, moveWorkspace });
+  const moveWorkspaceWhenIdle: ThreadWorkspaceService["Service"]["moveWorkspaceWhenIdle"] =
+    Effect.fn("ThreadWorkspaceService.moveWorkspaceWhenIdle")(function* (input) {
+      const { threadId, target, deferIfRunning = false } = input;
+      const thread = yield* threads
+        .getThreadShell(threadId)
+        .pipe(Effect.mapError(fail("Could not read the thread.")));
+      if (thread === null || thread.deletedAt !== null || thread.archivedAt !== null) {
+        return yield* new ThreadWorkspaceError({ reason: "Thread is unavailable." });
+      }
+      if (!deferIfRunning || thread.activeRunId === null) {
+        const moved = yield* moveWorkspace({ threadId, target });
+        return { ...moved, movesWhenTurnEnds: false };
+      }
+      const projectId =
+        target.type === "scratch"
+          ? (yield* managedFolders.ensureScratchProject.pipe(
+              Effect.mapError(fail("Could not open No project.")),
+            )).projectId
+          : target.type === "project"
+            ? target.projectId
+            : thread.projectId;
+      const project = Option.getOrUndefined(
+        yield* projects
+          .getById(projectId)
+          .pipe(Effect.mapError(fail("Could not read the project."))),
+      );
+      if (project === undefined || project.archivedAt != null) {
+        return yield* new ThreadWorkspaceError({
+          reason: "The destination project is unavailable.",
+        });
+      }
+      const runId = thread.activeRunId;
+      yield* Effect.gen(function* () {
+        yield* threads
+          .waitForThread({
+            projectId: thread.projectId,
+            threadId,
+            runId,
+            timeoutMs: 120_000,
+          })
+          .pipe(Effect.ignore({ log: true }));
+        yield* moveWorkspace({ threadId, target }).pipe(
+          Effect.retry({
+            schedule: Schedule.spaced(Duration.millis(500)),
+            times: 10,
+            while: (err) => err.reason.includes("checkpoint"),
+          }),
+          Effect.ignoreCause({ log: true }),
+        );
+      }).pipe(Effect.forkIn(layerScope));
+      return { projectId, cwd: project.workspaceRoot, movesWhenTurnEnds: true };
+    });
+
+  return ThreadWorkspaceService.of({ promote, moveWorkspace, moveWorkspaceWhenIdle });
 });
 
 export const layer = Layer.effect(ThreadWorkspaceService, make);

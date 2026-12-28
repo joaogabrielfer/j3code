@@ -1,0 +1,496 @@
+import {
+  J3ArtifactKind,
+  J3ArtifactRevision,
+  J3BoardNodeKind,
+  J3EntityLink,
+  J3OptMemEntry,
+  J3OptMemNode,
+  J3QueueTask,
+  J3QueueTaskStatus,
+  J3WorkingSetItem,
+  OrchestratorMcpFailure,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as ArtifactService from "../../../j3/ArtifactService.ts";
+import * as ChannelOrchestratorService from "../../../j3/ChannelOrchestratorService.ts";
+import * as InboxActivityService from "../../../j3/InboxActivityService.ts";
+import * as OptMemService from "../../../j3/OptMemService.ts";
+import * as QueueService from "../../../j3/QueueService.ts";
+import * as RefGraphService from "../../../j3/RefGraphService.ts";
+import * as RoomService from "../../../j3/RoomService.ts";
+import * as SemanticBoardService from "../../../j3/SemanticBoardService.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadWorkspaceService from "../../../project/ThreadWorkspaceService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+
+const shared = {
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+    ThreadWorkspaceService.ThreadWorkspaceService,
+    ArtifactService.ArtifactService,
+    ChannelOrchestratorService.ChannelOrchestratorService,
+    InboxActivityService.InboxActivityService,
+    OptMemService.OptMemService,
+    QueueService.QueueService,
+    RefGraphService.RefGraphService,
+    RoomService.RoomService,
+    SemanticBoardService.SemanticBoardService,
+  ],
+};
+
+/** Everything here belongs to a thread or to a room one is in, so outside clients have no use for it. */
+const reading = <T extends Tool.Any>(title: string, tool: T) =>
+  tool
+    .annotate(Tool.Title, title)
+    .annotate(Tool.Readonly, true)
+    .annotate(Tool.Destructive, false)
+    .annotate(Tool.Idempotent, true)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients) as T;
+const writing = <T extends Tool.Any>(title: string, tool: T, destructive = false) =>
+  tool
+    .annotate(Tool.Title, title)
+    .annotate(Tool.Destructive, destructive)
+    .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients) as T;
+
+const room = Schema.optionalKey(
+  TrimmedNonEmptyString.annotate({ description: "A #room you are in. Default: this chat." }),
+);
+const Ok = Schema.Struct({ ok: Schema.Literal(true) });
+
+const ArtifactSummary = Schema.Struct({
+  ref: Schema.String,
+  title: Schema.String,
+  kind: J3ArtifactKind,
+  version: Schema.Number,
+  updatedAt: Schema.String,
+});
+
+const ArtifactRead = reading(
+  "Read artifacts",
+  Tool.make("artifact_read", {
+    ...shared,
+    description:
+      "Read a document from the Artifacts panel by ref (art:slug), or list the chat's artifacts without one.",
+    parameters: Schema.Struct({ ref: Schema.optionalKey(TrimmedNonEmptyString), room }),
+    success: Schema.Struct({
+      artifacts: Schema.Array(ArtifactSummary),
+      content: Schema.NullOr(Schema.String),
+    }),
+  }),
+);
+const ArtifactCreate = writing(
+  "Create an artifact",
+  Tool.make("artifact_create", {
+    ...shared,
+    description:
+      "Save a living document (spec, decision, design, notes) the user reads and edits beside the chat. Use for text worth keeping, not for repository files.",
+    parameters: Schema.Struct({
+      title: TrimmedNonEmptyString,
+      content: Schema.String,
+      kind: Schema.optionalKey(J3ArtifactKind),
+      room,
+    }),
+    success: ArtifactSummary,
+  }),
+);
+const ArtifactPatch = writing(
+  "Update an artifact",
+  Tool.make("artifact_patch", {
+    ...shared,
+    description:
+      "Replace an artifact's content. Read it first and pass the version you read; if someone changed it since, this fails: read again and merge.",
+    parameters: Schema.Struct({
+      ref: TrimmedNonEmptyString,
+      expectedVersion: Schema.Number,
+      content: Schema.String,
+      title: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+    success: ArtifactSummary,
+  }),
+);
+const ArtifactHistory = reading(
+  "Read artifact history",
+  Tool.make("artifact_history", {
+    ...shared,
+    description: "List saved revisions of an artifact by ref (art:slug).",
+    parameters: Schema.Struct({ ref: TrimmedNonEmptyString }),
+    success: Schema.Struct({ revisions: Schema.Array(J3ArtifactRevision) }),
+  }),
+);
+const ArtifactExport = writing(
+  "Export artifact to file",
+  Tool.make("artifact_export", {
+    ...shared,
+    description:
+      "Write a living artifact to a file on disk (`targetPath` optional if already synced).",
+    parameters: Schema.Struct({
+      ref: TrimmedNonEmptyString,
+      targetPath: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+    success: Schema.Struct({
+      artifact: ArtifactSummary,
+      writtenPath: Schema.String,
+    }),
+  }),
+);
+
+const BoardView = Schema.Struct({
+  nodes: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      label: Schema.String,
+      kind: J3BoardNodeKind,
+      group: Schema.NullOr(Schema.String),
+      status: Schema.NullOr(Schema.String),
+      ref: Schema.NullOr(Schema.String),
+    }),
+  ),
+  edges: Schema.Array(
+    Schema.Struct({ from: Schema.String, to: Schema.String, label: Schema.NullOr(Schema.String) }),
+  ),
+});
+const BoardRead = reading(
+  "Read the board",
+  Tool.make("board_read", {
+    ...shared,
+    description: "Read the chat's idea board: its nodes, groups and connections.",
+    parameters: Schema.Struct({ room }),
+    success: BoardView,
+  }),
+);
+const nodeFields = {
+  kind: Schema.optionalKey(J3BoardNodeKind),
+  group: Schema.optionalKey(TrimmedNonEmptyString),
+  status: Schema.optionalKey(TrimmedNonEmptyString),
+  ref: Schema.optionalKey(TrimmedNonEmptyString),
+};
+const BoardEdit = writing(
+  "Edit the board",
+  Tool.make("board_edit", {
+    ...shared,
+    description:
+      "Change the chat's idea board in one call. Describe nodes and connections; positions are laid out for you. `group`, `from` and `to` take a node id, or the `key` of a node added in this call.",
+    parameters: Schema.Struct({
+      add: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            key: Schema.optionalKey(TrimmedNonEmptyString),
+            label: TrimmedNonEmptyString,
+            ...nodeFields,
+          }),
+        ),
+      ),
+      update: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            id: TrimmedNonEmptyString,
+            label: Schema.optionalKey(TrimmedNonEmptyString),
+            ...nodeFields,
+          }),
+        ),
+      ),
+      connect: Schema.optionalKey(
+        Schema.Array(
+          Schema.Struct({
+            from: TrimmedNonEmptyString,
+            to: TrimmedNonEmptyString,
+            label: Schema.optionalKey(TrimmedNonEmptyString),
+          }),
+        ),
+      ),
+      remove: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+      room,
+    }),
+    success: BoardView,
+  }),
+  true,
+);
+
+const QueueList = reading(
+  "List queue tasks",
+  Tool.make("queue_list", {
+    ...shared,
+    description: "List the shared task queue of this chat or a room, highest priority first.",
+    parameters: Schema.Struct({ status: Schema.optionalKey(J3QueueTaskStatus), room }),
+    success: Schema.Struct({ tasks: Schema.Array(J3QueueTask) }),
+  }),
+);
+const QueueAdd = writing(
+  "Add a queue task",
+  Tool.make("queue_add", {
+    ...shared,
+    description:
+      "Add a task to the shared queue the user and other bots see and can claim. Not for your own step-by-step plan.",
+    parameters: Schema.Struct({
+      title: TrimmedNonEmptyString,
+      details: Schema.optionalKey(TrimmedNonEmptyString),
+      priority: Schema.optionalKey(Schema.Number),
+      ref: Schema.optionalKey(TrimmedNonEmptyString),
+      room,
+    }),
+    success: J3QueueTask,
+  }),
+);
+const QueueClaim = writing(
+  "Claim a queue task",
+  Tool.make("queue_claim", {
+    ...shared,
+    description: "Take a queue task before working on it. Fails if another agent holds it.",
+    parameters: Schema.Struct({ id: Schema.Number }),
+    success: J3QueueTask,
+  }),
+);
+const QueueUpdate = writing(
+  "Update a queue task",
+  Tool.make("queue_update", {
+    ...shared,
+    description: "Mark a queue task done or blocked, or correct its text.",
+    parameters: Schema.Struct({
+      id: Schema.Number,
+      status: Schema.optionalKey(J3QueueTaskStatus),
+      title: Schema.optionalKey(TrimmedNonEmptyString),
+      details: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+    success: J3QueueTask,
+  }),
+);
+
+const MemoWake = reading(
+  "Load memory",
+  Tool.make("memo_wake", {
+    ...shared,
+    description:
+      "Load the chat's long-term memory: summaries, recent notes, and spans that still need a summary.",
+    parameters: Schema.Struct({ room }),
+    success: Schema.Struct({
+      context: Schema.String,
+      totalNotes: Schema.Number,
+      needSummary: Schema.Array(Schema.Struct({ lo: Schema.Number, hi: Schema.Number })),
+    }),
+  }),
+);
+const MemoNote = writing(
+  "Remember a note",
+  Tool.make("memo_note", {
+    ...shared,
+    description:
+      "Remember one durable fact, decision or preference for later turns. One fact per note.",
+    parameters: Schema.Struct({ content: TrimmedNonEmptyString, room }),
+    success: J3OptMemEntry,
+  }),
+);
+const MemoRecall = reading(
+  "Search memory",
+  Tool.make("memo_recall", {
+    ...shared,
+    description: "Search the chat's long-term memory by words, or by pattern with mode regex.",
+    parameters: Schema.Struct({
+      query: TrimmedNonEmptyString,
+      mode: Schema.optionalKey(Schema.Literals(["fts", "regex"])),
+      room,
+    }),
+    success: Schema.Struct({ notes: Schema.Array(J3OptMemEntry) }),
+  }),
+);
+const span = { lo: Schema.Number, hi: Schema.Number };
+const MemoZoom = reading(
+  "Open a memory span",
+  Tool.make("memo_zoom", {
+    ...shared,
+    description: "Read the original notes behind a memory summary, by its lo and hi.",
+    parameters: Schema.Struct({ ...span, room }),
+    success: Schema.Struct({ notes: Schema.Array(J3OptMemEntry) }),
+  }),
+);
+const MemoNap = writing(
+  "Summarize memory",
+  Tool.make("memo_nap", {
+    ...shared,
+    description: "Store your summary for a span that memo_wake lists in needSummary.",
+    parameters: Schema.Struct({ ...span, summary: TrimmedNonEmptyString, room }),
+    success: Schema.Struct({ nodes: Schema.Array(J3OptMemNode) }),
+  }),
+);
+const MemoForget = writing(
+  "Forget memory",
+  Tool.make("memo_forget", {
+    ...shared,
+    description: "Delete a span of remembered notes, only when they are wrong or the user asks.",
+    parameters: Schema.Struct({ ...span, room }),
+    success: Schema.Struct({ forgotten: Schema.Number }),
+  }),
+  true,
+);
+
+const ChannelRead = reading(
+  "Read a room",
+  Tool.make("channel_read", {
+    ...shared,
+    description:
+      "Read a group room's recent messages, or list the rooms you are in without `room`.",
+    parameters: Schema.Struct({ room: Schema.optionalKey(TrimmedNonEmptyString) }),
+    success: Schema.Struct({
+      rooms: Schema.Array(Schema.String),
+      messages: Schema.Array(
+        Schema.Struct({
+          id: Schema.String,
+          seq: Schema.Number,
+          from: Schema.String,
+          body: Schema.String,
+          at: Schema.String,
+        }),
+      ),
+    }),
+  }),
+);
+const ChannelPost = writing(
+  "Post in a room",
+  Tool.make("channel_post", {
+    ...shared,
+    description:
+      "Post in a group room you are in. Plain text informs everyone, @bot wakes that bot, @bot! asks it in private. Do not use it to answer a [room] message: your final answer is posted there already.",
+    parameters: Schema.Struct({ room: TrimmedNonEmptyString, body: TrimmedNonEmptyString }),
+    success: Schema.Struct({ woke: Schema.Number }),
+  }),
+);
+const ChannelBroadcastWhisper = writing(
+  "Broadcast a whispered message",
+  Tool.make("channel_broadcast_whisper", {
+    ...shared,
+    description:
+      "Make a previously whispered room message visible to everyone in the room so other bots see it on their next delta.",
+    parameters: Schema.Struct({ messageId: TrimmedNonEmptyString }),
+    success: Ok,
+  }),
+);
+const DistillToArtifact = writing(
+  "Distill discussion to artifact",
+  Tool.make("distill_to_artifact", {
+    ...shared,
+    description:
+      "Compress a room or chat discussion into a living artifact and collapse the old messages behind its ref.",
+    parameters: Schema.Struct({
+      title: TrimmedNonEmptyString,
+      summary: Schema.String,
+      kind: Schema.optionalKey(J3ArtifactKind),
+      upToSeq: Schema.optionalKey(Schema.Number),
+      room,
+    }),
+    success: Schema.Struct({
+      artifact: ArtifactSummary,
+      collapsedCount: Schema.Number,
+      refUri: Schema.String,
+    }),
+  }),
+);
+const InboxPing = writing(
+  "Ask for the user's attention",
+  Tool.make("inbox_ping_user", {
+    ...shared,
+    description:
+      "Put one line in the user's inbox when work cannot go on without them or a result needs them now. Not for progress.",
+    parameters: Schema.Struct({ summary: TrimmedNonEmptyString }),
+    success: Ok,
+  }),
+);
+const WorkingSetList = reading(
+  "List shelf items",
+  Tool.make("working_set_list", {
+    ...shared,
+    description: "List the pinned refs on this chat's or a room's parked shelf.",
+    parameters: Schema.Struct({ room }),
+    success: Schema.Struct({ items: Schema.Array(J3WorkingSetItem) }),
+  }),
+);
+const WorkingSetPin = writing(
+  "Pin to the shelf",
+  Tool.make("working_set_pin", {
+    ...shared,
+    description:
+      "Pin a ref (art:slug, task:14) to the chat's shelf so the user can reopen it. New artifacts are pinned already.",
+    parameters: Schema.Struct({
+      ref: TrimmedNonEmptyString,
+      folder: Schema.optionalKey(TrimmedNonEmptyString),
+      room,
+    }),
+    success: Ok,
+  }),
+);
+const WorkingSetUnpin = writing(
+  "Unpin from the shelf",
+  Tool.make("working_set_unpin", {
+    ...shared,
+    description: "Remove a ref from this chat's or a room's parked shelf.",
+    parameters: Schema.Struct({ ref: TrimmedNonEmptyString, room }),
+    success: Ok,
+  }),
+);
+const RefBacklinks = reading(
+  "Read ref links",
+  Tool.make("ref_backlinks", {
+    ...shared,
+    description:
+      "List incoming backlinks and outgoing links for a universal ref (art:slug, task:14, board:...).",
+    parameters: Schema.Struct({ ref: TrimmedNonEmptyString }),
+    success: Schema.Struct({
+      backlinks: Schema.Array(J3EntityLink),
+      outgoing: Schema.Array(J3EntityLink),
+    }),
+  }),
+);
+const ThreadMoveProject = writing(
+  "Move thread to local project",
+  Tool.make("thread_move_project", {
+    ...shared,
+    description:
+      "Move a thread to a local project (`projectId` from `t3_project_list`) or to No project (`scratch: true`) on this machine. Omit `threadId` for this thread (moving this thread applies as soon as your turn ends). Never use `t3_thread_handoff` for local projects; `t3_thread_handoff` is only for moving to another machine.",
+    parameters: Schema.Struct({
+      threadId: Schema.optionalKey(ThreadId),
+      projectId: Schema.optionalKey(ProjectId),
+      scratch: Schema.optionalKey(Schema.Boolean),
+    }),
+    success: Schema.Struct({
+      projectId: ProjectId,
+      cwd: Schema.String,
+      movesWhenTurnEnds: Schema.Boolean,
+    }),
+  }),
+  true,
+);
+
+export const J3Toolkit = Toolkit.make(
+  ArtifactRead,
+  ArtifactCreate,
+  ArtifactPatch,
+  ArtifactHistory,
+  ArtifactExport,
+  BoardRead,
+  BoardEdit,
+  QueueList,
+  QueueAdd,
+  QueueClaim,
+  QueueUpdate,
+  MemoWake,
+  MemoNote,
+  MemoRecall,
+  MemoZoom,
+  MemoNap,
+  MemoForget,
+  ChannelRead,
+  ChannelPost,
+  ChannelBroadcastWhisper,
+  DistillToArtifact,
+  InboxPing,
+  WorkingSetList,
+  WorkingSetPin,
+  WorkingSetUnpin,
+  RefBacklinks,
+  ThreadMoveProject,
+);

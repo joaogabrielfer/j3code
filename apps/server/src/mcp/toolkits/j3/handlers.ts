@@ -1,0 +1,427 @@
+import {
+  type J3Artifact,
+  type J3BoardCompiledLayout,
+  type J3OperationError,
+  OrchestratorMcpFailure,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import { ArtifactService, artifactRefUri } from "../../../j3/ArtifactService.ts";
+import { ChannelOrchestratorService } from "../../../j3/ChannelOrchestratorService.ts";
+import { InboxActivityService } from "../../../j3/InboxActivityService.ts";
+import { OptMemService } from "../../../j3/OptMemService.ts";
+import { QueueService } from "../../../j3/QueueService.ts";
+import { RefGraphService } from "../../../j3/RefGraphService.ts";
+import { RoomService } from "../../../j3/RoomService.ts";
+import { SemanticBoardService } from "../../../j3/SemanticBoardService.ts";
+import { ThreadWorkspaceService } from "../../../project/ThreadWorkspaceService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import { J3Toolkit } from "./tools.ts";
+
+const RECENT_MESSAGES = 50;
+
+const isToolFailure = Schema.is(OrchestratorMcpFailure);
+const invalid = (message: string) =>
+  new OrchestratorMcpFailure({ code: "invalid_request", message });
+
+const failing = <A, E, R>(effect: Effect.Effect<A, E | J3OperationError, R>) =>
+  effect.pipe(
+    Effect.mapError((error) =>
+      isToolFailure(error)
+        ? error
+        : invalid(error instanceof Error ? error.message : String(error)),
+    ),
+  );
+
+const callerId = McpInvocationContext.McpInvocationContext.pipe(
+  Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
+  Effect.map((scope) => String(scope.thread.threadId)),
+);
+
+const roomsOf = Effect.fn("J3Tools.roomsOf")(function* (threadId: string) {
+  const channels = yield* ChannelOrchestratorService;
+  const rooms = yield* channels.listChannels({ kind: "group" });
+  const joined = yield* Effect.forEach(rooms, (room) =>
+    channels
+      .listMembers(room.id)
+      .pipe(Effect.map((members) => members.some((member) => member.memberId === threadId))),
+  );
+  return rooms.filter((_, index) => joined[index]);
+});
+
+const findRoom = Effect.fn("J3Tools.findRoom")(function* (threadId: string, name: string) {
+  const wanted = name.replace(/^#/, "").toLowerCase();
+  const rooms = yield* roomsOf(threadId);
+  const room = rooms.find(
+    (candidate) => candidate.id === name || candidate.title.toLowerCase() === wanted,
+  );
+  return (
+    room ??
+    (yield* invalid(
+      rooms.length === 0
+        ? "You are in no rooms."
+        : `You are not in #${wanted}. Your rooms: ${rooms.map(({ title }) => `#${title}`).join(", ")}.`,
+    ))
+  );
+});
+
+/** What the plugin panels key their content by: the calling chat, or a room it is in. */
+const place = Effect.fn("J3Tools.place")(function* (room: string | undefined) {
+  const threadId = yield* callerId;
+  const channelId =
+    room === undefined ? `thread_${threadId}` : (yield* findRoom(threadId, room)).id;
+  return { threadId, channelId, boardId: `board_${channelId}`, treeId: `mem_${channelId}` };
+});
+
+const summaryOf = (artifact: J3Artifact) => ({
+  ref: artifactRefUri(artifact.kind, artifact.slug),
+  title: artifact.title,
+  kind: artifact.kind,
+  version: artifact.version,
+  updatedAt: artifact.updatedAt,
+});
+
+const boardView = ({ nodes, edges }: J3BoardCompiledLayout) => ({
+  nodes: nodes.map(({ node }) => ({
+    id: node.id,
+    label: node.label,
+    kind: node.kind,
+    group: node.parentGroupId,
+    status: node.status,
+    ref: node.refUri,
+  })),
+  edges: edges.map((edge) => ({ from: edge.fromNodeId, to: edge.toNodeId, label: edge.label })),
+});
+
+const slugOf = (ref: string) => ref.replace(/^(art|adr):/, "");
+
+export const layer = McpToolAccess.toLayer(J3Toolkit, {
+  artifact_read: McpToolAccess.readsAsCaller(({ ref, room }) =>
+    Effect.gen(function* () {
+      const artifacts = yield* ArtifactService;
+      if (ref === undefined) {
+        const { channelId } = yield* place(room);
+        const listed = yield* artifacts.listArtifacts(channelId);
+        return { artifacts: listed.map(summaryOf), content: null };
+      }
+      const artifact = yield* artifacts.getArtifact(slugOf(ref));
+      if (artifact === null) return yield* invalid(`No artifact ${ref}.`);
+      return { artifacts: [summaryOf(artifact)], content: artifact.content };
+    }).pipe(failing),
+  ),
+  artifact_create: McpToolAccess.actsAsCaller(({ title, content, kind, room }) =>
+    Effect.gen(function* () {
+      const { threadId, channelId } = yield* place(room);
+      const artifacts = yield* ArtifactService;
+      return summaryOf(
+        yield* artifacts.createArtifact({
+          channelId,
+          title,
+          content,
+          author: threadId,
+          ...(kind === undefined ? {} : { kind }),
+        }),
+      );
+    }).pipe(failing),
+  ),
+  artifact_patch: McpToolAccess.actsAsCaller(({ ref, expectedVersion, content, title }) =>
+    Effect.gen(function* () {
+      const artifacts = yield* ArtifactService;
+      return summaryOf(
+        yield* artifacts.patchArtifact({
+          idOrSlug: slugOf(ref),
+          expectedVersion,
+          content,
+          author: yield* callerId,
+          ...(title === undefined ? {} : { title }),
+        }),
+      );
+    }).pipe(failing),
+  ),
+  artifact_history: McpToolAccess.readsAsCaller(({ ref }) =>
+    Effect.gen(function* () {
+      const artifacts = yield* ArtifactService;
+      const artifact = yield* artifacts.getArtifact(slugOf(ref));
+      if (artifact === null) return yield* invalid(`No artifact ${ref}.`);
+      return { revisions: yield* artifacts.listRevisions(artifact.id) };
+    }).pipe(failing),
+  ),
+  artifact_export: McpToolAccess.actsAsCaller(({ ref, targetPath }) =>
+    Effect.gen(function* () {
+      const result = yield* (yield* ArtifactService).exportArtifactToFile(slugOf(ref), targetPath);
+      return { artifact: summaryOf(result.artifact), writtenPath: result.writtenPath };
+    }).pipe(failing),
+  ),
+  board_read: McpToolAccess.readsAsCaller(({ room }) =>
+    Effect.gen(function* () {
+      const { boardId } = yield* place(room);
+      return boardView(yield* (yield* SemanticBoardService).compileLayout(boardId));
+    }).pipe(failing),
+  ),
+  board_edit: McpToolAccess.actsAsCaller(({ add, update, connect, remove, room }) =>
+    Effect.gen(function* () {
+      const { boardId } = yield* place(room);
+      const boards = yield* SemanticBoardService;
+      const existing = new Set(
+        (yield* boards.compileLayout(boardId)).nodes.map(({ node }) => node.id),
+      );
+      const keys = new Map<string, string>();
+      const known = new Set([...existing, ...(add ?? []).flatMap(({ key }) => key ?? [])]);
+      const named = [
+        ...[...(add ?? []), ...(update ?? [])].flatMap(({ group }) => group ?? []),
+        ...(connect ?? []).flatMap(({ from, to }) => [from, to]),
+      ];
+      // Checked first, so a wrong id leaves the board as it was.
+      const unknown = [
+        ...named.filter((id) => !known.has(id)),
+        ...[...(update ?? []).map(({ id }) => id), ...(remove ?? [])].filter(
+          (id) => !existing.has(id),
+        ),
+      ];
+      if (unknown.length > 0) {
+        return yield* invalid(`Not on this board: ${unknown.join(", ")}. Nothing was changed.`);
+      }
+      const idOf = (id: string) => keys.get(id) ?? id;
+      const added: Array<{ readonly id: string; readonly group: string }> = [];
+      for (const { key, label, kind, group, status, ref } of add ?? []) {
+        const node = yield* boards.addNode({
+          boardId,
+          label,
+          ...(kind === undefined ? {} : { kind }),
+          ...(status === undefined ? {} : { status }),
+          ...(ref === undefined ? {} : { refUri: ref }),
+        });
+        if (key !== undefined) keys.set(key, node.id);
+        if (group !== undefined) added.push({ id: node.id, group });
+      }
+      // A group may be added after its members, so they join it once every key has an id.
+      for (const { id, group } of added) {
+        yield* boards.updateNode({ id, parentGroupId: idOf(group) });
+      }
+      for (const { id, label, kind, group, status, ref } of update ?? []) {
+        yield* boards.updateNode({
+          id,
+          ...(label === undefined ? {} : { label }),
+          ...(kind === undefined ? {} : { kind }),
+          ...(group === undefined ? {} : { parentGroupId: idOf(group) }),
+          ...(status === undefined ? {} : { status }),
+          ...(ref === undefined ? {} : { refUri: ref }),
+        });
+      }
+      for (const { from, to, label } of connect ?? []) {
+        yield* boards.connect({
+          boardId,
+          fromNodeId: idOf(from),
+          toNodeId: idOf(to),
+          ...(label === undefined ? {} : { label }),
+        });
+      }
+      for (const id of remove ?? []) yield* boards.removeNode(id);
+      return boardView(yield* boards.compileLayout(boardId));
+    }).pipe(failing),
+  ),
+  queue_list: McpToolAccess.readsAsCaller(({ status, room }) =>
+    Effect.gen(function* () {
+      const { channelId } = yield* place(room);
+      return { tasks: yield* (yield* QueueService).listTasks(channelId, status) };
+    }).pipe(failing),
+  ),
+  queue_add: McpToolAccess.actsAsCaller(({ title, details, priority, ref, room }) =>
+    Effect.gen(function* () {
+      const { channelId } = yield* place(room);
+      return yield* (yield* QueueService).addTask({
+        channelId,
+        title,
+        ...(details === undefined ? {} : { details }),
+        ...(priority === undefined ? {} : { priority }),
+        ...(ref === undefined ? {} : { refUri: ref }),
+      });
+    }).pipe(failing),
+  ),
+  queue_claim: McpToolAccess.actsAsCaller(({ id }) =>
+    Effect.gen(function* () {
+      return yield* (yield* QueueService).claimTask(id, yield* callerId);
+    }).pipe(failing),
+  ),
+  queue_update: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      return yield* (yield* QueueService).updateTask(input);
+    }).pipe(failing),
+  ),
+  memo_wake: McpToolAccess.readsAsCaller(({ room }) =>
+    Effect.gen(function* () {
+      const { treeId } = yield* place(room);
+      const memory = yield* (yield* OptMemService).memoWake(treeId);
+      return {
+        context: memory.formattedContext,
+        totalNotes: memory.totalEntries,
+        needSummary: memory.pendingNapSpans,
+      };
+    }).pipe(failing),
+  ),
+  memo_note: McpToolAccess.actsAsCaller(({ content, room }) =>
+    Effect.gen(function* () {
+      const { treeId, threadId } = yield* place(room);
+      return yield* (yield* OptMemService).memoNote({ treeId, author: threadId, content });
+    }).pipe(failing),
+  ),
+  memo_recall: McpToolAccess.readsAsCaller(({ query, mode, room }) =>
+    Effect.gen(function* () {
+      const { treeId } = yield* place(room);
+      const memory = yield* OptMemService;
+      return {
+        notes: yield* memory.memoRecall({
+          treeId,
+          query,
+          ...(mode === undefined ? {} : { mode }),
+        }),
+      };
+    }).pipe(failing),
+  ),
+  memo_zoom: McpToolAccess.readsAsCaller(({ lo, hi, room }) =>
+    Effect.gen(function* () {
+      const { treeId } = yield* place(room);
+      const { entries } = yield* (yield* OptMemService).memoZoom({ treeId, lo, hi });
+      return { notes: entries };
+    }).pipe(failing),
+  ),
+  memo_nap: McpToolAccess.actsAsCaller(({ lo, hi, summary, room }) =>
+    Effect.gen(function* () {
+      const { treeId } = yield* place(room);
+      return { nodes: yield* (yield* OptMemService).memoNap({ treeId, lo, hi, summary }) };
+    }).pipe(failing),
+  ),
+  memo_forget: McpToolAccess.actsAsCaller(({ lo, hi, room }) =>
+    Effect.gen(function* () {
+      const { treeId } = yield* place(room);
+      return { forgotten: yield* (yield* OptMemService).memoForget({ treeId, lo, hi }) };
+    }).pipe(failing),
+  ),
+  channel_read: McpToolAccess.readsAsCaller(({ room }) =>
+    Effect.gen(function* () {
+      const threadId = yield* callerId;
+      if (room === undefined) {
+        const rooms = yield* roomsOf(threadId);
+        return { rooms: rooms.map(({ title }) => `#${title}`), messages: [] };
+      }
+      const found = yield* findRoom(threadId, room);
+      const channels = yield* ChannelOrchestratorService;
+      const { bots } = yield* (yield* RoomService).snapshot();
+      const messages = yield* channels.listMessages(found.id, threadId);
+      return {
+        rooms: [`#${found.title}`],
+        messages: messages.slice(-RECENT_MESSAGES).map((message) => {
+          const bot = bots.find(({ id }) => id === message.senderId);
+          return {
+            id: message.id,
+            seq: message.seq,
+            from: bot ? `@${bot.name}` : message.senderKind,
+            body: message.body,
+            at: message.createdAt,
+          };
+        }),
+      };
+    }).pipe(failing),
+  ),
+  channel_post: McpToolAccess.actsAsCaller(({ room, body }) =>
+    Effect.gen(function* () {
+      const threadId = yield* callerId;
+      const found = yield* findRoom(threadId, room);
+      const latest = (yield* (yield* ChannelOrchestratorService).listMessages(
+        found.id,
+        threadId,
+      )).at(-1);
+      const { wakeAgentIds } = yield* (yield* RoomService).post({
+        channelId: found.id,
+        body,
+        senderKind: "agent",
+        senderId: threadId,
+        // Counted on from the last message, so bots waking each other here still hit the room's limit.
+        hopCount: (latest?.hopCount ?? 0) + 1,
+      });
+      return { woke: wakeAgentIds.length };
+    }).pipe(failing),
+  ),
+  channel_broadcast_whisper: McpToolAccess.actsAsCaller(({ messageId }) =>
+    Effect.gen(function* () {
+      yield* (yield* ChannelOrchestratorService).broadcastWhisper(messageId);
+      return { ok: true as const };
+    }).pipe(failing),
+  ),
+  distill_to_artifact: McpToolAccess.actsAsCaller(({ title, summary, kind, upToSeq, room }) =>
+    Effect.gen(function* () {
+      const { threadId, channelId } = yield* place(room);
+      const result = yield* (yield* ArtifactService).distillChannel({
+        channelId,
+        title,
+        summary,
+        ...(kind === undefined ? {} : { kind }),
+        ...(upToSeq === undefined ? {} : { upToSeq }),
+        author: threadId,
+      });
+      return {
+        artifact: summaryOf(result.artifact),
+        collapsedCount: result.collapsedCount,
+        refUri: result.refUri,
+      };
+    }).pipe(failing),
+  ),
+  inbox_ping_user: McpToolAccess.actsAsCaller(({ summary }) =>
+    Effect.gen(function* () {
+      const { threadId, channelId } = yield* place(undefined);
+      yield* (yield* InboxActivityService).pingUserInbox({ channelId, agentId: threadId, summary });
+      return { ok: true as const };
+    }).pipe(failing),
+  ),
+  working_set_list: McpToolAccess.readsAsCaller(({ room }) =>
+    Effect.gen(function* () {
+      const { channelId } = yield* place(room);
+      return { items: yield* (yield* RefGraphService).listWorkingSet(channelId) };
+    }).pipe(failing),
+  ),
+  working_set_pin: McpToolAccess.actsAsCaller(({ ref, folder, room }) =>
+    Effect.gen(function* () {
+      const { channelId } = yield* place(room);
+      yield* (yield* RefGraphService).pinToWorkingSet({
+        channelId,
+        refUri: ref,
+        ...(folder === undefined ? {} : { folder }),
+      });
+      return { ok: true as const };
+    }).pipe(failing),
+  ),
+  working_set_unpin: McpToolAccess.actsAsCaller(({ ref, room }) =>
+    Effect.gen(function* () {
+      const { channelId } = yield* place(room);
+      yield* (yield* RefGraphService).unpinFromWorkingSet(channelId, ref);
+      return { ok: true as const };
+    }).pipe(failing),
+  ),
+  ref_backlinks: McpToolAccess.readsAsCaller(({ ref }) =>
+    Effect.gen(function* () {
+      const refs = yield* RefGraphService;
+      const [backlinks, outgoing] = yield* Effect.all([
+        refs.getBacklinks(ref),
+        refs.getOutgoingLinks(ref),
+      ]);
+      return { backlinks, outgoing };
+    }).pipe(failing),
+  ),
+  thread_move_project: McpToolAccess.actsAsCaller(({ threadId, projectId, scratch }) =>
+    Effect.gen(function* () {
+      if ((projectId === undefined) === (scratch !== true)) {
+        return yield* invalid("Pass either `projectId` or `scratch: true` (not both).");
+      }
+      const ownThreadId = yield* callerId;
+      const targetThreadId = threadId ?? ThreadId.make(ownThreadId);
+      const workspace = yield* ThreadWorkspaceService;
+      return yield* workspace.moveWorkspaceWhenIdle({
+        threadId: targetThreadId,
+        target: scratch === true ? { type: "scratch" } : { type: "project", projectId: projectId! },
+        deferIfRunning: String(targetThreadId) === ownThreadId,
+      });
+    }).pipe(failing),
+  ),
+});
