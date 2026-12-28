@@ -15,14 +15,15 @@ import { useAtomValue } from "@effect/atom-react";
 import { useMessages } from "gt-react";
 import { useState } from "react";
 import {
-  BotIcon,
   CalendarClockIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   FolderGit2Icon,
   GitForkIcon,
   LayersIcon,
   PlayIcon,
+  RobotIcon,
   ShieldCheckIcon,
   UserIcon,
   UsersIcon,
@@ -38,9 +39,9 @@ import {
   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
 } from "~/components/chat/threadDetailsPanelStyles";
 import { Button } from "~/components/ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { Switch } from "~/components/ui/switch";
-import { ToggleGroup, ToggleGroupItem } from "~/components/ui/toggle-group";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
 import { useThreadShell } from "~/state/entities";
@@ -54,35 +55,30 @@ const EFFORT_PRESETS = [
   {
     id: "solo",
     label: "Solo",
-    detail: "Alone",
     icon: UserIcon,
     patch: { swarmEffort: "solo", mode: "off", maxParallel: 1, siblingPolicy: "off" },
   },
   {
     id: "light",
     label: "Light",
-    detail: "1-2",
     icon: GitForkIcon,
     patch: { swarmEffort: "light", mode: "subchats", maxParallel: 2 },
   },
   {
     id: "balanced",
     label: "Balanced",
-    detail: "Split",
     icon: UsersIcon,
     patch: { swarmEffort: "balanced", mode: "subchats_and_siblings", maxParallel: 5 },
   },
   {
     id: "deep",
     label: "Deep",
-    detail: "Fan-out",
     icon: LayersIcon,
     patch: { swarmEffort: "deep", mode: "subchats_and_siblings", maxParallel: 8 },
   },
 ] as const satisfies ReadonlyArray<{
   readonly id: J3SwarmEffort;
   readonly label: string;
-  readonly detail: string;
   readonly icon: typeof UserIcon;
   readonly patch: Partial<J3DelegationPolicy>;
 }>;
@@ -97,7 +93,8 @@ function resolveEffort(policy: J3DelegationPolicy): J3SwarmEffort {
 
 /**
  * Agent configuration menu rendered inside ThreadDetailsCard with the exact same
- * section dividers, row rhythm, and typography as the Thread Details hamburger menu.
+ * section dividers, row rhythm, right-aligned metadata values, and bar styling
+ * as the Thread Details hamburger menu.
  */
 export function AgentConfigCardBody(props: {
   readonly environmentId: EnvironmentId;
@@ -188,6 +185,9 @@ export function AgentConfigCardBody(props: {
     }
   };
 
+  const maxAgents = Math.max(1, Math.min(12, policy.maxParallel));
+  const sliderPercent = ((maxAgents - 1) / 11) * 100;
+
   const modelSummary =
     policy.allowedWorkers.length === 0
       ? "Agent picks"
@@ -197,7 +197,7 @@ export function AgentConfigCardBody(props: {
 
   return (
     <>
-      {/* Identity header row matching the machine row at the top of ThreadDetailsPanel */}
+      {/* Identity header row matching the top machine row of ThreadDetailsPanel */}
       <ThreadDetailsSection
         headingId="j3-agent-identity"
         title="Agent"
@@ -211,7 +211,7 @@ export function AgentConfigCardBody(props: {
           )}
         >
           <span className="flex min-w-0 items-center gap-2.5">
-            <BotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+            <RobotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
             <span
               className={cn(
                 "truncate text-inbox-title font-medium text-foreground/90",
@@ -240,8 +240,8 @@ export function AgentConfigCardBody(props: {
 
       {/* Swarm & delegation */}
       <ThreadDetailsSection headingId="j3-agent-swarm" title="Swarm">
-        <div className="flex flex-col gap-1">
-          <div className="grid grid-cols-4 gap-1 px-1 pb-1.5">
+        <div className="flex flex-col gap-0.5">
+          <div className="grid grid-cols-4 gap-1 px-1 pb-2">
             {EFFORT_PRESETS.map((entry) => {
               const active = effort === entry.id;
               return (
@@ -251,8 +251,9 @@ export function AgentConfigCardBody(props: {
                   aria-pressed={active}
                   onClick={() => savePolicy({ ...policy, ...entry.patch })}
                   className={cn(
-                    "flex cursor-pointer flex-col items-center gap-1 rounded-lg px-1.5 py-2 text-center transition-colors outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.08]",
-                    active && "bg-black/[0.05] text-foreground dark:bg-white/[0.11]",
+                    "flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-transparent px-1.5 py-2 text-center transition-colors outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.08]",
+                    active &&
+                      "border-border/70 bg-black/[0.05] text-foreground dark:bg-white/[0.09]",
                   )}
                 >
                   <entry.icon
@@ -267,36 +268,50 @@ export function AgentConfigCardBody(props: {
 
           {effort === "solo" ? null : (
             <>
-              {/* Max agents slider row */}
+              {/* Max agents sleek bar slider matching the Context meter row */}
               <div
                 className={cn(
-                  "flex flex-col gap-1.5 py-1.5",
+                  "flex h-8 min-w-0 items-center gap-2.5",
                   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
                 )}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="flex min-w-0 items-center gap-2.5 text-inbox-title font-medium text-foreground/80">
-                    <UsersIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                    <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Max agents</span>
-                  </span>
-                  <span className="text-xs font-medium text-foreground/90 tabular-nums">
-                    {policy.maxParallel}
-                  </span>
-                </div>
-                <div className="pl-6.5">
+                <UsersIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span
+                  className={cn(
+                    "shrink-0 text-inbox-title font-medium text-foreground/80",
+                    THREAD_DETAILS_PANEL_LABEL_CLASS,
+                  )}
+                >
+                  Agents
+                </span>
+                <div className="relative mx-1 flex h-4 min-w-0 flex-1 items-center">
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/12">
+                    <div
+                      className="h-full rounded-full bg-foreground/75 transition-[width] duration-75"
+                      style={{ width: `${Math.max(6, sliderPercent)}%` }}
+                    />
+                  </div>
+                  <div
+                    aria-hidden
+                    className="pointer-events-none absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground shadow-sm ring-1 ring-background transition-[left] duration-75"
+                    style={{ left: `${sliderPercent}%` }}
+                  />
                   <input
                     type="range"
                     min={1}
                     max={12}
                     step={1}
-                    value={Math.max(1, Math.min(12, policy.maxParallel))}
+                    value={maxAgents}
                     aria-label="Max parallel agents"
                     onChange={(event) =>
                       savePolicy({ ...policy, maxParallel: Number(event.currentTarget.value) })
                     }
-                    className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-muted accent-primary"
+                    className="absolute inset-0 size-full cursor-pointer opacity-0"
                   />
                 </div>
+                <span className="w-5 shrink-0 text-right text-xs font-medium text-muted-foreground tabular-nums">
+                  {maxAgents}
+                </span>
               </div>
 
               {/* Subagent models checkmark multi-select row */}
@@ -306,8 +321,8 @@ export function AgentConfigCardBody(props: {
                     <button
                       type="button"
                       className={cn(
-                        "flex cursor-pointer items-center justify-between",
                         THREAD_DETAILS_PANEL_ROW_CLASS,
+                        "flex cursor-pointer items-center justify-between",
                       )}
                     />
                   }
@@ -316,9 +331,9 @@ export function AgentConfigCardBody(props: {
                     <LayersIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
                     <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Models</span>
                   </span>
-                  <span className="flex min-w-0 items-center gap-1 text-xs font-normal text-muted-foreground">
+                  <span className="ms-auto flex min-w-0 items-center gap-1 text-xs font-normal text-muted-foreground">
                     <span className="max-w-28 truncate">{modelSummary}</span>
-                    <ChevronDownIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+                    <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
                   </span>
                 </PopoverTrigger>
                 <PopoverPopup align="end" width="md" padding="compact" initialFocus={false}>
@@ -364,26 +379,26 @@ export function AgentConfigCardBody(props: {
                 </PopoverPopup>
               </Popover>
 
-              <CompactChoiceRow<J3IsolationDefault>
+              <MenuSelectRow<J3IsolationDefault>
                 icon={FolderGit2Icon}
                 label="Checkout"
                 value={policy.isolation}
                 options={[
                   ["shared", "Shared"],
-                  ["worktree", "Own"],
-                  ["auto", "Auto"],
+                  ["worktree", "Own worktree"],
+                  ["auto", "Agent picks"],
                 ]}
                 onChange={(isolation) => savePolicy({ ...policy, isolation })}
               />
 
-              <CompactChoiceRow<J3SiblingPolicy>
+              <MenuSelectRow<J3SiblingPolicy>
                 icon={GitForkIcon}
-                label="Threads"
+                label="New threads"
                 value={policy.siblingPolicy}
                 options={[
-                  ["off", "Off"],
-                  ["propose", "Ask"],
-                  ["auto", "Auto"],
+                  ["off", "Never"],
+                  ["propose", "Ask first"],
+                  ["auto", "Freely"],
                 ]}
                 onChange={(siblingPolicy) =>
                   savePolicy({
@@ -394,12 +409,12 @@ export function AgentConfigCardBody(props: {
                 }
               />
 
-              <CompactChoiceRow<J3OversightStance>
+              <MenuSelectRow<J3OversightStance>
                 icon={ShieldCheckIcon}
                 label="Review"
                 value={policy.oversight === "inbox" ? "review" : policy.oversight}
                 options={[
-                  ["review", "Check"],
+                  ["review", "Agent checks"],
                   ["autonomous", "Trust"],
                 ]}
                 onChange={(oversight) => savePolicy({ ...policy, oversight })}
@@ -418,11 +433,11 @@ export function AgentConfigCardBody(props: {
         {boundTasks.length === 0 ? (
           <div
             className={cn(
-              "py-1 text-xs text-muted-foreground",
+              "flex h-8 items-center justify-between text-xs text-muted-foreground",
               THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
             )}
           >
-            No hooks attached to this agent
+            <span>No hooks attached</span>
           </div>
         ) : (
           <div className="flex flex-col gap-0.5">
@@ -476,7 +491,7 @@ export function AgentConfigCardBody(props: {
   );
 }
 
-function CompactChoiceRow<Value extends string>(props: {
+function MenuSelectRow<Value extends string>(props: {
   readonly icon: typeof FolderGit2Icon;
   readonly label: string;
   readonly value: Value;
@@ -484,32 +499,37 @@ function CompactChoiceRow<Value extends string>(props: {
   readonly onChange: (value: Value) => void;
 }) {
   const Icon = props.icon;
+  const activeLabel = props.options.find(([value]) => value === props.value)?.[1] ?? props.value;
   return (
-    <div
-      className={cn(
-        "flex h-8 min-w-0 items-center justify-between gap-2",
-        THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-      )}
-    >
-      <span className="flex min-w-0 items-center gap-2.5 text-inbox-title font-medium text-foreground/80">
-        <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-        <span className={cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>{props.label}</span>
-      </span>
-      <ToggleGroup
-        size="xs"
-        variant="segmented"
-        value={[props.value]}
-        onValueChange={(values) => {
-          const next = values[0];
-          if (next) props.onChange(next as Value);
-        }}
+    <Menu>
+      <MenuTrigger
+        render={
+          <button
+            type="button"
+            className={cn(
+              THREAD_DETAILS_PANEL_ROW_CLASS,
+              "flex cursor-pointer items-center justify-between",
+            )}
+          />
+        }
       >
+        <span className="flex min-w-0 items-center gap-2.5">
+          <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+          <span className={cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>{props.label}</span>
+        </span>
+        <span className="ms-auto flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground">
+          <span>{activeLabel}</span>
+          <ChevronDownIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+        </span>
+      </MenuTrigger>
+      <MenuPopup align="end">
         {props.options.map(([value, label]) => (
-          <ToggleGroupItem key={value} value={value}>
-            {label}
-          </ToggleGroupItem>
+          <MenuItem key={value} onClick={() => props.onChange(value)}>
+            <span className="flex-1">{label}</span>
+            {value === props.value ? <CheckIcon className="size-3.5 text-primary" /> : null}
+          </MenuItem>
         ))}
-      </ToggleGroup>
-    </div>
+      </MenuPopup>
+    </Menu>
   );
 }

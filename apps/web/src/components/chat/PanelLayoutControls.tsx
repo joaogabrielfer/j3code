@@ -1,7 +1,7 @@
 import {
-  BotIcon,
   PanelBottomIcon,
   PanelRightIcon,
+  RobotIcon,
   SquareMenuIcon,
   Maximize2Icon,
   Minimize2Icon,
@@ -124,7 +124,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
         variant="ghost"
         size="sm"
       >
-        <BotIcon className="size-4" />
+        <RobotIcon className="size-4" />
       </Toggle>
     </SharedTooltipTrigger>
   );
@@ -135,10 +135,10 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       data-panel-layout-controls
     >
       {showThreadPanelControl ? (
-        <>
+        <div className="me-2 flex items-center gap-0.5">
           {threadPanelControl}
           {agentConfigControl}
-        </>
+        </div>
       ) : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
