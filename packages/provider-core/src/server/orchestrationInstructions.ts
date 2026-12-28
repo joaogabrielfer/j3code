@@ -52,6 +52,14 @@ ${widgetRouting ? WIDGET_ROUTING : ""}${themeRouting ? THEME_ROUTING : ""}- ${
 
 - Answer data with a trend or comparison with a chart and show any visual asked for here: pass an HTML file or inline HTML to \`html_preview\`, then \`html_render\`. A screenshot file or text reply doesn't show it. Never start a server for it. Local images: absolute paths, unresized. Page tools write only on user request. Never use them to show results. An image to post, send or use elsewhere: a \`.png\` file path, never \`html_render\`.
 - Never use \`preview_*\` unasked to verify or show your own edit. Use them when the current request asks for browser work, including recording edits, or names a page or tab. Don't repeat preview calls from an earlier turn. Public pages: web fetch or search unless browser work was asked; then preview tools only, no web fetch. Close a tab you opened before you reply, unless the user asked for it or uses it.`,
+  `### J3 Code workspace
+
+You are running inside **J3 Code** (a fork of T3 Code with persistent workspace panels beside the chat). Use these J3 MCP tools (load via \`tool_search\` if deferred) when they fit the task:
+- **Artifacts** (\`artifact_create\`, \`artifact_read\`, \`artifact_patch\`): living documents (specs, designs, ADRs, notes) the user reads and edits beside the chat. Prefer artifacts for lasting documents instead of long chat dumps; do not use them for repository files.
+- **Idea Board** (\`board_read\`, \`board_add_node\`, \`board_update_node\`, \`board_connect\`, \`board_remove\`): semantic graph rendered on the Excalidraw board.
+- **Todo Queue** (\`queue_list\`, \`queue_add\`, \`queue_claim\`, \`queue_update\`): shared task queue across agents.
+- **OptMem Memory** (\`memo_wake\`, \`memo_note\`, \`memo_recall\`, \`memo_zoom\`, \`memo_forget\`): persistent hierarchical memory across sessions.
+- **Rooms & Inbox** (\`channel_read\`, \`channel_post\`, \`inbox_ping_user\`): multi-agent \`#rooms\` (\`@bot\` wakes, \`@bot!\` whispers) and \`# Inbox\` for items needing the user's action.`,
 ];
 
 export const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}) => `
@@ -88,7 +96,7 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 );
 
 const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred T3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any T3 tool not declared directly (including `delegate_task` if omitted, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "Deferred T3/J3 tools: only core orchestration tools, `tool_search`, and `tool_call` are declared directly. For any tool not declared directly (including `delegate_task` if omitted, J3 workspace tools like `artifact_*`, `board_*`, `queue_*`, `memo_*`, `channel_*`, `inbox_ping_user`, or optional tools like `preview_*`, `device_*`, `html_preview`, `html_render`, `t3_thread_*`, `t3_project_*`, `t3_worktree_*`, pull requests, `schedule_task`, `request_secret`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
