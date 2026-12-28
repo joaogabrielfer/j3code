@@ -77,6 +77,35 @@ const place = Effect.fn("J3Tools.place")(function* (room: string | undefined) {
   return { threadId, channelId, boardId: `board_${channelId}`, treeId: `mem_${channelId}` };
 });
 
+const directChannelForThread = Effect.fn("J3Tools.directChannelForThread")(function* (
+  threadId: string,
+) {
+  const channels = yield* ChannelOrchestratorService;
+  const existing = (yield* channels.listChannels({ kind: "direct" })).find(
+    (channel) => channel.t3ThreadId === threadId,
+  );
+  const channel =
+    existing ??
+    (yield* channels.createChannel({
+      kind: "direct",
+      title: threadId,
+      t3ThreadId: threadId,
+      defaultAgentId: threadId,
+      agentIds: [threadId],
+    }));
+  if (existing) {
+    const members = yield* channels.listMembers(existing.id);
+    if (!members.some((member) => member.memberKind === "agent" && member.memberId === threadId)) {
+      yield* channels.addMember({
+        channelId: existing.id,
+        memberKind: "agent",
+        memberId: threadId,
+      });
+    }
+  }
+  return channel;
+});
+
 const summaryOf = (artifact: J3Artifact) => ({
   ref: artifactRefUri(artifact.kind, artifact.slug),
   title: artifact.title,
@@ -503,35 +532,37 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   inbox_ping_user: McpToolAccess.actsAsCaller(({ summary }) =>
     Effect.gen(function* () {
       const threadId = yield* callerId;
-      const channels = yield* ChannelOrchestratorService;
-      const existing = (yield* channels.listChannels({ kind: "direct" })).find(
-        (channel) => channel.t3ThreadId === threadId,
-      );
-      const channel =
-        existing ??
-        (yield* channels.createChannel({
-          kind: "direct",
-          title: threadId,
-          t3ThreadId: threadId,
-          defaultAgentId: threadId,
-          agentIds: [threadId],
-        }));
-      if (existing) {
-        const members = yield* channels.listMembers(existing.id);
-        if (
-          !members.some((member) => member.memberKind === "agent" && member.memberId === threadId)
-        ) {
-          yield* channels.addMember({
-            channelId: existing.id,
-            memberKind: "agent",
-            memberId: threadId,
-          });
-        }
-      }
+      const channel = yield* directChannelForThread(threadId);
       yield* (yield* InboxActivityService).pingUserInbox({
         channelId: channel.id,
         agentId: threadId,
         summary,
+      });
+      return { ok: true as const };
+    }).pipe(failing),
+  ),
+  dm_check_buffer: McpToolAccess.actsAsCaller(({ clear }) =>
+    Effect.gen(function* () {
+      const threadId = yield* callerId;
+      const rooms = yield* RoomService;
+      const items = yield* rooms.listDmBuffer(threadId);
+      if (clear === true) {
+        for (const item of items) {
+          yield* rooms.deleteDmBufferItem(threadId, item.id);
+        }
+      }
+      return { items: [...items], count: items.length };
+    }).pipe(failing),
+  ),
+  dm_send_silent: McpToolAccess.actsAsCaller(({ message }) =>
+    Effect.gen(function* () {
+      const threadId = yield* callerId;
+      const channel = yield* directChannelForThread(threadId);
+      yield* (yield* InboxActivityService).recordActivity({
+        channelId: channel.id,
+        actor: threadId,
+        eventType: "silent_update",
+        summary: message,
       });
       return { ok: true as const };
     }).pipe(failing),

@@ -6,7 +6,9 @@ import * as Layer from "effect/Layer";
 import { AgentRegistryService, layer as agentLayer } from "./AgentRegistryService.ts";
 import {
   ChannelOrchestratorService,
+  bodyPingsUser,
   layer as channelLayer,
+  normalizeUserHandle,
   parseChannelMentions,
 } from "./ChannelOrchestratorService.ts";
 import { InboxActivityService, layer as inboxLayer } from "./InboxActivityService.ts";
@@ -26,6 +28,21 @@ describe("parseChannelMentions", () => {
       { handle: "architect", isWhisper: false },
       { handle: "coder", isWhisper: true },
     ]);
+  });
+});
+
+describe("bodyPingsUser", () => {
+  it("matches unicode handles, ASCII folded aliases, @user/@all, and ignores code spans", () => {
+    expect(normalizeUserHandle("@ João Silva ")).toBe("joão-silva");
+    expect(normalizeUserHandle("  @@@  ")).toBe("user");
+    expect(bodyPingsUser("hey @joão can you review?", "joão")).toBe(true);
+    expect(bodyPingsUser("hey @joao can you review?", "joão")).toBe(true);
+    expect(bodyPingsUser("@JOÃO", "joao")).toBe(true);
+    expect(bodyPingsUser("who is @joaozinho?", "joão")).toBe(false);
+    expect(bodyPingsUser("ping @user and @all", "joão")).toBe(true);
+    expect(bodyPingsUser("see `@joão` in the snippet", "joão")).toBe(false);
+    expect(bodyPingsUser("```\n@joão\n```", "joão")).toBe(false);
+    expect(bodyPingsUser("```ts\n// @joao\n```", "joão")).toBe(false);
   });
 });
 

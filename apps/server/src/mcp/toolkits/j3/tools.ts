@@ -2,6 +2,7 @@ import {
   J3ArtifactKind,
   J3ArtifactRevision,
   J3BoardNodeKind,
+  J3DmBufferMessage,
   J3EntityLink,
   J3OptMemEntry,
   J3OptMemNode,
@@ -513,6 +514,27 @@ const InboxPing = writing(
     success: Ok,
   }),
 );
+const DmCheckBuffer = writing(
+  "Check buffered DM notes",
+  Tool.make("dm_check_buffer", {
+    ...shared,
+    description:
+      "Read messages the user buffered while you worked. Set clear: true to consume and delete them.",
+    parameters: Schema.Struct({ clear: Schema.optionalKey(Schema.Boolean) }),
+    success: Schema.Struct({ items: Schema.Array(J3DmBufferMessage), count: Schema.Number }),
+  }),
+  true,
+);
+const DmSendSilent = writing(
+  "Send silent progress update",
+  Tool.make("dm_send_silent", {
+    ...shared,
+    description:
+      "Log a minor mid-turn progress update without notifying the user or creating an inbox item.",
+    parameters: Schema.Struct({ message: TrimmedNonEmptyString }),
+    success: Ok,
+  }),
+);
 const WorkingSetList = reading(
   "List shelf items",
   Tool.make("working_set_list", {
@@ -608,6 +630,8 @@ export const J3Toolkit = Toolkit.make(
   BotRemove,
   DistillToArtifact,
   InboxPing,
+  DmCheckBuffer,
+  DmSendSilent,
   WorkingSetList,
   WorkingSetPin,
   WorkingSetUnpin,

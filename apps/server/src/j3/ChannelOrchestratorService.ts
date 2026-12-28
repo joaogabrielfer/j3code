@@ -49,6 +49,41 @@ export function parseChannelMentions(body: string): ReadonlyArray<ParsedMention>
   return Array.from(seen.entries()).map(([handle, isWhisper]) => ({ handle, isWhisper }));
 }
 
+export function normalizeUserHandle(raw: string): string {
+  const normalized = raw
+    .trim()
+    .replace(/^@+/, "")
+    .toLowerCase()
+    .replace(/\s+/g, "-")
+    .replace(/[^\p{L}\p{N}_-]+/gu, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return normalized === "" ? "user" : normalized;
+}
+
+const foldDiacritics = (value: string): string =>
+  value
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase();
+
+/**
+ * Whether a message mentions the user with `@handle`, an ASCII folded alias of it,
+ * `@user`, or `@all`, ignoring fenced and inline code spans.
+ */
+export function bodyPingsUser(body: string, userHandle: string): boolean {
+  const withoutCode = body
+    .split(/(```[\s\S]*?```|`[^`\n]+`)/g)
+    .filter((_, index) => index % 2 === 0)
+    .join(" ");
+  const targets = new Set(["user", "all", foldDiacritics(normalizeUserHandle(userHandle))]);
+  for (const match of withoutCode.matchAll(/(?:^|[\s([{"'])@([\p{L}\p{N}_-]+)/gu)) {
+    const handle = match[1];
+    if (handle && targets.has(foldDiacritics(handle))) return true;
+  }
+  return false;
+}
+
 export interface ChannelOrchestratorServiceShape {
   readonly listChannels: (filter?: {
     readonly kind?: J3ChannelKind;

@@ -7,6 +7,7 @@ import {
   ThreadId,
   type J3Agent,
   type J3Channel,
+  type J3DmBufferMessage,
   type J3PostChannelMessageInput,
   type J3PostChannelMessageResult,
   type J3WorkspaceSnapshot,
@@ -22,7 +23,11 @@ import * as NodeCrypto from "node:crypto";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { AgentRegistryService, normalizeAgentHandle } from "./AgentRegistryService.ts";
-import { ChannelOrchestratorService } from "./ChannelOrchestratorService.ts";
+import {
+  ChannelOrchestratorService,
+  bodyPingsUser,
+  normalizeUserHandle,
+} from "./ChannelOrchestratorService.ts";
 import { InboxActivityService } from "./InboxActivityService.ts";
 import { J3Database } from "./persistence/J3Database.ts";
 import { RefGraphService } from "./RefGraphService.ts";
@@ -80,13 +85,19 @@ export const delegationPolicyText = (policy: J3DelegationPolicy): string =>
         "</delegation_policy>",
       ].join("\n");
 
-export const botContextText = (bot: Pick<J3Agent, "id" | "name">, named: boolean): string =>
+export const botContextText = (
+  bot: Pick<J3Agent, "id" | "name">,
+  named: boolean,
+  userHandle = "user",
+): string =>
   [
     "<persistent_bot>",
     named
       ? `You are @${bot.name}, a persistent bot. This thread is your home and stays open across tasks.`
       : `You are a new persistent bot without a name. This thread is your home and stays open across tasks. Work out your role from what the user says, then pick a short kebab-case name for it and set it as this thread's title (t3_thread_update, threadId ${bot.id}). Do not ask the user for a name or instructions.`,
     `A message that opens with [room] comes from a group room. Your final answer is posted there as is, so write only what the room should read. Mention @another-bot to wake it. Answer exactly ${NO_REPLY} when you have nothing to add.`,
+    `The user's handle is @${userHandle}. In group rooms, only ping @${userHandle} when you genuinely need the user's input, approval, or review; normal bot-to-bot talk should stay ambient so it only lights up subtly without notifying.`,
+    "In DMs, replies notify the user by default unless muted; use dm_send_silent for minor mid-turn progress updates and dm_check_buffer to inspect any buffered notes the user left while you worked.",
     "Your memory outlives this conversation: load it with memo_wake when a task starts, and keep lasting facts, decisions and preferences with memo_note.",
     "</persistent_bot>",
   ].join("\n");
@@ -114,6 +125,24 @@ export class RoomService extends Context.Service<
       readonly afterSeconds: number;
       readonly reason?: string;
     }) => Effect.Effect<{ readonly dueAt: string }, J3OperationError>;
+    readonly getUserHandle: () => Effect.Effect<string, J3OperationError>;
+    readonly setUserHandle: (handle: string) => Effect.Effect<string, J3OperationError>;
+    readonly markRoomRead: (channelId: string) => Effect.Effect<void, J3OperationError>;
+    readonly listDmBuffer: (
+      threadId: string,
+    ) => Effect.Effect<ReadonlyArray<J3DmBufferMessage>, J3OperationError>;
+    readonly appendDmBuffer: (
+      threadId: string,
+      body: string,
+    ) => Effect.Effect<J3DmBufferMessage, J3OperationError>;
+    readonly deleteDmBufferItem: (
+      threadId: string,
+      id: string,
+    ) => Effect.Effect<void, J3OperationError>;
+    readonly flushDmBuffer: (
+      threadId: string,
+      wakeBody?: string,
+    ) => Effect.Effect<{ readonly flushedCount: number; readonly sent: boolean }, J3OperationError>;
   }
 >()("j3/RoomService") {}
 
@@ -121,6 +150,31 @@ const toOpError = (prefix: string) => (cause: unknown) =>
   new J3OperationError({
     message: `${prefix}: ${cause instanceof Error ? cause.message : String(cause)}`,
   });
+
+interface DmBufferRow {
+  readonly id: string;
+  readonly thread_id: string;
+  readonly body: string;
+  readonly created_at: string;
+}
+
+const mapDmBufferRow = (row: DmBufferRow): J3DmBufferMessage => ({
+  id: row.id,
+  threadId: row.thread_id,
+  body: row.body,
+  createdAt: row.created_at,
+});
+
+const parseStringArray = (json: string): ReadonlyArray<string> => {
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    return Array.isArray(parsed)
+      ? parsed.filter((value): value is string => typeof value === "string")
+      : [];
+  } catch {
+    return [];
+  }
+};
 
 export const layer = Layer.effect(
   RoomService,
@@ -145,9 +199,33 @@ export const layer = Layer.effect(
     const readShell = (threadId: string) =>
       threads.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null));
 
+    const getUserHandle: RoomService["Service"]["getUserHandle"] = Effect.fn(
+      "RoomService.getUserHandle",
+    )(function* () {
+      const rows = yield* sql<{ readonly value: string }>`
+        SELECT value FROM j3_settings WHERE key = 'user_handle' LIMIT 1
+      `.pipe(Effect.mapError(toOpError("Failed to read user handle")));
+      const stored = rows[0]?.value;
+      return stored === undefined || stored.trim() === "" ? "user" : normalizeUserHandle(stored);
+    });
+
     const refreshContext = Effect.fn("RoomService.refreshContext")(function* (threadId: string) {
-      const bot = (yield* agents.listAgents()).find((agent) => agent.id === threadId);
-      setRegisteredJ3Bot(threadId, bot !== undefined);
+      const userHandle = yield* getUserHandle();
+      const allAgents = yield* agents.listAgents();
+      const directBot = allAgents.find((agent) => agent.id === threadId);
+      let bot = directBot;
+      if (bot === undefined) {
+        const workerRows = yield* sql<{ readonly member_id: string }>`
+          SELECT member_id FROM j3_channel_members
+          WHERE member_kind = 'agent' AND room_thread_id = ${threadId}
+          LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => []));
+        const memberId = workerRows[0]?.member_id;
+        if (memberId !== undefined) {
+          bot = allAgents.find((agent) => agent.id === memberId);
+        }
+      }
+      setRegisteredJ3Bot(threadId, directBot !== undefined);
       const rows = yield* sql<{ readonly policy: string | null }>`
         SELECT delegation_policy_json AS policy FROM j3_channels
         WHERE t3_thread_id = ${threadId} AND delegation_policy_json IS NOT NULL LIMIT 1
@@ -156,7 +234,7 @@ export const layer = Layer.effect(
       setJ3TurnContext(
         threadId,
         [
-          bot ? botContextText(bot, !PROVISIONAL_NAME.test(bot.name)) : "",
+          bot ? botContextText(bot, !PROVISIONAL_NAME.test(bot.name), userHandle) : "",
           policy._tag === "Some" ? delegationPolicyText(policy.value) : "",
         ]
           .filter((part) => part !== "")
@@ -198,6 +276,7 @@ export const layer = Layer.effect(
         Awaited<ReturnType<typeof readShell> extends Effect.Effect<infer A, any, any> ? A : never>
       >,
     ) {
+      const userHandle = yield* getUserHandle();
       const rows = yield* sql<{ readonly room_thread_id: string | null }>`
         SELECT room_thread_id FROM j3_channel_members
         WHERE channel_id = ${room.id} AND member_kind = 'agent' AND member_id = ${bot.id}
@@ -208,7 +287,10 @@ export const layer = Layer.effect(
         const existingShell = yield* readShell(existingId);
         if (existingShell !== null && existingShell.deletedAt === null) {
           registerJ3RoomWorkerThread(existingId, bot.id);
-          setJ3TurnContext(existingId, botContextText(bot, !PROVISIONAL_NAME.test(bot.name)));
+          setJ3TurnContext(
+            existingId,
+            botContextText(bot, !PROVISIONAL_NAME.test(bot.name), userHandle),
+          );
           return existingShell;
         }
       }
@@ -234,7 +316,7 @@ export const layer = Layer.effect(
       registerJ3RoomWorkerThread(String(targetThreadId), bot.id);
       setJ3TurnContext(
         String(targetThreadId),
-        botContextText(bot, !PROVISIONAL_NAME.test(bot.name)),
+        botContextText(bot, !PROVISIONAL_NAME.test(bot.name), userHandle),
       );
       const created = yield* readShell(String(targetThreadId));
       return created ?? homeShell;
@@ -383,6 +465,26 @@ export const layer = Layer.effect(
       const room = yield* channels.getChannel(input.channelId);
       const result = yield* channels.postMessage(input);
       if (room === null) return result;
+      if (
+        input.senderKind === "agent" &&
+        input.senderId !== undefined &&
+        room.kind === "group" &&
+        (result.message.visibleTo === null || result.message.visibleTo.includes("user"))
+      ) {
+        const userHandle = yield* getUserHandle();
+        if (bodyPingsUser(input.body, userHandle)) {
+          const sender = (yield* agents.listAgents()).find((agent) => agent.id === input.senderId);
+          const senderLabel = sender ? `@${sender.name}` : input.senderId;
+          const singleLine = input.body.replace(/\s+/g, " ").trim();
+          const excerpt = singleLine.length > 140 ? `${singleLine.slice(0, 137)}...` : singleLine;
+          yield* inbox.pingUserInbox({
+            channelId: room.id,
+            messageId: result.message.id,
+            agentId: input.senderId,
+            summary: `${senderLabel} pinged @${userHandle} in #${room.title}: ${excerpt}`,
+          });
+        }
+      }
       for (const botId of result.wakeAgentIds) {
         if (botId === "user") continue;
         dispatchWake(room, botId, result.message.hopCount);
@@ -446,6 +548,136 @@ export const layer = Layer.effect(
         dueAt,
         delayMs: clampedSeconds * 1000,
       });
+    });
+
+    const setUserHandle: RoomService["Service"]["setUserHandle"] = Effect.fn(
+      "RoomService.setUserHandle",
+    )(function* (handle: string) {
+      const normalized = normalizeUserHandle(handle);
+      const now = new Date().toISOString();
+      yield* sql`
+        INSERT INTO j3_settings (key, value, updated_at)
+        VALUES ('user_handle', ${normalized}, ${now})
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+      `.pipe(Effect.mapError(toOpError("Failed to update user handle")));
+
+      const contextThreadIds = new Set<string>();
+      for (const agent of yield* agents.listAgents()) contextThreadIds.add(agent.id);
+      const policyRows = yield* sql<{ readonly id: string }>`
+        SELECT t3_thread_id AS id FROM j3_channels
+        WHERE delegation_policy_json IS NOT NULL AND t3_thread_id IS NOT NULL
+      `.pipe(Effect.orElseSucceed(() => []));
+      for (const row of policyRows) contextThreadIds.add(row.id);
+      const workerRows = yield* sql<{ readonly room_thread_id: string }>`
+        SELECT room_thread_id FROM j3_channel_members
+        WHERE member_kind = 'agent' AND room_thread_id IS NOT NULL
+      `.pipe(Effect.orElseSucceed(() => []));
+      for (const row of workerRows) contextThreadIds.add(row.room_thread_id);
+      yield* Effect.forEach(contextThreadIds, (threadId) => refreshContext(threadId), {
+        discard: true,
+      }).pipe(Effect.ignore({ log: true }));
+      return normalized;
+    });
+
+    const markRoomRead: RoomService["Service"]["markRoomRead"] = Effect.fn(
+      "RoomService.markRoomRead",
+    )(function* (channelId: string) {
+      const latestRows = yield* sql<{ readonly id: string }>`
+        SELECT id FROM j3_messages
+        WHERE channel_id = ${channelId}
+        ORDER BY seq DESC
+        LIMIT 1
+      `.pipe(Effect.mapError(toOpError("Failed to read latest room message")));
+      const latestId = latestRows[0]?.id ?? null;
+      yield* sql`
+        INSERT INTO j3_channel_members (
+          channel_id, member_kind, member_id, ambient_mode, last_seen_message_id
+        ) VALUES (${channelId}, 'user', 'user', 'passive', ${latestId})
+        ON CONFLICT(channel_id, member_kind, member_id)
+        DO UPDATE SET last_seen_message_id = excluded.last_seen_message_id
+      `.pipe(Effect.mapError(toOpError("Failed to mark room read")));
+    });
+
+    const listDmBuffer: RoomService["Service"]["listDmBuffer"] = Effect.fn(
+      "RoomService.listDmBuffer",
+    )(function* (threadId: string) {
+      const rows = yield* sql<DmBufferRow>`
+        SELECT * FROM j3_dm_buffer
+        WHERE thread_id = ${threadId}
+        ORDER BY created_at ASC, rowid ASC
+      `.pipe(Effect.mapError(toOpError("Failed to list buffered DM messages")));
+      return rows.map(mapDmBufferRow);
+    });
+
+    const appendDmBuffer: RoomService["Service"]["appendDmBuffer"] = Effect.fn(
+      "RoomService.appendDmBuffer",
+    )(function* (threadId: string, body: string) {
+      const id = `dm_${NodeCrypto.randomUUID().slice(0, 12)}`;
+      const now = new Date().toISOString();
+      yield* sql`
+        INSERT INTO j3_dm_buffer (id, thread_id, body, created_at)
+        VALUES (${id}, ${threadId}, ${body}, ${now})
+      `.pipe(Effect.mapError(toOpError("Failed to buffer DM message")));
+      return { id, threadId, body, createdAt: now };
+    });
+
+    const deleteDmBufferItem: RoomService["Service"]["deleteDmBufferItem"] = Effect.fn(
+      "RoomService.deleteDmBufferItem",
+    )(function* (threadId: string, id: string) {
+      yield* sql`
+        DELETE FROM j3_dm_buffer WHERE thread_id = ${threadId} AND id = ${id}
+      `.pipe(Effect.asVoid, Effect.mapError(toOpError("Failed to delete buffered DM message")));
+    });
+
+    const flushDmBuffer: RoomService["Service"]["flushDmBuffer"] = Effect.fn(
+      "RoomService.flushDmBuffer",
+    )(function* (threadId: string, wakeBody?: string) {
+      const rows = yield* sql<DmBufferRow>`
+        SELECT * FROM j3_dm_buffer
+        WHERE thread_id = ${threadId}
+        ORDER BY created_at ASC, rowid ASC
+      `.pipe(Effect.mapError(toOpError("Failed to read buffered DM messages")));
+      const items = rows.map(mapDmBufferRow);
+      const trimmedWake = wakeBody?.trim() ?? "";
+      if (items.length === 0 && trimmedWake === "") {
+        return { flushedCount: 0, sent: false };
+      }
+      const shell = yield* readShell(threadId);
+      if (shell === null) {
+        return yield* new J3OperationError({ message: "This chat's thread no longer exists." });
+      }
+      const text =
+        items.length === 0
+          ? trimmedWake
+          : [
+              `[Buffered messages while quiet (${items.length})]:`,
+              ...items.map((item, index) => `${index + 1}. ${item.body}`),
+              ...(trimmedWake === "" ? [] : ["", trimmedWake]),
+            ].join("\n");
+      yield* threads
+        .sendToThread({
+          projectId: shell.projectId,
+          threadId: shell.id,
+          commandId: CommandId.make(`j3-dm-flush:${threadId}:${NodeCrypto.randomUUID()}`),
+          messageId: MessageId.make(NodeCrypto.randomUUID()),
+          text,
+          attachments: [],
+          mode: "queue",
+          createdBy: "user",
+          creationSource: "server",
+        })
+        .pipe(Effect.mapError(toOpError("Could not wake the agent")));
+      if (items.length > 0) {
+        yield* Effect.forEach(
+          items,
+          (item) =>
+            sql`
+              DELETE FROM j3_dm_buffer WHERE thread_id = ${threadId} AND id = ${item.id}
+            `.pipe(Effect.mapError(toOpError("Failed to clear buffered DM messages"))),
+          { discard: true },
+        );
+      }
+      return { flushedCount: items.length, sent: true };
     });
 
     // Reload checks persisted before a restart. Fired, cancelled and superseded rows are removed,
@@ -562,11 +794,15 @@ export const layer = Layer.effect(
     });
 
     const snapshot = Effect.fn("RoomService.snapshot")(function* () {
-      const [syncedBots, all, unread, activity] = yield* Effect.all([
+      const [syncedBots, all, unread, activity, userHandle, dmCountRows] = yield* Effect.all([
         syncBots(),
         channels.listChannels(),
         inbox.listInbox("unread"),
         inbox.listActivity(30),
+        getUserHandle(),
+        sql<{ readonly thread_id: string; readonly cnt: number }>`
+          SELECT thread_id, COUNT(*) AS cnt FROM j3_dm_buffer GROUP BY thread_id
+        `.pipe(Effect.orElseSucceed(() => [])),
       ]);
       const bots = yield* Effect.forEach(syncedBots, (bot) =>
         readShell(bot.id).pipe(
@@ -578,6 +814,48 @@ export const layer = Layer.effect(
       ).pipe(Effect.map((list) => list.filter((bot): bot is J3Agent => bot !== null)));
       const rooms = all.filter((channel) => channel.kind === "group");
       const members = yield* Effect.forEach(rooms, (room) => channels.listMembers(room.id));
+      const roomCounts = yield* Effect.forEach(rooms, (room) =>
+        Effect.gen(function* () {
+          const cursorRows = yield* sql<{ readonly last_seen_message_id: string | null }>`
+            SELECT last_seen_message_id FROM j3_channel_members
+            WHERE channel_id = ${room.id} AND member_kind = 'user' AND member_id = 'user'
+            LIMIT 1
+          `.pipe(Effect.orElseSucceed(() => []));
+          const lastSeenId = cursorRows[0]?.last_seen_message_id ?? null;
+          let lastSeenSeq = 0;
+          if (lastSeenId !== null) {
+            const seenRows = yield* sql<{ readonly seq: number }>`
+              SELECT seq FROM j3_messages WHERE id = ${lastSeenId} LIMIT 1
+            `.pipe(Effect.orElseSucceed(() => []));
+            lastSeenSeq = seenRows[0]?.seq ?? 0;
+          }
+          const rows = yield* sql<{
+            readonly body: string;
+            readonly target_agent_ids_json: string;
+            readonly visible_to_json: string | null;
+          }>`
+            SELECT body, target_agent_ids_json, visible_to_json FROM j3_messages
+            WHERE channel_id = ${room.id} AND seq > ${lastSeenSeq} AND sender_kind != 'user'
+          `.pipe(Effect.orElseSucceed(() => []));
+          let unreadCount = 0;
+          let mentionCount = 0;
+          for (const row of rows) {
+            const visibleTo =
+              row.visible_to_json === null ? null : parseStringArray(row.visible_to_json);
+            if (visibleTo !== null && !visibleTo.includes("user")) continue;
+            unreadCount += 1;
+            const targetIds = parseStringArray(row.target_agent_ids_json);
+            if (
+              bodyPingsUser(row.body, userHandle) ||
+              targetIds.includes("user") ||
+              (visibleTo?.includes("user") ?? false)
+            ) {
+              mentionCount += 1;
+            }
+          }
+          return { unreadCount, mentionCount };
+        }),
+      );
       const memberBotIds = [
         ...new Set(
           members.flatMap((list) =>
@@ -607,6 +885,8 @@ export const layer = Layer.effect(
             )
             .map((member) => member.memberId),
           thinkingBotIds: [...(thinking.get(channel.id) ?? [])],
+          unreadCount: roomCounts[index]?.unreadCount ?? 0,
+          mentionCount: roomCounts[index]?.mentionCount ?? 0,
         })),
         policies: all.flatMap((channel) =>
           channel.t3ThreadId && channel.delegationPolicyJson
@@ -615,6 +895,11 @@ export const layer = Layer.effect(
         ),
         inbox: unread,
         activity,
+        userHandle,
+        dmBufferCounts: dmCountRows.map((row) => ({
+          threadId: row.thread_id,
+          count: Number(row.cnt),
+        })),
       };
     });
 
@@ -708,6 +993,21 @@ export const layer = Layer.effect(
     });
     yield* Effect.addFinalizer(() => Effect.sync(() => registerJ3CrossDmPingHandler(null)));
 
-    return { snapshot, makeBot, removeBot, deleteRoom, setThreadPolicy, post, scheduleCheckInbox };
+    return {
+      snapshot,
+      makeBot,
+      removeBot,
+      deleteRoom,
+      setThreadPolicy,
+      post,
+      scheduleCheckInbox,
+      getUserHandle,
+      setUserHandle,
+      markRoomRead,
+      listDmBuffer,
+      appendDmBuffer,
+      deleteDmBufferItem,
+      flushDmBuffer,
+    };
   }),
 );

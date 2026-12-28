@@ -912,6 +912,23 @@ const make = Effect.gen(function* () {
     const result = ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
       Effect.andThen(orchestrator.dispatch(command)),
+      Effect.tap((response) =>
+        Effect.sync(() => {
+          if (
+            !response.replayed &&
+            command.type === "message.dispatch" &&
+            command.createdBy !== "agent" &&
+            command.creationSource !== "server" &&
+            (command.text.includes("@") || command.text.includes("t3-context://v1/thread/"))
+          ) {
+            notifyJ3UserMessageDispatched({
+              sourceThreadId: command.threadId,
+              messageId: command.messageId,
+              text: command.text,
+            });
+          }
+        }),
+      ),
     );
     if (!observe || command.type !== "thread.visit" || !command.opened) return result;
     return result.pipe(
@@ -1067,17 +1084,6 @@ const make = Effect.gen(function* () {
       createdBy: input.createdBy,
       creationSource: input.creationSource,
     });
-    if (
-      input.createdBy === "user" &&
-      input.creationSource !== "server" &&
-      input.text.includes("@")
-    ) {
-      notifyJ3UserMessageDispatched({
-        sourceThreadId: input.threadId,
-        messageId: input.messageId,
-        text: input.text,
-      });
-    }
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
       runForMessageId: input.messageId,

@@ -284,10 +284,38 @@ const migration003RoomWorkersAndAsync: J3Migration = {
     }),
 };
 
+const migration004UserProfileAndDmBuffer: J3Migration = {
+  id: 4,
+  name: "004_j3_user_profile_and_dm_buffer",
+  run: (sql) =>
+    Effect.gen(function* () {
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS j3_settings (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS j3_dm_buffer (
+          id TEXT PRIMARY KEY,
+          thread_id TEXT NOT NULL,
+          body TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        )
+      `;
+      yield* sql`
+        CREATE INDEX IF NOT EXISTS idx_j3_dm_buffer_thread
+        ON j3_dm_buffer(thread_id, created_at)
+      `;
+    }),
+};
+
 export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
   migration001Foundation,
   migration002PoliciesAndShelf,
   migration003RoomWorkersAndAsync,
+  migration004UserProfileAndDmBuffer,
 ];
 
 export const J3_MIGRATION_HEAD = J3_MIGRATIONS[J3_MIGRATIONS.length - 1]?.id ?? 0;
