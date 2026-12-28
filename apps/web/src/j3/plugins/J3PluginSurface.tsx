@@ -2,7 +2,6 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 
 import { useRightPanelStore } from "../../rightPanelStore";
 import { boardIdOf, memoryTreeOf } from "../j3Store";
-import { AgentConfigPane } from "./AgentConfigPane";
 import { ArtifactsPane } from "./ArtifactsPane";
 import { BoardPane } from "./BoardPane";
 import { MemoryPane } from "./MemoryPane";
@@ -39,9 +38,7 @@ export function J3PluginSurface(props: {
   };
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background" data-j3-plugin={pluginId}>
-      {pluginId === "agent" ? (
-        <AgentConfigPane threadRef={panelRef} visible={props.visible} />
-      ) : pluginId === "artifacts" || pluginId === "adr" ? (
+      {pluginId === "artifacts" || pluginId === "adr" ? (
         <ArtifactsPane
           {...pane}
           decisions={pluginId === "adr"}

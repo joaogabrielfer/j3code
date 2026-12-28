@@ -49,6 +49,8 @@ import {
   AlarmClockOffIcon,
   BotIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   CircleAlertIcon,
   CircleCheckIcon,
   CircleDashedIcon,
@@ -1079,6 +1081,12 @@ type SidebarThreadRowProps = {
   navigationParent?: string | undefined;
   /** How many rows this one hangs from in the project tree. */
   depth?: number | undefined;
+  /** Number of direct child subagents/forks under this thread. */
+  childCount?: number | undefined;
+  /** Whether this thread's direct children are expanded. */
+  subagentsExpanded?: boolean | undefined;
+  /** Toggles expanding/collapsing this thread's direct child subagents. */
+  onToggleSubagents?: (() => void) | undefined;
   /** The name a bot is called by with `@`. */
   botHandle?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
@@ -1700,6 +1708,28 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
       onThreadActivate={onThreadActivate}
     />
   );
+  const subagentsToggle =
+    (props.childCount ?? 0) > 0 && props.onToggleSubagents ? (
+      <button
+        type="button"
+        aria-expanded={props.subagentsExpanded === true}
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+        aria-label={props.subagentsExpanded ? "Collapse subagents" : "Expand subagents"}
+        onClick={(event) => {
+          event.stopPropagation();
+          event.preventDefault();
+          props.onToggleSubagents?.();
+        }}
+        className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 text-2xs font-medium text-muted-foreground tabular-nums transition-colors hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.1]"
+      >
+        {props.subagentsExpanded ? (
+          <ChevronDownIcon aria-hidden className="size-3" />
+        ) : (
+          <ChevronRightIcon aria-hidden className="size-3" />
+        )}
+        <span>{props.childCount}</span>
+      </button>
+    ) : null;
   const draftIndicator = hasUnsentDraft ? (
     <span
       data-testid={`sidebar-draft-indicator-${thread.id}`}
@@ -2414,6 +2444,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                       ) : null}
                     </span>
                   ) : null}
+                  {subagentsToggle}
                   {draftIndicator}
                 </>
               ) : null
@@ -2612,6 +2643,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     snoozeMenuOpen && "pointer-events-none absolute right-0 opacity-0",
                   )}
                 >
+                  {subagentsToggle}
                   {draftIndicator}
                   {pendingSync ? (
                     <span className="text-xs">

@@ -654,6 +654,7 @@ function useSidebarThreads(input: {
   // Shared with the old per-project sidebar, so folders keep their open state.
   const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
   const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
+  const expandedSubagentParents = useJ3Ui((state) => state.expandedSubagentParents);
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [settledTail, setSettledTail] = useState({
     scopeKey: projectScopeKey,
@@ -824,7 +825,10 @@ function useSidebarThreads(input: {
           resolveListedAncestorThreadRef(scopeThreadRef(thread.environmentId, thread.id), threads),
         ),
       );
-    return arrangeSidebarTree(listed, innerThreads.filter(hangsHere), threadsByKey);
+    return arrangeSidebarTree(listed, innerThreads.filter(hangsHere), threadsByKey, {
+      expandedKeys: expandedSubagentParents,
+      routeThreadKey: input.routeThreadKey,
+    });
   };
   const [olderProjectsOpen, setOlderProjectsOpen] = useState(false);
   const folders =
@@ -860,7 +864,9 @@ function useSidebarThreads(input: {
           const shown = listsAll
             ? family
             : [...family.slice(0, previewCount), ...tail.filter(isRouteThread)];
-          const rows = collapsed ? shown.map((thread) => ({ thread, depth: 0 })) : treeOf(shown);
+          const rows = collapsed
+            ? shown.map((thread) => ({ thread, depth: 0, childCount: 0, expanded: false }))
+            : treeOf(shown);
           return {
             group: folder.group,
             collapsed,
@@ -4367,6 +4373,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       // The tree row of the project folder this row sits in.
                       folderRow?: string,
                       depth = 0,
+                      childCount = 0,
+                      subagentsExpanded = false,
                     ) => {
                       const threadKey = scopedThreadKey(
                         scopeThreadRef(thread.environmentId, thread.id),
@@ -4398,6 +4406,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           thread={thread}
                           depth={depth}
+                          childCount={childCount}
+                          subagentsExpanded={subagentsExpanded}
+                          onToggleSubagents={
+                            childCount > 0
+                              ? () => useJ3Ui.getState().toggleSubagentParent(threadKey)
+                              : undefined
+                          }
                           botHandle={isBot ? (botHandles.get(thread.id) ?? undefined) : undefined}
                           variant={rowVariant}
                           lastInGroup={
@@ -4543,7 +4558,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             return botRows
                               .slice(start, next === -1 ? undefined : next)
                               .map((row) =>
-                                renderThreadRow(row.thread, "active", J3_BOTS_ROW, row.depth),
+                                renderThreadRow(
+                                  row.thread,
+                                  "active",
+                                  J3_BOTS_ROW,
+                                  row.depth,
+                                  row.childCount,
+                                  row.expanded,
+                                ),
                               );
                           }}
                         />,
@@ -4696,7 +4718,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           );
                           for (const row of folder.rows) {
                             items.push(
-                              renderThreadRow(row.thread, "active", folderRow, row.depth + 1),
+                              renderThreadRow(
+                                row.thread,
+                                "active",
+                                folderRow,
+                                row.depth + 1,
+                                row.childCount,
+                                row.expanded,
+                              ),
                             );
                           }
                           if (showMore || folder.canShowLess) {

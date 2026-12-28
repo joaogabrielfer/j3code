@@ -6,14 +6,12 @@ import {
   ListTodoIcon,
   ScaleIcon,
   ScanIcon,
-  SlidersHorizontalIcon,
 } from "~/classicIcons";
 
-export type J3PluginId = "agent" | "artifacts" | "board" | "queue" | "memory" | "xray" | "adr";
+export type J3PluginId = "artifacts" | "board" | "queue" | "memory" | "xray" | "adr";
 
 /** Each plugin is a right-panel surface of its own, listed beside Browser, Terminal and Files. */
 export const J3_PLUGINS = [
-  { id: "agent", label: "Agent", shortcut: "G", icon: SlidersHorizontalIcon, refs: [] },
   { id: "artifacts", label: "Artifacts", shortcut: "N", icon: FileTextIcon, refs: ["art"] },
   { id: "adr", label: "Decisions", shortcut: "E", icon: ScaleIcon, refs: ["adr"] },
   { id: "board", label: "Board", shortcut: "O", icon: BlocksIcon, refs: ["board", "node"] },

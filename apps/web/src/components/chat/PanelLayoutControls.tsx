@@ -1,4 +1,5 @@
 import {
+  BotIcon,
   PanelBottomIcon,
   PanelRightIcon,
   SquareMenuIcon,
@@ -13,11 +14,12 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
-import { PopoverCreateHandle, PopoverTrigger } from "../ui/popover";
+import { PopoverCreateHandle } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { preloadThreadTerminalDrawer } from "../PersistentThreadTerminals";
+import { useJ3Ui } from "../../j3/j3Store";
 
 export interface PanelLayoutControlsProps {
   showThreadPanelControl?: boolean;
@@ -50,8 +52,8 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   terminalShortcutLabel,
   threadPanelAvailable = true,
   threadPanelOpen,
-  threadPanelPresentation,
-  threadPanelPopoverHandle,
+  threadPanelPresentation: _threadPanelPresentation,
+  threadPanelPopoverHandle: _threadPanelPopoverHandle,
   threadPanelShortcutLabel,
   rightPanelAvailable,
   rightPanelOpen,
@@ -64,11 +66,26 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   const gt = useGT();
   const ownerDocument = useOwnerWindow().document;
   const closeFromPanelByPointer = useRef(false);
+  const threadDetailsTab = useJ3Ui((state) => state.threadDetailsTab);
+  const setThreadDetailsTab = useJ3Ui((state) => state.setThreadDetailsTab);
+
+  const handleDetailsTabPress = (target: "details" | "agent") => {
+    if (threadPanelOpen && threadDetailsTab !== target) {
+      setThreadDetailsTab(target);
+      return;
+    }
+    setThreadDetailsTab(target);
+    onToggleThreadPanel();
+  };
+
+  const detailsPressed = threadPanelOpen && threadDetailsTab === "details";
+  const agentPressed = threadPanelOpen && threadDetailsTab === "agent";
+
   const threadPanelToggle = (
     <Toggle
       className="relative shrink-0 [-webkit-app-region:no-drag]"
-      pressed={threadPanelOpen}
-      onPressedChange={threadPanelPresentation === "popover" ? undefined : onToggleThreadPanel}
+      pressed={detailsPressed}
+      onPressedChange={() => handleDetailsTabPress("details")}
       aria-label={gt`Toggle thread details panel`}
       disabled={!threadPanelAvailable}
       variant="ghost"
@@ -87,11 +104,28 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       }
       side="bottom"
     >
-      {threadPanelPresentation === "popover" ? (
-        <PopoverTrigger handle={threadPanelPopoverHandle} render={threadPanelToggle} />
-      ) : (
-        threadPanelToggle
-      )}
+      {threadPanelToggle}
+    </SharedTooltipTrigger>
+  );
+  const agentConfigControl = (
+    <SharedTooltipTrigger
+      render={<span className="flex shrink-0" data-j3-delegation="" />}
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+      label="Agent configuration"
+      side="bottom"
+    >
+      <Toggle
+        className="relative shrink-0 [-webkit-app-region:no-drag]"
+        pressed={agentPressed}
+        onPressedChange={() => handleDetailsTabPress("agent")}
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+        aria-label="Toggle agent configuration panel"
+        disabled={!threadPanelAvailable}
+        variant="ghost"
+        size="sm"
+      >
+        <BotIcon className="size-4" />
+      </Toggle>
     </SharedTooltipTrigger>
   );
 
@@ -100,7 +134,12 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
       className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
       data-panel-layout-controls
     >
-      {showThreadPanelControl ? threadPanelControl : null}
+      {showThreadPanelControl ? (
+        <>
+          {threadPanelControl}
+          {agentConfigControl}
+        </>
+      ) : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
           render={<span className="flex shrink-0" />}

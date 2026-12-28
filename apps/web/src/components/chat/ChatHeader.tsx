@@ -16,7 +16,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { T, useGT, Var } from "gt-react";
-import { BotIcon, ChevronDownIcon, CornerLeftUpIcon, RobotIcon } from "~/classicIcons";
+import { ChevronDownIcon, CornerLeftUpIcon, RobotIcon } from "~/classicIcons";
 import {
   memo,
   useRef,
@@ -27,7 +27,6 @@ import {
 import { flushSync } from "react-dom";
 import { isTrailingDoubleClick } from "../Sidebar.logic";
 import { Badge } from "../ui/badge";
-import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
@@ -39,8 +38,7 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
 import { useAtomValue } from "@effect/atom-react";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
-import { parsePolicy, useJ3Workspace } from "../../j3/j3Store";
-import { useRightPanelStore } from "../../rightPanelStore";
+import { useJ3Workspace } from "../../j3/j3Store";
 import { ProjectFavicon } from "../ProjectFavicon";
 import {
   WorkspaceBreadcrumb,
@@ -362,37 +360,6 @@ export const ChatHeader = memo(function ChatHeader({
         </WorkspaceBreadcrumbItem>
       </WorkspaceBreadcrumb>
       {isServerThread ? <GuestShareIndicator threadRef={activeThreadRef} /> : null}
-      {isServerThread ? (
-        <AgentConfigHeaderButton threadRef={activeThreadRef} threadId={activeThreadId} />
-      ) : null}
     </div>
   );
 });
-
-function AgentConfigHeaderButton(props: {
-  readonly threadRef: ScopedThreadRef;
-  readonly threadId: ThreadId;
-}) {
-  const policy = parsePolicy(
-    useJ3Workspace(
-      (state) =>
-        state.workspace.policies.find((entry) => entry.threadId === props.threadId)?.policyJson,
-    ),
-  );
-  const label =
-    policy === null ? "Agent" : policy.mode === "off" ? "Solo" : `Swarm ${policy.maxParallel}`;
-  return (
-    <Button
-      size="xs"
-      variant="ghost-muted"
-      // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
-      aria-label="Agent configuration"
-      data-j3-delegation=""
-      className="[-webkit-app-region:no-drag]"
-      onClick={() => useRightPanelStore.getState().openJ3Plugin(props.threadRef, "agent")}
-    >
-      <BotIcon className="size-3.5" />
-      <span className="tabular-nums">{label}</span>
-    </Button>
-  );
-}

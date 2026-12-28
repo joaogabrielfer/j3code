@@ -55,6 +55,8 @@ import {
   THREAD_DETAILS_PANEL_LABEL_CLASS,
 } from "./threadDetailsPanelStyles";
 import { Menu, MenuPopup } from "../ui/menu";
+import { useJ3Ui } from "../../j3/j3Store";
+import { AgentConfigCardBody } from "../../j3/AgentConfigCardBody";
 
 interface ThreadDetailsPanelProps extends Pick<
   ComponentProps<typeof ThreadDetailsCard>,
@@ -105,6 +107,7 @@ interface ThreadDetailsPanelProps extends Pick<
 }
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
+  const threadDetailsTab = useJ3Ui((state) => state.threadDetailsTab);
   const visible = useClientSettings(resolveThreadDetailsVisibility);
   const savedOrder = useClientSettings(resolveThreadDetailsOrder);
   const order: ReadonlyArray<ThreadDetailsBlockId> = isDefaultThreadDetailsOrder(savedOrder)
@@ -185,7 +188,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       threadRef={{ environmentId: props.environmentId, threadId: props.threadId }}
       anchor={props.anchor}
       handle={props.handle}
-      contentKey={`${order.join()}:${THREAD_DETAILS_ITEMS.filter((item) => visible[item.id])
+      contentKey={`${threadDetailsTab}:${order.join()}:${THREAD_DETAILS_ITEMS.filter(
+        (item) => visible[item.id],
+      )
         .map((item) => item.id)
         .join()}`}
       onContextMenu={(event) => {
@@ -208,6 +213,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       }}
     >
       {(density) => {
+        if (threadDetailsTab === "agent") {
+          return (
+            <AgentConfigCardBody environmentId={props.environmentId} threadId={props.threadId} />
+          );
+        }
         // Keep every enabled section reachable through the card when space is tight.
         // Section flags follow the rows that will render, so no empty section steals the divider rule.
         const show = {
