@@ -2,7 +2,17 @@
 import { useRef, useState } from "react";
 
 import type { EnvironmentId } from "@t3tools/contracts";
-import { AtSignIcon, EyeOffIcon, PlusIcon, UsersIcon } from "~/classicIcons";
+import {
+  AtSignIcon,
+  Code2Icon,
+  EyeOffIcon,
+  FileTextIcon,
+  FolderCodeIcon,
+  PlusIcon,
+  RobotIcon,
+  ScaleIcon,
+  UsersIcon,
+} from "~/classicIcons";
 import {
   TextFieldDictationCover,
   TextFieldSpeechControls,
@@ -17,23 +27,73 @@ import {
 import { useComposerMultilinePrompt } from "../../components/chat/useComposerMultilinePrompt";
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
+import { readProjects } from "../../state/entities";
 import { j3Api } from "../j3Api";
+import { tokenizeJ3ComposerText } from "../j3ComposerHighlight";
 import { runJ3, useJ3Workspace } from "../j3Store";
 import { roomName } from "../roomName";
-import {
-  applySilentTabCandidate,
-  isCursorInsideCodeFence,
-  resolveSilentTabComplete,
-  type SilentTabCandidate,
-} from "../silentTabComplete";
-import { useProjects } from "../../state/entities";
-import { useJ3Query } from "../useJ3Query";
+import { DEFAULT_J3_SNIPPETS, isCursorInsideCodeFence } from "../silentTabComplete";
 import { useBotHandle } from "../useBots";
+import { useJ3Query } from "../useJ3Query";
 
 const noop = () => {};
 
 const mentionOf = (handle: string) =>
   new RegExp(`(^|\\s)@${handle.replace(/[^\w-]/g, "")}(!?)(?=$|[\\s.,:;?])`, "gi");
+
+const slugOf = (title: string) =>
+  title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+interface RoomTrigger {
+  readonly kind: "ping" | "slash";
+  readonly start: number;
+  readonly end: number;
+  readonly query: string;
+}
+
+interface RoomMenuCandidate {
+  readonly id: string;
+  readonly kind: "agent" | "uri" | "snippet";
+  readonly iconKind: "agent" | "all" | "project" | "art" | "adr" | "snippet";
+  readonly trigger: string;
+  readonly label: string;
+  readonly replacement: string;
+  readonly cursorOffsetFromStart?: number;
+}
+
+function detectRoomTrigger(text: string, cursor: number): RoomTrigger | null {
+  if (isCursorInsideCodeFence(text, cursor)) return null;
+  const before = text.slice(0, cursor);
+  const match = /(^|[\s([{"'])([@/])([^\s]*)$/.exec(before);
+  if (!match) return null;
+  const prefixLen = match[1]?.length ?? 0;
+  const sigil = match[2];
+  const query = match[3] ?? "";
+  const start = before.length - (sigil ? sigil.length : 0) - query.length;
+  // Ignore URLs or path fragments like foo/bar when preceded by non-boundary (already handled by regex).
+  void prefixLen;
+  return {
+    kind: sigil === "@" ? "ping" : "slash",
+    start,
+    end: cursor,
+    query,
+  };
+}
+
+function expandSnippetTemplate(template: string): {
+  readonly replacement: string;
+  readonly cursorOffsetFromStart: number;
+} {
+  const caret = template.indexOf("|");
+  if (caret === -1) return { replacement: template, cursorOffsetFromStart: template.length };
+  return {
+    replacement: template.slice(0, caret) + template.slice(caret + 1),
+    cursorOffsetFromStart: caret,
+  };
+}
 
 export function RoomComposer(props: {
   readonly environmentId: EnvironmentId;
@@ -45,46 +105,256 @@ export function RoomComposer(props: {
 }) {
   const { room } = props;
   const botName = useBotHandle();
-  const bots = useJ3Workspace((state) => state.workspace.bots).filter((bot) =>
-    room.botIds.includes(bot.id),
-  );
-  const allProjects = useProjects();
-  const artifactsQuery = useJ3Query(
-    `room-composer-artifacts:${room.channel.id}`,
-    () => j3Api.listArtifacts().catch(() => []),
-    { visible: true },
-  );
+  const allBots = useJ3Workspace((state) => state.workspace.bots);
+  const userHandle = useJ3Workspace((state) => state.workspace.userHandle);
+  const bots = allBots.filter((bot) => room.botIds.includes(bot.id));
+
   const input = useRef<HTMLTextAreaElement>(null);
+  const highlightRef = useRef<HTMLDivElement>(null);
   const [text, setText] = useState("");
+  const [cursor, setCursor] = useState(0);
+  const [dismissedTriggerKey, setDismissedTriggerKey] = useState<string | null>(null);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [sending, setSending] = useState(false);
   const [isMultiline, observeBody] = useComposerMultilinePrompt();
+
   const speech = useTextFieldSpeech({
     environmentId: props.environmentId,
     ownerKey: `j3-room:${room.channel.id}`,
     label: `#${roomName(room.channel.title)}`,
     text,
     textareaRef: input,
-    onTextChange: setText,
+    onTextChange: (next) => {
+      setText(next);
+      setCursor(next.length);
+    },
     disabled: sending,
   });
-  const [choices, setChoices] = useState<{
-    readonly start: number;
-    readonly end: number;
-    readonly candidates: ReadonlyArray<SilentTabCandidate>;
-    readonly index: number;
-  } | null>(null);
+
+  const trigger = detectRoomTrigger(text, cursor);
+  const artifactsQuery = useJ3Query(
+    `room-composer-artifacts:${room.channel.id}`,
+    () => j3Api.listArtifacts().catch(() => []),
+    { visible: trigger?.kind === "slash" },
+  );
+
+  const candidates: ReadonlyArray<RoomMenuCandidate> = (() => {
+    if (!trigger) return [];
+    const q = trigger.query.trim().toLowerCase();
+    if (trigger.kind === "ping") {
+      const items: RoomMenuCandidate[] = bots
+        .filter((bot) => q === "" || bot.name.toLowerCase().includes(q))
+        .sort((a, b) => {
+          const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+          const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+          return aStarts - bStarts || a.name.localeCompare(b.name);
+        })
+        .map((bot) => ({
+          id: `ping:${bot.id}`,
+          kind: "agent",
+          iconKind: "agent",
+          trigger: `@${bot.name}`,
+          label: bot.kind === "daemon" ? "Ping daemon" : "Ping agent",
+          replacement: `@${bot.name} `,
+        }));
+      if (q === "" || "all".startsWith(q)) {
+        items.push({
+          id: "ping:all",
+          kind: "agent",
+          iconKind: "all",
+          trigger: "@all",
+          label: "Ping everyone in room",
+          replacement: "@all ",
+        });
+      }
+      return items;
+    }
+
+    const visibleProjects = readProjects().filter((p) => !p.isScratch && p.archivedAt == null);
+    const artifacts = artifactsQuery.data ?? [];
+    const colonIdx = q.indexOf(":");
+    if (colonIdx !== -1) {
+      const ns = q.slice(0, colonIdx);
+      const rest = q.slice(colonIdx + 1);
+      if (ns === "agent") {
+        return allBots
+          .filter((bot) => bot.name.toLowerCase().includes(rest))
+          .map((bot) => ({
+            id: `uri:agent:${bot.id}`,
+            kind: "uri",
+            iconKind: "agent",
+            trigger: `/agent:${bot.name}`,
+            label: "Passive agent reference (no ping)",
+            replacement: `agent:${bot.name} `,
+          }));
+      }
+      if (ns === "project") {
+        const secondColon = rest.indexOf(":");
+        if (secondColon !== -1) {
+          const projSlug = rest.slice(0, secondColon);
+          const agentQ = rest.slice(secondColon + 1);
+          return allBots
+            .filter((bot) => bot.name.toLowerCase().includes(agentQ))
+            .map((bot) => ({
+              id: `uri:project:${projSlug}:${bot.id}`,
+              kind: "uri",
+              iconKind: "agent",
+              trigger: `/project:${projSlug}:${bot.name}`,
+              label: "Passive project agent reference",
+              replacement: `project:${projSlug}:${bot.name} `,
+            }));
+        }
+        return visibleProjects
+          .filter((p) => slugOf(p.title).includes(rest) || p.title.toLowerCase().includes(rest))
+          .map((p) => {
+            const slug = slugOf(p.title);
+            return {
+              id: `uri:project:${p.id}`,
+              kind: "uri",
+              iconKind: "project",
+              trigger: `/project:${slug}`,
+              label: p.title,
+              replacement: `project:${slug} `,
+            };
+          });
+      }
+      if (ns === "art" || ns === "adr") {
+        return artifacts
+          .filter(
+            (a) =>
+              (ns === "adr" ? a.kind === "adr" : a.kind !== "adr") &&
+              (a.slug.toLowerCase().includes(rest) || a.title.toLowerCase().includes(rest)),
+          )
+          .map((a) => ({
+            id: `uri:${ns}:${a.id}`,
+            kind: "uri",
+            iconKind: ns,
+            trigger: `/${ns}:${a.slug}`,
+            label: `${a.title} (v${a.version})`,
+            replacement: `${ns}:${a.slug} `,
+          }));
+      }
+      if (ns === "snippet") {
+        return DEFAULT_J3_SNIPPETS.filter(
+          (s) => s.trigger.startsWith(rest) || s.label.toLowerCase().includes(rest),
+        ).map((s) => {
+          const expanded = expandSnippetTemplate(s.template);
+          return {
+            id: `uri:snippet:${s.trigger}`,
+            kind: "snippet",
+            iconKind: "snippet",
+            trigger: `/snippet:${s.trigger}`,
+            label: s.label,
+            replacement: expanded.replacement,
+            cursorOffsetFromStart: expanded.cursorOffsetFromStart,
+          };
+        });
+      }
+      return [];
+    }
+
+    const exactSnippet = DEFAULT_J3_SNIPPETS.find((s) => s.trigger === q);
+    if (exactSnippet) {
+      const expanded = expandSnippetTemplate(exactSnippet.template);
+      return [
+        {
+          id: `uri:snippet:${exactSnippet.trigger}`,
+          kind: "snippet",
+          iconKind: "snippet",
+          trigger: `/${exactSnippet.trigger}`,
+          label: exactSnippet.label,
+          replacement: expanded.replacement,
+          cursorOffsetFromStart: expanded.cursorOffsetFromStart,
+        },
+      ];
+    }
+
+    const namespaces: RoomMenuCandidate[] = [
+      {
+        id: "ns:agent",
+        kind: "uri",
+        iconKind: "agent",
+        trigger: "/agent:",
+        label: "Mention an agent without pinging",
+        replacement: "/agent:",
+      },
+      {
+        id: "ns:project",
+        kind: "uri",
+        iconKind: "project",
+        trigger: "/project:",
+        label: "Reference a project or project:name:agent",
+        replacement: "/project:",
+      },
+      {
+        id: "ns:art",
+        kind: "uri",
+        iconKind: "art",
+        trigger: "/art:",
+        label: "Reference an artifact",
+        replacement: "/art:",
+      },
+      {
+        id: "ns:adr",
+        kind: "uri",
+        iconKind: "adr",
+        trigger: "/adr:",
+        label: "Reference a decision record",
+        replacement: "/adr:",
+      },
+      {
+        id: "ns:snippet",
+        kind: "snippet",
+        iconKind: "snippet",
+        trigger: "/snippet:",
+        label: "Insert a code snippet",
+        replacement: "/snippet:",
+      },
+    ];
+    const matchingSnippets: RoomMenuCandidate[] = DEFAULT_J3_SNIPPETS.filter((s) =>
+      s.trigger.startsWith(q),
+    ).map((s) => {
+      const expanded = expandSnippetTemplate(s.template);
+      return {
+        id: `uri:snippet:${s.trigger}`,
+        kind: "snippet",
+        iconKind: "snippet",
+        trigger: `/${s.trigger}`,
+        label: s.label,
+        replacement: expanded.replacement,
+        cursorOffsetFromStart: expanded.cursorOffsetFromStart,
+      };
+    });
+    return [...namespaces.filter((ns) => ns.trigger.slice(1).startsWith(q)), ...matchingSnippets];
+  })();
+
+  const triggerKey = trigger ? `${trigger.kind}:${trigger.start}:${trigger.query}` : null;
+  const isSilentFlatSnippet =
+    trigger?.kind === "slash" &&
+    !trigger.query.includes(":") &&
+    candidates.length === 1 &&
+    candidates[0]?.kind === "snippet";
+  const menuOpen =
+    trigger !== null &&
+    trigger.query.trim().length > 0 &&
+    !isSilentFlatSnippet &&
+    candidates.length > 0 &&
+    dismissedTriggerKey !== triggerKey;
+  const safeIndex = candidates.length === 0 ? 0 : Math.min(highlightedIndex, candidates.length - 1);
 
   const everyone = /(^|\s)@all\b/i.test(text);
   const named = everyone ? bots : bots.filter((bot) => mentionOf(bot.name).test(text));
   const whispers =
     named.length > 0 && !everyone && named.some((bot) => text.includes(`@${bot.name}!`));
 
-  const put = (next: string, cursor: number) => {
+  const put = (next: string, nextCursor: number) => {
     setText(next);
-    setChoices(null);
+    setCursor(nextCursor);
+    setHighlightedIndex(0);
+    setDismissedTriggerKey(null);
     requestAnimationFrame(() => {
       input.current?.focus();
-      input.current?.setSelectionRange(cursor, cursor);
+      input.current?.setSelectionRange(nextCursor, nextCursor);
     });
   };
   const toggleMention = (handle: string) => {
@@ -113,10 +383,13 @@ export function RoomComposer(props: {
           : named.length === 1
             ? "1 bot will answer"
             : `${named.length} bots will answer`;
-  const pick = (candidate: SilentTabCandidate) => {
-    if (choices === null) return;
-    const applied = applySilentTabCandidate(text, choices.start, choices.end, candidate);
-    put(applied.nextText, applied.nextCursor);
+  const pick = (candidate: RoomMenuCandidate) => {
+    if (!trigger) return;
+    const before = text.slice(0, trigger.start);
+    const after = text.slice(trigger.end);
+    const nextText = `${before}${candidate.replacement}${after}`;
+    const offset = candidate.cursorOffsetFromStart ?? candidate.replacement.length;
+    put(nextText, before.length + offset);
   };
   const toggleEveryone = () => {
     const next = everyone ? text.replace(/(^|\s)@all\b/gi, "").trimStart() : `@all ${text}`;
@@ -132,33 +405,64 @@ export function RoomComposer(props: {
     setSending(false);
     if (sent === null) return;
     setText("");
+    setCursor(0);
     await props.onSent();
   };
 
   const submit = () => speech.submitAfterDictation((draft) => void send(draft));
 
+  const highlightedSegments = tokenizeJ3ComposerText(text, {
+    bots: allBots,
+    userHandle,
+    envId: props.environmentId,
+  });
+
+  const renderCandidateIcon = (kind: RoomMenuCandidate["iconKind"]) => {
+    switch (kind) {
+      case "agent":
+        return <RobotIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+      case "all":
+        return <UsersIcon className="size-4 shrink-0 text-primary" aria-hidden />;
+      case "project":
+        return <FolderCodeIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+      case "adr":
+        return <ScaleIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+      case "snippet":
+        return <Code2Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+      default:
+        return <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+    }
+  };
+
   // The classic composer layout keys on these data attributes; keep them in step with ChatComposer.
   return (
     <div className="chat-composer-lane shrink-0 pt-1.5 pb-4 sm:pb-5">
-      <ComposerSurface.Shell contextRow>
+      <ComposerSurface.Shell>
         <ComposerSurface.Host>
-          {choices ? (
+          {menuOpen ? (
             <ul
               role="listbox"
-              aria-label="Complete"
-              className="absolute bottom-full left-3 z-20 mb-2 min-w-48 rounded-xl border border-border bg-popover p-1 shadow-float"
+              aria-label="Suggestions"
+              className="absolute bottom-full left-3 z-20 mb-2 max-h-64 min-w-64 max-w-96 overflow-y-auto rounded-xl border border-border/80 bg-popover p-1 shadow-float"
             >
-              {choices.candidates.map((candidate, index) => (
+              {candidates.map((candidate, index) => (
                 <li key={candidate.id}>
                   <button
                     type="button"
                     role="option"
-                    aria-selected={index === choices.index}
+                    aria-selected={index === safeIndex}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => setHighlightedIndex(index)}
                     onClick={() => pick(candidate)}
-                    className="flex h-8 w-full cursor-pointer items-center gap-3 rounded-lg px-2 text-left text-sm outline-none hover:bg-fill-hover aria-selected:bg-fill-active"
+                    className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-left text-sm outline-none hover:bg-fill-hover aria-selected:bg-fill-active"
                   >
-                    <span className="font-medium">{candidate.trigger}</span>
-                    <span className="truncate text-muted-foreground">{candidate.label}</span>
+                    {renderCandidateIcon(candidate.iconKind)}
+                    <span className="shrink-0 font-medium text-foreground">
+                      {candidate.trigger}
+                    </span>
+                    <span className="truncate text-xs text-muted-foreground">
+                      {candidate.label}
+                    </span>
                   </button>
                 </li>
               ))}
@@ -187,13 +491,33 @@ export function RoomComposer(props: {
                   <div data-composer-prompt="">
                     <TextFieldDictationCover speech={speech} inset="flush">
                       <div className="-m-1 grid grid-cols-[minmax(0,1fr)] font-(family-name:--font-composer,var(--font-sans)) text-(length:--font-size-prompt,var(--text-sm)) max-sm:pointer-coarse:text-(length:--font-size-prompt-touch)">
-                        {/* Sizes the field, and is what useComposerMultilinePrompt measures. */}
+                        {/* Mirrored highlight layer: sizes the field AND renders live @ping / URI colors identical to chat text. */}
                         <div
+                          ref={highlightRef}
                           aria-hidden="true"
                           data-testid="composer-editor"
-                          className="composer-tiptap invisible col-start-1 row-start-1 max-h-52 overflow-hidden p-1 whitespace-pre-wrap wrap-break-word"
+                          className="composer-tiptap pointer-events-none col-start-1 row-start-1 max-h-52 overflow-hidden p-1 whitespace-pre-wrap wrap-break-word text-foreground"
                         >
-                          <p>{text.endsWith("\n") ? `${text}\u00a0` : text}</p>
+                          <p>
+                            {highlightedSegments.map((seg) =>
+                              seg.className || seg.backgroundStyle ? (
+                                <span
+                                  key={`${seg.start}:${seg.end}`}
+                                  className={seg.className ?? undefined}
+                                  style={
+                                    seg.backgroundStyle
+                                      ? { backgroundColor: seg.backgroundStyle }
+                                      : undefined
+                                  }
+                                >
+                                  {seg.text}
+                                </span>
+                              ) : (
+                                <span key={`${seg.start}:${seg.end}`}>{seg.text}</span>
+                              ),
+                            )}
+                            {text.endsWith("\n") ? "\u00a0" : null}
+                          </p>
                         </div>
                         <textarea
                           ref={input}
@@ -203,25 +527,47 @@ export function RoomComposer(props: {
                           readOnly={speech.freezesEditor}
                           aria-label="Message the room"
                           placeholder={`Message #${roomName(room.channel.title)}`}
+                          onScroll={(event) => {
+                            if (highlightRef.current) {
+                              highlightRef.current.scrollTop = event.currentTarget.scrollTop;
+                            }
+                          }}
+                          onSelect={(event) => setCursor(event.currentTarget.selectionStart)}
                           onChange={(event) => {
                             setText(event.target.value);
-                            setChoices(null);
+                            setCursor(event.target.selectionStart);
+                            setHighlightedIndex(0);
+                            setDismissedTriggerKey(null);
                           }}
                           onKeyDown={(event) => {
                             if (event.nativeEvent.isComposing) return;
-                            if (choices) {
+                            const isCtrlNext =
+                              event.ctrlKey &&
+                              !event.metaKey &&
+                              !event.altKey &&
+                              !event.shiftKey &&
+                              (event.key === "n" || event.key === "N");
+                            const isCtrlPrev =
+                              event.ctrlKey &&
+                              !event.metaKey &&
+                              !event.altKey &&
+                              !event.shiftKey &&
+                              (event.key === "p" || event.key === "P");
+
+                            if (menuOpen) {
                               const step =
-                                event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+                                event.key === "ArrowDown" || isCtrlNext
+                                  ? 1
+                                  : event.key === "ArrowUp" || isCtrlPrev
+                                    ? -1
+                                    : 0;
                               if (step !== 0) {
                                 event.preventDefault();
-                                const count = choices.candidates.length;
-                                setChoices({
-                                  ...choices,
-                                  index: (choices.index + step + count) % count,
-                                });
+                                const count = candidates.length;
+                                setHighlightedIndex((safeIndex + step + count) % count);
                                 return;
                               }
-                              const chosen = choices.candidates[choices.index];
+                              const chosen = candidates[safeIndex];
                               if ((event.key === "Enter" || event.key === "Tab") && chosen) {
                                 event.preventDefault();
                                 pick(chosen);
@@ -229,7 +575,7 @@ export function RoomComposer(props: {
                               }
                               if (event.key === "Escape") {
                                 event.preventDefault();
-                                setChoices(null);
+                                setDismissedTriggerKey(triggerKey);
                                 return;
                               }
                             }
@@ -240,44 +586,19 @@ export function RoomComposer(props: {
                                 put(`${text.slice(0, pos)}  ${text.slice(pos)}`, pos + 2);
                                 return;
                               }
-                              const slugOf = (title: string) =>
-                                title
-                                  .toLowerCase()
-                                  .replace(/[^a-z0-9]+/g, "-")
-                                  .replace(/^-+|-+$/g, "");
-                              const result = resolveSilentTabComplete({
-                                text,
-                                cursor: pos,
-                                agents: bots.map((bot) => ({
-                                  handle: bot.name,
-                                  displayName: botName(bot.id),
-                                })),
-                                projects: allProjects
-                                  .filter((p) => !p.isScratch && p.archivedAt == null)
-                                  .map((p) => ({ slug: slugOf(p.title), title: p.title })),
-                                artifacts: (artifactsQuery.data ?? []).map((a) => ({
-                                  uri: `${a.kind === "adr" ? "adr" : "art"}:${a.slug}`,
-                                  label: a.title,
-                                })),
-                              });
-                              if (result === null) return;
-                              event.preventDefault();
-                              if (result.kind === "expand") put(result.nextText, result.nextCursor);
-                              else
-                                setChoices({
-                                  start: result.rangeStart,
-                                  end: result.rangeEnd,
-                                  candidates: result.candidates,
-                                  index: 0,
-                                });
-                              return;
+                              const chosen = candidates[safeIndex];
+                              if (trigger && chosen) {
+                                event.preventDefault();
+                                pick(chosen);
+                                return;
+                              }
                             }
                             if (event.key === "Enter" && !event.shiftKey) {
                               event.preventDefault();
                               submit();
                             }
                           }}
-                          className="composer-tiptap col-start-1 row-start-1 block h-full w-full resize-none overflow-y-auto bg-transparent p-1 wrap-break-word text-foreground outline-none placeholder:text-placeholder"
+                          className="composer-tiptap col-start-1 row-start-1 block h-full w-full resize-none overflow-y-auto bg-transparent p-1 wrap-break-word text-transparent caret-foreground outline-none selection:bg-primary/25 placeholder:text-placeholder"
                         />
                       </div>
                     </TextFieldDictationCover>
@@ -367,22 +688,6 @@ export function RoomComposer(props: {
             </div>
           </form>
         </ComposerSurface.Host>
-        <div>
-          <ComposerSurface.ContextStrip>
-            <div className="flex h-7 min-w-0 flex-1 flex-wrap items-center gap-x-0.5 overflow-hidden sm:h-6">
-              {bots.map((bot) => (
-                <ComposerControl
-                  key={bot.id}
-                  size="xs"
-                  aria-pressed={named.includes(bot)}
-                  onClick={() => toggleMention(bot.name)}
-                >
-                  @{botName(bot.id)}
-                </ComposerControl>
-              ))}
-            </div>
-          </ComposerSurface.ContextStrip>
-        </div>
       </ComposerSurface.Shell>
     </div>
   );

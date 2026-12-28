@@ -12,6 +12,7 @@ import { ScrollArea } from "../ui/scroll-area";
 import { cn } from "../../lib/utils";
 import { Popover, PopoverPopup, PopoverCreateHandle } from "../ui/popover";
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
+import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import { useChatCanvas } from "./ChatCanvasContext";
 import {
   THREAD_DETAILS_CARD_GAP,
@@ -51,6 +52,17 @@ export function ThreadDetailsCard({
   const popoverOpen = useRightPanelStore((state) =>
     selectThreadPanelOpen(state, threadRef, "popover"),
   );
+  const { active: panelAnimationsActive } = usePanelAnimationSettings();
+  const threadScopeKey = `${threadRef.environmentId}:${threadRef.threadId}`;
+  const inlinePresence = usePanelPresence(
+    Boolean(placement && inlineOpen),
+    placement,
+    panelAnimationsActive,
+    threadScopeKey,
+    140,
+  );
+  const renderedPlacement = inlinePresence.value;
+  const cardVisible = inlinePresence.present || (mode === "popover" && popoverOpen);
   const measurementKey = `${threadRef.environmentId}:${threadRef.threadId}:${preferredPlacement?.width ?? "popup"}:${contentKey}`;
   const [measurements, setMeasurements] = useState({
     key: measurementKey,
@@ -119,14 +131,14 @@ export function ThreadDetailsCard({
     environmentId,
     threadId,
   ]);
-  const card = (
+  const card = cardVisible ? (
     <div
       className={cn(
         "dropdown-glass isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl",
         mode === "popover" &&
           "max-h-[min(calc(100dvh-6.5rem),calc(var(--available-height,100dvh)-1rem))]",
       )}
-      style={placement ? { maxHeight: height } : undefined}
+      style={renderedPlacement ? { maxHeight: height } : undefined}
       onContextMenu={onContextMenu}
       data-thread-details-card
     >
@@ -134,7 +146,7 @@ export function ThreadDetailsCard({
         <div ref={setContentElement}>{children(density)}</div>
       </ScrollArea>
     </div>
-  );
+  ) : null;
   return (
     <Popover
       handle={handle}
@@ -164,7 +176,7 @@ export function ThreadDetailsCard({
         useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", open);
       }}
     >
-      {placement && inlineOpen ? (
+      {inlinePresence.present && renderedPlacement ? (
         <aside
           {...detailsArea}
           data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
@@ -174,13 +186,14 @@ export function ThreadDetailsCard({
             topInset > 0 && "transition-[top] duration-150 ease-out motion-reduce:transition-none",
           )}
           style={{
-            right: placement.right,
-            top: placement.y,
-            width: placement.width,
+            right: renderedPlacement.right,
+            top: renderedPlacement.y,
+            width: renderedPlacement.width,
             maxHeight: height,
           }}
           data-density={density}
           data-thread-details-panel="inline"
+          data-j3-panel-state={inlineOpen ? "open" : "closing"}
         >
           {card}
         </aside>

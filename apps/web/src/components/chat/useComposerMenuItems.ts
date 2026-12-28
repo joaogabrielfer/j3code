@@ -3,12 +3,6 @@ import {
   legacyThreadPullRequestKey,
   threadPullRequestKeyOf,
 } from "@t3tools/client-runtime/thread-pull-requests";
-import {
-  matchComposerEnvironmentItems,
-  matchComposerThreadItems,
-} from "@t3tools/client-runtime/composerThreadItems";
-import { useAtomValue } from "@effect/atom-react";
-import { useState } from "react";
 import type {
   EnvironmentId,
   ProjectId,
@@ -38,22 +32,19 @@ import {
   getProviderSlashCommandsForSlashMenu,
 } from "@t3tools/client-runtime/providerSkills";
 import { searchProviderSkills } from "../../providerSkillSearch";
-import { useProjects, useVisibleThreadShells } from "~/state/entities";
-import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
-import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
+import { readProjects } from "~/state/entities";
 import {
   pullRequestEnvironment,
   usePullRequestList,
   type EnvironmentQueryTarget,
 } from "~/state/pullRequests";
 import { useEnvironmentQuery } from "~/state/query";
-import { useComposerPathSearch, useDebouncedValue, useThreadSearch } from "~/state/queries";
+import { useComposerPathSearch, useDebouncedValue } from "~/state/queries";
 import {
   matchesPullRequestQuery,
   rankPullRequestMatches,
 } from "../pullRequest/pullRequestList.logic";
 import type { ComposerCommandItem } from "./ComposerCommandMenu";
-import { matchComposerModelItems } from "./composerModelMentions";
 import type { ModelEsque } from "./providerIconUtils";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import {
@@ -120,10 +111,7 @@ export function useComposerMenuItems({
 }) {
   const gt = useGT();
   const messages = useMessages();
-  // Thread mentions rank by recency as of when the composer mounted.
-  const [now] = useState(() => Date.now());
   const composerTriggerKind = composerTrigger?.kind ?? null;
-  const pathTriggerQuery = composerTrigger?.kind === "path" ? composerTrigger.query : "";
   const pullRequestTriggerQuery =
     composerTrigger?.kind === "pull-request" ? composerTrigger.query : "";
   const pullRequestTextQuery =
@@ -135,31 +123,22 @@ export function useComposerMenuItems({
   const debouncedPullRequestTextQuery = useDebouncedValue(pullRequestTextQuery, 180);
   const settledPullRequestTextQuery =
     pullRequestTextQuery === debouncedPullRequestTextQuery ? pullRequestTextQuery : null;
-  const isPathTrigger = composerTriggerKind === "path";
-  const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
   const j3Bots = useJ3Workspace((state) => state.workspace.bots);
-  const allProjects = useProjects();
   const slashArtifactsQuery = useJ3Query(
     "composer-slash-artifacts",
     () => j3Api.listArtifacts().catch(() => []),
     { visible: composerTrigger?.kind === "slash-command" },
   );
-  // Mounts older settled threads matching the mention, here and on linked machines, which shells
-  // may leave out.
-  useThreadSearch(
-    isPathTrigger ? [environmentId, ...linkedEnvironments.keys()] : [],
-    pathTriggerQuery,
-    { titlesOnly: true },
-  );
-  // The user's machines feed `@` machine matches; the catalog summary is cheap and stable.
-  const environmentIdentities = useEnvironmentIdentities();
-  const environmentMachines = useEnvironmentMachines();
-  const offersMachines = useAtomValue(offersLinkedEnvironmentsAtom(environmentId));
+  // Keep @ purely for agent pings; skip thread & workspace file lookups.
+  void linkedEnvironments;
+  void gitCwd;
+  void questionAttachmentTarget;
+  void modelMentions;
   const workspaceEntries = useComposerPathSearch(
     {
       environmentId,
-      cwd: isPathTrigger ? gitCwd : null,
-      query: isPathTrigger ? pathTriggerQuery : null,
+      cwd: null,
+      query: null,
     },
     messages,
   );
@@ -222,16 +201,11 @@ export function useComposerMenuItems({
       ? []
       : composerPullRequestsFromLinks(threadPullRequests ?? [], pullRequestProjectId);
 
-  const mentionableEnvironments = environmentIdentities.map((identity) => ({
-    ...identity,
-    machine: environmentMachines.get(identity.environmentId) ?? ("server" as const),
-  }));
-
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
       const q = composerTrigger.query.trim().toLowerCase();
-      const matchedBotPings: ComposerCommandItem[] = j3Bots
+      return j3Bots
         .filter(
           (bot) => bot.id !== activeThreadId && (q === "" || bot.name.toLowerCase().includes(q)),
         )
@@ -242,45 +216,12 @@ export function useComposerMenuItems({
         })
         .map((bot) => ({
           id: `j3-ping:${bot.id}`,
-          type: "j3-agent-ping",
+          type: "j3-agent-ping" as const,
           botId: bot.id,
           handle: bot.name,
           label: `@${bot.name}`,
           description: bot.kind === "daemon" ? gt`Ping daemon` : gt`Ping agent`,
         }));
-      const botIds = new Set(j3Bots.map((bot) => bot.id));
-      const otherThreads = matchComposerThreadItems(
-        {
-          shells: environmentThreadShells.filter((shell) => !botIds.has(shell.id)),
-          environmentId,
-          linkedEnvironments,
-          excludeThreadId: activeThreadId,
-          query: composerTrigger.query,
-          now,
-        },
-        messages,
-      );
-      return [
-        ...matchedBotPings,
-        ...otherThreads,
-        // An answer to an agent's question carries thread links, not machines.
-        ...(questionAttachmentTarget === null && offersMachines
-          ? matchComposerEnvironmentItems(
-              {
-                environments: mentionableEnvironments,
-                linkedEnvironments,
-                environmentId,
-                query: composerTrigger.query,
-              },
-              messages,
-            )
-          : []),
-        ...matchComposerModelItems({
-          instanceEntries: modelMentions.instanceEntries,
-          modelOptionsByInstance: modelMentions.modelOptionsByInstance,
-          query: composerTrigger.query,
-        }),
-      ];
     }
     if (composerTrigger.kind === "slash-command") {
       const query = composerTrigger.query.trim().toLowerCase();
@@ -289,7 +230,7 @@ export function useComposerMenuItems({
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-+|-+$/g, "");
-      const visibleProjects = allProjects.filter((p) => !p.isScratch && p.archivedAt == null);
+      const visibleProjects = readProjects().filter((p) => !p.isScratch && p.archivedAt == null);
       const artifacts = slashArtifactsQuery.data ?? [];
 
       const expandSnippet = (template: string) => {

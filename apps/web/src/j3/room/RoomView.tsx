@@ -17,6 +17,7 @@ import { Toggle } from "../../components/ui/toggle";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { cn } from "../../lib/utils";
+import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import {
   selectActiveRightPanelSurface,
   selectThreadRightPanelState,
@@ -80,13 +81,35 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, panelRef),
   );
+  const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
+    usePanelAnimationSettings();
+  const configPresence = usePanelPresence(configOpen, true, panelAnimationsActive, channel.id, 140);
+  const rightPanelPresence = usePanelPresence(
+    panel.isOpen,
+    panel,
+    panelAnimationsActive,
+    channel.id,
+    panelAnimationDurationMs,
+  );
   const thinking = room.thinkingBotIds;
   const messages = useJ3Query(channel.id, () => j3Api.listChannelMessages(channel.id), {
     visible: true,
     everyMs: thinking.length > 0 ? BUSY_MS : IDLE_MS,
   });
 
-  // Opening a room clears any pending inbox items for that room so it doesn't stay stuck in "Waiting for you".
+  // Opening a room marks it read and clears any pending inbox items for that room.
+  const latestMessageId = messages.data?.at(-1)?.id ?? null;
+  const markReadKey = `${channel.id}:${latestMessageId ?? ""}`;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances the user's read cursor on the server when viewing the room or receiving a new message
+  useEffect(() => {
+    const [targetChannelId] = markReadKey.split(":");
+    if (!targetChannelId) return;
+    void j3Api
+      .markRoomRead(targetChannelId)
+      .then(() => useJ3Workspace.getState().refresh())
+      .catch(() => undefined);
+  }, [markReadKey]);
+
   const pendingRoomInboxIds = useJ3Workspace((state) =>
     state.workspace.inbox
       .filter((item) => item.channelId === channel.id)
@@ -173,10 +196,11 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               </Toggle>
             </div>
           </WorkspacePageHeader>
-          {configOpen ? (
+          {configPresence.present ? (
             <RoomConfigCard
               room={room}
               panelRef={panelRef}
+              closing={!configOpen}
               onRename={() => {
                 setConfigOpen(false);
                 setRenaming(true);
@@ -206,8 +230,13 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
             onSent={messages.reload}
           />
         </div>
-        {panel.isOpen ? (
-          <RoomPanel channelId={channel.id} panelRef={panelRef} layoutElement={layoutElement} />
+        {rightPanelPresence.present ? (
+          <RoomPanel
+            channelId={channel.id}
+            panelRef={panelRef}
+            layoutElement={layoutElement}
+            open={panel.isOpen}
+          />
         ) : null}
       </div>
     </SidebarInset>
@@ -359,8 +388,9 @@ function RoomPanel(props: {
   readonly channelId: string;
   readonly panelRef: ScopedThreadRef;
   readonly layoutElement: HTMLElement | null;
+  readonly open: boolean;
 }) {
-  const { panelRef, channelId } = props;
+  const { panelRef, channelId, open } = props;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, panelRef),
@@ -372,7 +402,7 @@ function RoomPanel(props: {
   return (
     <ChatRightPanel
       sheet={false}
-      open
+      open={open}
       maximized={panel.maximized ?? false}
       workspaceLayoutElement={props.layoutElement}
       widthStorageKey="t3code:room-panel-width"

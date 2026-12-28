@@ -4,6 +4,7 @@ import { useAtomValue } from "@effect/atom-react";
 import { NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
+import { UserHandleSettingControl } from "../../j3/UserHandleSettingRow";
 import { useRightPanelStore } from "../../rightPanelStore";
 import {
   DEFAULT_RESIZE_IMAGE_ATTACHMENTS,
@@ -878,6 +879,14 @@ export function GeneralSettingsPanel() {
   return (
     <SettingsPageContainer>
       <SettingsSection id="notifications" title={gt`Notifications`}>
+        <SettingsRow
+          id="j3-user-handle"
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+          title="Your handle"
+          // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+          description="How agents address and ping you in rooms and notifications (e.g. @joão)."
+          control={<UserHandleSettingControl />}
+        />
         <NotificationSettings />
         <SettingsRow
           {...setting("in-app-notifications")}

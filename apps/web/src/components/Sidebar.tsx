@@ -271,7 +271,14 @@ import { copyThreadReference } from "../lib/copyThreadReference";
 import { threadChipCopyTarget } from "@t3tools/client-runtime/thread-reference";
 import { blockConfirmationShortcut, isInsideKeybindingCapture } from "../shortcuts/dispatcher";
 import { j3Api } from "../j3/j3Api";
-import { runJ3, useJ3Ui, useJ3Workspace, useJ3WorkspaceSync, type J3Lens } from "../j3/j3Store";
+import {
+  parsePolicy,
+  runJ3,
+  useJ3Ui,
+  useJ3Workspace,
+  useJ3WorkspaceSync,
+  type J3Lens,
+} from "../j3/j3Store";
 import { arrangeSidebarLens, OLD_AFTER_MS } from "../j3/sidebarLens";
 import { arrangeSidebarTree, isInnerThread } from "../j3/sidebarTree";
 import { SidebarTreeRails, treeIndent } from "../j3/SidebarTreeRails";
@@ -520,6 +527,24 @@ function holdsOnlyRouteThread(
   routeThreadKey: string | null,
 ): boolean {
   return threads.length === 1 && threadShellKey(threads[0]!) === routeThreadKey;
+}
+
+const toggleSidebarSubagentParent = (threadKey: string) =>
+  useJ3Ui.getState().toggleSubagentParent(threadKey);
+
+type J3PolicyEntry = ReturnType<typeof useJ3Workspace.getState>["workspace"]["policies"][number];
+const mutedThreadsCache = new WeakMap<ReadonlyArray<J3PolicyEntry>, ReadonlySet<string>>();
+function getMutedThreadIds(policies: ReadonlyArray<J3PolicyEntry>): ReadonlySet<string> {
+  let cached = mutedThreadsCache.get(policies);
+  if (!cached) {
+    const next = new Set<string>();
+    for (const entry of policies) {
+      if (parsePolicy(entry.policyJson)?.muted === true) next.add(entry.threadId);
+    }
+    mutedThreadsCache.set(policies, next);
+    cached = next;
+  }
+  return cached;
 }
 
 function routeThreadOnly(
@@ -1385,6 +1410,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ...useJ3Workspace((state) => state.workspace.bots).map((bot) => bot.id),
     draftBotId,
   ];
+  const mutedThreadIds = getMutedThreadIds(useJ3Workspace((state) => state.workspace.policies));
   const botHandles = useBotHandles();
   const rooms = useJ3Workspace((state) => state.workspace.rooms).toSorted((left, right) =>
     right.channel.updatedAt.localeCompare(left.channel.updatedAt),
@@ -4409,10 +4435,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           childCount={childCount}
                           subagentsExpanded={subagentsExpanded}
                           onToggleSubagents={
-                            childCount > 0
-                              ? () => useJ3Ui.getState().toggleSubagentParent(threadKey)
-                              : undefined
+                            childCount > 0 ? toggleSidebarSubagentParent : undefined
                           }
+                          isMuted={mutedThreadIds.has(thread.id)}
                           botHandle={isBot ? (botHandles.get(thread.id) ?? undefined) : undefined}
                           variant={rowVariant}
                           lastInGroup={

@@ -63,6 +63,7 @@ import {
   TerminalIcon,
   Undo2Icon,
   UnplugIcon,
+  VolumeXIcon,
   XIcon,
   WifiOffIcon,
 } from "~/classicIcons";
@@ -1086,7 +1087,9 @@ type SidebarThreadRowProps = {
   /** Whether this thread's direct children are expanded. */
   subagentsExpanded?: boolean | undefined;
   /** Toggles expanding/collapsing this thread's direct child subagents. */
-  onToggleSubagents?: (() => void) | undefined;
+  onToggleSubagents?: ((threadKey: string) => void) | undefined;
+  /** Whether DM notifications are muted for this agent thread. */
+  isMuted?: boolean | undefined;
   /** The name a bot is called by with `@`. */
   botHandle?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
@@ -1718,7 +1721,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         onClick={(event) => {
           event.stopPropagation();
           event.preventDefault();
-          props.onToggleSubagents?.();
+          props.onToggleSubagents?.(threadKey);
         }}
         className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 text-2xs font-medium text-muted-foreground tabular-nums transition-colors hover:bg-black/[0.06] hover:text-foreground dark:hover:bg-white/[0.1]"
       >
@@ -1730,6 +1733,15 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         <span>{props.childCount}</span>
       </button>
     ) : null;
+  const mutedIndicator = props.isMuted ? (
+    <span
+      // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+      aria-label="Notifications muted"
+      className="inline-flex shrink-0 items-center text-muted-foreground/60"
+    >
+      <VolumeXIcon aria-hidden className="size-3" />
+    </span>
+  ) : null;
   const draftIndicator = hasUnsentDraft ? (
     <span
       data-testid={`sidebar-draft-indicator-${thread.id}`}
@@ -2445,6 +2457,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                     </span>
                   ) : null}
                   {subagentsToggle}
+                  {mutedIndicator}
                   {draftIndicator}
                 </>
               ) : null
@@ -2644,6 +2657,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   )}
                 >
                   {subagentsToggle}
+                  {mutedIndicator}
                   {draftIndicator}
                   {pendingSync ? (
                     <span className="text-xs">

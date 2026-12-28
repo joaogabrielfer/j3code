@@ -32,6 +32,8 @@ import {
   ShieldCheckIcon,
   UserIcon,
   UsersIcon,
+  Volume2Icon,
+  VolumeXIcon,
 } from "~/classicIcons";
 import { scheduleLabel } from "~/components/settings/scheduledTasksSettings.logic";
 import {
@@ -44,6 +46,7 @@ import {
 } from "~/components/chat/threadDetailsPanelStyles";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Switch } from "~/components/ui/switch";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
@@ -104,6 +107,7 @@ export function AgentConfigCardBody(props: {
   const policy = parsePolicy(rawPolicy) ?? DEFAULT_J3_DELEGATION_POLICY;
   const effort = resolveEffort(policy);
   const dmDelivery: J3DmDeliveryMode = policy.dmDelivery ?? "wake";
+  const muted = policy.muted === true;
 
   const [nav, setNav] = useState<{
     readonly view: AgentSubView;
@@ -164,10 +168,19 @@ export function AgentConfigCardBody(props: {
     });
   };
 
-  const toggleDmDelivery = () => {
+  const setDmDelivery = (nextDelivery: J3DmDeliveryMode) => {
+    if (nextDelivery === dmDelivery) return;
     savePolicy({
       ...policy,
-      dmDelivery: dmDelivery === "wake" ? "buffer" : "wake",
+      dmDelivery: nextDelivery,
+    });
+  };
+
+  const setMuted = (nextMuted: boolean) => {
+    if (nextMuted === muted) return;
+    savePolicy({
+      ...policy,
+      muted: nextMuted,
     });
   };
 
@@ -249,7 +262,7 @@ export function AgentConfigCardBody(props: {
 
   const swarmSummary = effort === "solo" ? "Solo" : `${effortLabel(effort)} · max ${maxSubagents}`;
 
-  const roleBadge = bot ? (bot.kind === "daemon" ? "Daemon" : "Agent") : null;
+  const roleBadge = bot?.kind === "daemon" ? "Daemon" : null;
   const memoryLeafCount = memoryQuery.data?.totalEntries ?? 0;
   const instructionsPreview = bot?.systemPrompt?.trim()
     ? bot.systemPrompt.trim().split("\n")[0]?.slice(0, 26)
@@ -633,7 +646,7 @@ export function AgentConfigCardBody(props: {
               </span>
               {roleBadge ? (
                 <span className="shrink-0 text-xs text-muted-foreground">{roleBadge}</span>
-              ) : (
+              ) : !bot ? (
                 <button
                   type="button"
                   onClick={promotePersistent}
@@ -644,14 +657,14 @@ export function AgentConfigCardBody(props: {
                 >
                   Make persistent
                 </button>
-              )}
+              ) : null}
             </div>
             <button
               type="button"
               onClick={() => go("instructions", "forward")}
               className={cn(
                 THREAD_DETAILS_PANEL_ROW_CLASS,
-                "flex cursor-pointer items-center justify-between",
+                "flex cursor-pointer items-center justify-between outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
               )}
             >
               <span className="flex min-w-0 items-center gap-2.5">
@@ -666,7 +679,7 @@ export function AgentConfigCardBody(props: {
           </div>
         </div>
 
-        {/* Tray 2: Swarm submenu & DM delivery */}
+        {/* Tray 2: Delegation, DM delivery & Notifications */}
         <div data-workspace-rows>
           <div data-thread-details-block>
             <button
@@ -674,7 +687,7 @@ export function AgentConfigCardBody(props: {
               onClick={() => go("swarm", "forward")}
               className={cn(
                 THREAD_DETAILS_PANEL_ROW_CLASS,
-                "flex cursor-pointer items-center justify-between",
+                "flex cursor-pointer items-center justify-between outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
               )}
             >
               <span className="flex min-w-0 items-center gap-2.5">
@@ -686,22 +699,105 @@ export function AgentConfigCardBody(props: {
                 <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
               </span>
             </button>
-            <button
-              type="button"
-              onClick={toggleDmDelivery}
+            <div
               className={cn(
-                THREAD_DETAILS_PANEL_ROW_CLASS,
-                "flex cursor-pointer items-center justify-between",
+                "flex h-8 min-w-0 items-center justify-between gap-2",
+                THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
               )}
             >
               <span className="flex min-w-0 items-center gap-2.5">
                 <ClockIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>DM delivery</span>
+                <span
+                  className={cn(
+                    "truncate text-inbox-title font-medium text-foreground/80",
+                    THREAD_DETAILS_PANEL_LABEL_CLASS,
+                  )}
+                >
+                  DM delivery
+                </span>
               </span>
-              <span className="ms-auto shrink-0 text-xs font-normal text-muted-foreground">
-                {dmDelivery === "wake" ? "Wake on send" : "Buffer until ping"}
+              <div
+                role="radiogroup"
+                aria-label="DM delivery mode"
+                className="relative grid shrink-0 grid-cols-2 items-center rounded-md bg-foreground/[0.06] p-0.5 ring-1 ring-inset ring-foreground/[0.07]"
+              >
+                <span
+                  aria-hidden
+                  className={cn(
+                    "pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-sm bg-background/95 shadow-xs ring-1 ring-foreground/[0.08] transition-transform duration-150 ease-out motion-reduce:transition-none",
+                    dmDelivery === "buffer" && "translate-x-full",
+                  )}
+                />
+                <SharedTooltipTrigger
+                  side="top"
+                  label="Agent replies as soon as you send"
+                  render={
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={dmDelivery === "wake"}
+                      onClick={() => setDmDelivery("wake")}
+                      className={cn(
+                        "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                        dmDelivery === "wake"
+                          ? "text-foreground"
+                          : "text-muted-foreground hover:text-foreground/85",
+                      )}
+                    >
+                      Wake
+                    </button>
+                  }
+                />
+                <SharedTooltipTrigger
+                  side="top"
+                  label="Queue notes quietly until you wake or @ping"
+                  render={
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={dmDelivery === "buffer"}
+                      onClick={() => setDmDelivery("buffer")}
+                      className={cn(
+                        "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                        dmDelivery === "buffer"
+                          ? "text-foreground"
+                          : "text-muted-foreground hover:text-foreground/85",
+                      )}
+                    >
+                      Buffer
+                    </button>
+                  }
+                />
+              </div>
+            </div>
+            <label
+              className={cn(
+                "flex h-8 min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.08]",
+                THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                {muted ? (
+                  <VolumeXIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                ) : (
+                  <Volume2Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                )}
+                <span
+                  className={cn(
+                    "truncate text-inbox-title font-medium text-foreground/80",
+                    THREAD_DETAILS_PANEL_LABEL_CLASS,
+                  )}
+                >
+                  Notifications
+                </span>
               </span>
-            </button>
+              <Switch
+                size="sm"
+                checked={!muted}
+                aria-label="DM notifications"
+                onCheckedChange={(checked) => setMuted(!checked)}
+              />
+            </label>
           </div>
         </div>
 
@@ -714,7 +810,7 @@ export function AgentConfigCardBody(props: {
                 onClick={() => useRightPanelStore.getState().openJ3Plugin(threadRef, "memory")}
                 className={cn(
                   THREAD_DETAILS_PANEL_ROW_CLASS,
-                  "flex flex-1 cursor-pointer items-center justify-between",
+                  "flex flex-1 cursor-pointer items-center justify-between outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                 )}
               >
                 <span className="flex min-w-0 items-center gap-2.5">

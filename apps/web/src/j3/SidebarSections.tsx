@@ -319,27 +319,55 @@ export function RoomRows(props: {
   const depth = props.depth ?? 0;
   return props.rooms
     .filter((room) => !props.openOnly || room.channel.id === openId)
-    .map((room) => (
-      <li key={room.channel.id} className="relative list-none" style={treeIndent(depth)}>
-        <SidebarTreeRails depth={depth} />
-        <Link
-          to="/rooms/$channelId"
-          params={{ channelId: room.channel.id }}
-          data-sidebar-row={`j3:room:${room.channel.id}`}
-          data-sidebar-parent={props.parentRow}
-          aria-label={`Room ${room.channel.title}`}
-          className={cn(J3_ROW_CLASS, depth > 0 && "gap-1.5 px-1.5")}
-        >
-          <SidebarSigil kind="room" />
-          <span className="min-w-0 flex-1 truncate text-inbox-title font-medium text-sidebar-foreground/75 group-hover/j3-row:text-sidebar-foreground group-aria-[current=page]/j3-row:text-sidebar-foreground">
-            {roomName(room.channel.title)}
-          </span>
-          {room.thinkingBotIds.length > 0 ? (
-            <InboxRowMark kind="quiet" activity="working" label="Working" />
-          ) : null}
-        </Link>
-      </li>
-    ));
+    .map((room) => {
+      const isOpen = room.channel.id === openId;
+      const mentionCount = isOpen ? 0 : (room.mentionCount ?? 0);
+      const unreadCount = isOpen ? 0 : (room.unreadCount ?? 0);
+      const hasMention = mentionCount > 0;
+      const hasAmbientUnread = !hasMention && unreadCount > 0;
+      return (
+        <li key={room.channel.id} className="relative list-none" style={treeIndent(depth)}>
+          <SidebarTreeRails depth={depth} />
+          <Link
+            to="/rooms/$channelId"
+            params={{ channelId: room.channel.id }}
+            data-sidebar-row={`j3:room:${room.channel.id}`}
+            data-sidebar-parent={props.parentRow}
+            aria-label={`Room ${room.channel.title}`}
+            className={cn(J3_ROW_CLASS, depth > 0 && "gap-1.5 px-1.5")}
+          >
+            <SidebarSigil kind="room" />
+            <span
+              className={cn(
+                "min-w-0 flex-1 truncate text-inbox-title transition-colors group-hover/j3-row:text-sidebar-foreground group-aria-[current=page]/j3-row:text-sidebar-foreground",
+                hasMention
+                  ? "font-semibold text-sidebar-foreground"
+                  : hasAmbientUnread
+                    ? "font-medium text-sidebar-foreground/95"
+                    : "font-medium text-sidebar-foreground/70",
+              )}
+            >
+              {roomName(room.channel.title)}
+            </span>
+            {room.thinkingBotIds.length > 0 ? (
+              <InboxRowMark kind="quiet" activity="working" label="Working" />
+            ) : hasMention ? (
+              <span
+                aria-label={`${mentionCount} pings`}
+                className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-2xs font-semibold text-primary-foreground tabular-nums"
+              >
+                {mentionCount > 99 ? "99+" : mentionCount}
+              </span>
+            ) : hasAmbientUnread ? (
+              <span
+                aria-label={`${unreadCount} unread`}
+                className="size-1.5 shrink-0 rounded-full bg-sidebar-foreground/55"
+              />
+            ) : null}
+          </Link>
+        </li>
+      );
+    });
 }
 
 /** Rooms that belong to no project. */

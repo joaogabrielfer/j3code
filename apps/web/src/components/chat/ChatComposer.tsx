@@ -1,4 +1,7 @@
 import { copySnapshot } from "./copySnapshot";
+import { DmBufferBar } from "../../j3/DmBufferBar";
+import { j3Api } from "../../j3/j3Api";
+import { parsePolicy, runJ3, useJ3Workspace } from "../../j3/j3Store";
 import { recordingFile } from "../files/voiceWaveform";
 import { VoiceInputSetup } from "./VoiceInputSetup";
 import { useComposerTypingGuard } from "./useComposerTypingGuard";
@@ -1526,7 +1529,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const isSilentSingleOrEmpty =
     (composerTrigger?.kind === "slash-command" || composerTrigger?.kind === "path") &&
-    (composerTrigger.query.trim().length === 0 || composerMenuItems.length === 1);
+    (composerTrigger.query.trim().length === 0 ||
+      (composerTrigger.kind === "slash-command" &&
+        !composerTrigger.query.includes(":") &&
+        composerMenuItems.length === 1 &&
+        composerMenuItems[0]?.type === "j3-uri" &&
+        composerMenuItems[0].category === "snippet"));
   const composerMenuOpen = Boolean(composerTrigger) && !isSilentSingleOrEmpty;
   const composerMenuVisibleRef = useRef(false);
   const composerMenuSearchKey = composerTrigger
@@ -3139,6 +3147,53 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       if (isSendBusy || environmentUnavailable !== null) return false;
       onResume();
       return true;
+    }
+    // DM buffer mode: queue notes quietly without waking the agent unless explicitly @pinged.
+    if (
+      activeThread &&
+      routeKind !== "draft" &&
+      !activePendingProgress &&
+      !isEditingQueuedMessage &&
+      composerImages.length === 0 &&
+      composerFiles.length === 0 &&
+      composerTerminalContexts.length === 0
+    ) {
+      const workspace = useJ3Workspace.getState().workspace;
+      const rawPolicy = workspace.policies.find(
+        (entry) => entry.threadId === activeThread.id,
+      )?.policyJson;
+      const j3Policy = parsePolicy(rawPolicy);
+      const trimmedPrompt = promptRef.current.trim();
+      if (j3Policy?.dmDelivery === "buffer" && trimmedPrompt.length > 0) {
+        event?.preventDefault();
+        const selfBot = workspace.bots.find((bot) => bot.id === activeThread.id);
+        const pingsSelf =
+          /(^|\s)@all\b/i.test(trimmedPrompt) ||
+          (selfBot !== undefined &&
+            new RegExp(`(^|\\s)@${selfBot.name.replace(/[^\w-]/g, "")}(?=$|[\\s.,:;!?])`, "i").test(
+              trimmedPrompt,
+            ));
+        const clearDraft = () => {
+          promptRef.current = "";
+          setComposerDraftPrompt(composerDraftTarget, "");
+          setComposerCursor(0);
+          setComposerTrigger(null);
+          setComposerHighlightedItemId(null);
+        };
+        if (pingsSelf) {
+          clearDraft();
+          void runJ3("Could not wake agent", () =>
+            j3Api.flushDmBuffer(activeThread.id, trimmedPrompt),
+          );
+        } else {
+          clearDraft();
+          void runJ3("Could not buffer message", () =>
+            j3Api.appendDmBuffer(activeThread.id, trimmedPrompt),
+          );
+        }
+        onTypingGuardSend();
+        return true;
+      }
     }
     const submission = submitComposerDraft({
       resolve: m,
@@ -5405,6 +5460,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ) : (
         <div className="relative">{activityPill}</div>
       )}
+      {activeThread && routeKind !== "draft" ? <DmBufferBar threadId={activeThread.id} /> : null}
       {composerForm}
       {addProviderRequest ? (
         <Suspense fallback={null}>

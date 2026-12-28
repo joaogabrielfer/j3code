@@ -24,6 +24,7 @@ import {
   J3CreateQueueTaskInput,
   J3CreateScratchInput,
   J3DelegationPolicy,
+  J3DmBufferMessage,
   J3DistillChannelInput,
   J3EnqueueUsageResetInput,
   J3EntityLink,
@@ -124,6 +125,61 @@ export const j3Api = {
       method: "PATCH",
       body: JSON.stringify(policy),
     });
+  },
+
+  async getProfile(): Promise<{ readonly handle: string }> {
+    return j3Fetch<{ readonly handle: string }>("/api/j3/profile");
+  },
+
+  async setUserHandle(handle: string): Promise<{ readonly handle: string }> {
+    return j3Fetch<{ readonly handle: string }>("/api/j3/profile", {
+      method: "PATCH",
+      body: JSON.stringify({ handle }),
+    });
+  },
+
+  async markRoomRead(channelId: string): Promise<void> {
+    await j3Fetch<unknown>(`/api/j3/channels/${encodeURIComponent(channelId)}/read`, {
+      method: "POST",
+    });
+  },
+
+  async listDmBuffer(threadId: string): Promise<ReadonlyArray<J3DmBufferMessage>> {
+    const data = await j3Fetch<{ readonly items: ReadonlyArray<J3DmBufferMessage> }>(
+      `/api/j3/threads/${encodeURIComponent(threadId)}/buffer`,
+    );
+    return data.items;
+  },
+
+  async appendDmBuffer(threadId: string, body: string): Promise<J3DmBufferMessage> {
+    const data = await j3Fetch<{ readonly item: J3DmBufferMessage }>(
+      `/api/j3/threads/${encodeURIComponent(threadId)}/buffer`,
+      {
+        method: "POST",
+        body: JSON.stringify({ body }),
+      },
+    );
+    return data.item;
+  },
+
+  async deleteDmBufferItem(threadId: string, id: string): Promise<void> {
+    await j3Fetch<unknown>(
+      `/api/j3/threads/${encodeURIComponent(threadId)}/buffer/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  async flushDmBuffer(
+    threadId: string,
+    wakeBody?: string,
+  ): Promise<{ readonly flushedCount: number; readonly sent: boolean }> {
+    return j3Fetch<{ readonly flushedCount: number; readonly sent: boolean }>(
+      `/api/j3/threads/${encodeURIComponent(threadId)}/buffer/flush`,
+      {
+        method: "POST",
+        body: JSON.stringify(wakeBody ? { wakeBody } : {}),
+      },
+    );
   },
   async listScratchChannels(): Promise<ReadonlyArray<J3ScratchChannel>> {
     const data = await j3Fetch<{ channels: ReadonlyArray<J3ScratchChannel> }>("/api/j3/scratch");

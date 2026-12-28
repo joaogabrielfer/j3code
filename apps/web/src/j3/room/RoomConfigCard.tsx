@@ -43,6 +43,7 @@ type RoomSubView = "root" | "members" | "media";
 export function RoomConfigCard(props: {
   readonly room: RoomEntry;
   readonly panelRef: ScopedThreadRef;
+  readonly closing?: boolean;
   readonly onRename: () => void;
   readonly onDelete: () => void;
 }) {
@@ -80,11 +81,11 @@ export function RoomConfigCard(props: {
   return (
     <aside
       data-thread-details-panel="inline"
+      data-j3-panel-state={props.closing ? "closing" : "open"}
       className="absolute top-12 right-3 z-20 w-72 max-h-[calc(100%-4rem)]"
     >
       <div
         data-thread-details-card
-        data-j3-card-swap=""
         className="isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl shadow-lg"
       >
         <ScrollArea scrollFade className="min-h-0">

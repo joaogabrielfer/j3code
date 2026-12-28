@@ -248,11 +248,18 @@ export function composerCommandKeyHandler(input: {
       return applyListEdit(event, listOutdentForTab);
     }
     // Only menu-navigation keys need the pre-edit trigger; ordinary typing updates suggestions post-edit.
+    const isCtrlNextPrev =
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      (key === "n" || key === "N" || key === "p" || key === "P");
     const trigger =
       !isLiteralPendingAnswer &&
       (key === "Escape" ||
         key === "ArrowDown" ||
         key === "ArrowUp" ||
+        isCtrlNextPrev ||
         key === "Enter" ||
         key === "Tab" ||
         key === "ArrowRight")
@@ -280,13 +287,15 @@ export function composerCommandKeyHandler(input: {
       const selectedItem = activeComposerMenuItemRef.current ?? currentItems[0];
       if (
         menuIsVisible &&
-        (key === "ArrowDown" || key === "ArrowUp") &&
         currentItems.length > 0 &&
-        !event.altKey &&
-        !event.metaKey &&
-        !event.ctrlKey
+        (((key === "ArrowDown" || key === "ArrowUp") &&
+          !event.altKey &&
+          !event.metaKey &&
+          !event.ctrlKey) ||
+          isCtrlNextPrev)
       ) {
-        nudgeComposerMenuHighlight(key);
+        const direction = key === "ArrowUp" || key === "p" || key === "P" ? "ArrowUp" : "ArrowDown";
+        nudgeComposerMenuHighlight(direction);
         return true;
       }
       if ((key === "Tab" || (key === "Enter" && menuIsVisible)) && selectedItem) {
