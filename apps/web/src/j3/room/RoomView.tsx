@@ -3,7 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { J3ChannelMessage, ScopedThreadRef } from "@t3tools/contracts";
 import { ThreadId } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import {
   AtSignIcon,
@@ -95,6 +95,21 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
     visible: true,
     everyMs: thinking.length > 0 ? BUSY_MS : IDLE_MS,
   });
+
+  // Opening a room clears any pending inbox items for that room so it doesn't stay stuck in "Waiting for you".
+  const pendingRoomInboxIds = useJ3Workspace((state) =>
+    state.workspace.inbox
+      .filter((item) => item.channelId === channel.id)
+      .map((item) => item.id)
+      .join(","),
+  );
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-acknowledges inbox items on the server when the user views the room
+  useEffect(() => {
+    if (!pendingRoomInboxIds) return;
+    for (const id of pendingRoomInboxIds.split(",")) {
+      if (id) void runJ3("Could not clear room inbox", () => j3Api.setInboxStatus(id, "resolved"));
+    }
+  }, [pendingRoomInboxIds]);
 
   const rename = async (name: string) => {
     setRenaming(false);
