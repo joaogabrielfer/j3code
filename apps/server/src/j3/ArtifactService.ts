@@ -21,6 +21,7 @@ import {
 import { InboxActivityService } from "./InboxActivityService.ts";
 import { RefGraphService } from "./RefGraphService.ts";
 import { J3Database } from "./persistence/J3Database.ts";
+import { setJ3ThreadContextPart } from "./threadContext.ts";
 
 export interface ArtifactServiceShape {
   readonly listArtifacts: (
@@ -209,6 +210,32 @@ export const layer = Layer.effect(
       },
     );
 
+    const refreshWorkingSetContext = Effect.fn("ArtifactService.refreshWorkingSetContext")(
+      function* (channelId: string) {
+        if (!channelId.startsWith("thread_")) return;
+        const threadId = channelId.slice("thread_".length);
+        if (threadId === "") return;
+        const toc = yield* refGraph.buildWorkingSetToc(channelId);
+        setJ3ThreadContextPart(threadId, "working_set", toc);
+      },
+      Effect.ignore({ log: true }),
+    );
+
+    const refreshArtifactWorkingSetContexts = Effect.fn(
+      "ArtifactService.refreshArtifactWorkingSetContexts",
+    )(function* (slug: string, id: string) {
+      const rows = yield* sql<{ readonly channel_id: string }>`
+        SELECT DISTINCT channel_id FROM j3_channel_working_set
+        WHERE ref_uri = ${`art:${slug}`}
+           OR ref_uri = ${`adr:${slug}`}
+           OR ref_uri = ${`art:${id}`}
+           OR ref_uri = ${`adr:${id}`}
+      `.pipe(Effect.orElseSucceed(() => []));
+      yield* Effect.forEach(rows, ({ channel_id }) => refreshWorkingSetContext(channel_id), {
+        discard: true,
+      });
+    });
+
     const createArtifact: ArtifactServiceShape["createArtifact"] = Effect.fn(
       "ArtifactService.createArtifact",
     )(function* (input) {
@@ -237,6 +264,7 @@ export const layer = Layer.effect(
       `.pipe(Effect.mapError(toOpError("Failed to insert artifact revision")));
 
       yield* refGraph.pinToWorkingSet({ channelId: input.channelId, refUri });
+      yield* refreshArtifactWorkingSetContexts(slug, id);
 
       yield* inbox.recordActivity({
         channelId: input.channelId,
@@ -306,6 +334,8 @@ export const layer = Layer.effect(
           artifact_id, version, content, author, created_at
         ) VALUES (${existing.id}, ${nextVersion}, ${input.content}, ${author}, ${now})
       `.pipe(Effect.mapError(toOpError("Failed to insert artifact revision")));
+
+      yield* refreshArtifactWorkingSetContexts(existing.slug, existing.id);
 
       yield* inbox.recordActivity({
         channelId: existing.channelId,

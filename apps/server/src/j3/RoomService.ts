@@ -95,7 +95,10 @@ export class RoomService extends Context.Service<
   RoomService,
   {
     readonly snapshot: () => Effect.Effect<J3WorkspaceSnapshot, J3OperationError>;
-    readonly makeBot: (threadId: string) => Effect.Effect<J3Agent, J3OperationError>;
+    readonly makeBot: (
+      threadId: string,
+      options?: { readonly name?: string; readonly systemPrompt?: string },
+    ) => Effect.Effect<J3Agent, J3OperationError>;
     readonly removeBot: (threadId: string) => Effect.Effect<void, J3OperationError>;
     readonly deleteRoom: (channelId: string) => Effect.Effect<void, J3OperationError>;
     readonly setThreadPolicy: (
@@ -466,16 +469,54 @@ export const layer = Layer.effect(
       });
     }
 
-    const makeBot = Effect.fn("RoomService.makeBot")(function* (threadId: string) {
+    const updateThreadTitle = (threadId: string, title: string) =>
+      threads
+        .dispatch({
+          type: "thread.metadata.update",
+          commandId: CommandId.make(`j3-bot-title:${threadId}:${title}`),
+          threadId: ThreadId.make(threadId),
+          title,
+        })
+        .pipe(Effect.ignore({ log: true }));
+
+    const makeBot = Effect.fn("RoomService.makeBot")(function* (
+      threadId: string,
+      options?: { readonly name?: string; readonly systemPrompt?: string },
+    ) {
+      const normalizedName =
+        options?.name !== undefined ? normalizeAgentHandle(options.name) : undefined;
+      if (options?.name !== undefined && !normalizedName) {
+        return yield* new J3OperationError({
+          message: "Agent name must contain at least one letter or digit",
+        });
+      }
       const existing = (yield* agents.listAgents()).find((agent) => agent.id === threadId);
-      if (existing) return existing;
+      if (existing) {
+        if (normalizedName === undefined && options?.systemPrompt === undefined) return existing;
+        const updated = yield* agents.updateAgent({
+          id: existing.id,
+          ...(normalizedName === undefined ? {} : { name: normalizedName }),
+          ...(options?.systemPrompt === undefined ? {} : { systemPrompt: options.systemPrompt }),
+        });
+        if (normalizedName !== undefined) {
+          yield* updateThreadTitle(threadId, normalizedName);
+        }
+        yield* refreshContext(threadId);
+        return updated;
+      }
       const suffix = NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 6);
       const now = new Date().toISOString();
       yield* sql`
         INSERT INTO j3_agents (
           id, name, system_prompt, memory_tree_id, turn_budget_per_hour, capabilities_json, created_at
-        ) VALUES (${threadId}, ${`bot-${suffix}`}, '', ${`mem_thread_${threadId}`}, 30, '[]', ${now})
+        ) VALUES (
+          ${threadId}, ${normalizedName ?? `bot-${suffix}`}, ${options?.systemPrompt ?? ""},
+          ${`mem_thread_${threadId}`}, 30, '[]', ${now}
+        )
       `.pipe(Effect.mapError(toOpError("Failed to make a bot")));
+      if (normalizedName !== undefined) {
+        yield* updateThreadTitle(threadId, normalizedName);
+      }
       yield* refreshContext(threadId);
       const bot = yield* agents.getAgent(threadId);
       return bot ?? (yield* new J3OperationError({ message: "Failed to make a bot" }));
@@ -521,12 +562,20 @@ export const layer = Layer.effect(
     });
 
     const snapshot = Effect.fn("RoomService.snapshot")(function* () {
-      const [bots, all, unread, activity] = yield* Effect.all([
+      const [syncedBots, all, unread, activity] = yield* Effect.all([
         syncBots(),
         channels.listChannels(),
         inbox.listInbox("unread"),
         inbox.listActivity(30),
       ]);
+      const bots = yield* Effect.forEach(syncedBots, (bot) =>
+        readShell(bot.id).pipe(
+          Effect.map((shell) => {
+            if (shell === null) return bot.kind === "daemon" ? bot : null;
+            return shell.archivedAt === null && shell.deletedAt === null ? bot : null;
+          }),
+        ),
+      ).pipe(Effect.map((list) => list.filter((bot): bot is J3Agent => bot !== null)));
       const rooms = all.filter((channel) => channel.kind === "group");
       const members = yield* Effect.forEach(rooms, (room) => channels.listMembers(room.id));
       const memberBotIds = [
@@ -541,7 +590,7 @@ export const layer = Layer.effect(
           readShell(botId).pipe(
             Effect.map((shell) => ({
               botId,
-              inactive: shell === null || shell.archivedAt !== null,
+              inactive: shell === null || shell.archivedAt !== null || shell.deletedAt !== null,
             })),
           ),
         ))
@@ -579,6 +628,8 @@ export const layer = Layer.effect(
     );
 
     const CROSS_DM_PING_RE = /(?:^|[\s([{'"])@([a-z0-9][a-z0-9_-]*)/gi;
+    const LEGACY_THREAD_LINK_RE =
+      /\[([^[\]\n]*)\]\(t3-context:\/\/v1\/thread\/([a-z0-9_-]{1,128})\)/gi;
     const forwardCrossDmPings = Effect.fn("RoomService.forwardCrossDmPings")(function* (input: {
       readonly sourceThreadId: string;
       readonly messageId: string;
@@ -594,14 +645,33 @@ export const layer = Layer.effect(
         const handle = match[1]?.toLowerCase();
         if (handle && handle !== "all") handles.add(handle);
       }
-      if (handles.size === 0) return;
+      const threadLinks = [...stripped.matchAll(LEGACY_THREAD_LINK_RE)].map((match) => ({
+        label: match[1] ?? "",
+        contextId: match[2] ?? "",
+      }));
+      if (handles.size === 0 && threadLinks.length === 0) return;
       const bots = yield* syncBots();
+      const linkedBotIds = new Set<string>();
+      for (const { label, contextId } of threadLinks) {
+        const idCandidates = new Set([contextId, contextId.replace(/^thread_/, "")]);
+        const labelHandle = normalizeAgentHandle(label);
+        for (const bot of bots) {
+          if (
+            idCandidates.has(bot.id) ||
+            (labelHandle !== "" && labelHandle === bot.name.toLowerCase())
+          ) {
+            linkedBotIds.add(bot.id);
+          }
+        }
+      }
       const sourceBot = bots.find((b) => b.id === input.sourceThreadId) ?? null;
       const sourceLabel = sourceBot
         ? `agent:${sourceBot.name}`
         : `a chat thread (${input.sourceThreadId})`;
       const targets = bots.filter(
-        (bot) => bot.id !== input.sourceThreadId && handles.has(bot.name.toLowerCase()),
+        (bot) =>
+          bot.id !== input.sourceThreadId &&
+          (handles.has(bot.name.toLowerCase()) || linkedBotIds.has(bot.id)),
       );
       for (const targetBot of targets) {
         const targetShell = yield* threads

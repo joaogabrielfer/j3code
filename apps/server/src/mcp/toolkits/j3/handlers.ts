@@ -465,10 +465,13 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       return { ok: true as const };
     }).pipe(failing),
   ),
-  bot_make: McpToolAccess.actsAsCaller(({ threadId }) =>
+  bot_make: McpToolAccess.actsAsCaller(({ threadId, name, systemPrompt }) =>
     Effect.gen(function* () {
       const targetId = threadId ? String(threadId) : yield* callerId;
-      const agent = yield* (yield* RoomService).makeBot(targetId);
+      const agent = yield* (yield* RoomService).makeBot(targetId, {
+        ...(name === undefined ? {} : { name }),
+        ...(systemPrompt === undefined ? {} : { systemPrompt }),
+      });
       return { id: agent.id, name: agent.name };
     }).pipe(failing),
   ),

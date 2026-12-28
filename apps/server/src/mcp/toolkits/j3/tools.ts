@@ -463,8 +463,12 @@ const BotMake = writing(
   Tool.make("bot_make", {
     ...shared,
     description:
-      "Register a thread as a persistent bot so it can join #rooms and be pinged by @handle. Omit `threadId` for this thread.",
-    parameters: Schema.Struct({ threadId: Schema.optionalKey(ThreadId) }),
+      "Register a thread as a persistent bot so it can join #rooms and be pinged by @handle. Omit `threadId` for this thread. Optional `name` sets its @handle and thread title; `systemPrompt` sets its instructions.",
+    parameters: Schema.Struct({
+      threadId: Schema.optionalKey(ThreadId),
+      name: Schema.optionalKey(TrimmedNonEmptyString),
+      systemPrompt: Schema.optionalKey(Schema.String),
+    }),
     success: Schema.Struct({ id: Schema.String, name: Schema.String }),
   }),
 );

@@ -202,6 +202,34 @@ describe("ArtifactService and RefGraphService", () => {
     );
   });
 
+  it("refreshes working set context after patching an artifact", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const artifacts = yield* ArtifactService;
+        const threadId = "artifact_patch_refresh";
+        const created = yield* artifacts.createArtifact({
+          channelId: `thread_${threadId}`,
+          title: "Refresh Notes",
+          content: "# v1",
+          author: "architect",
+        });
+
+        expect(j3TurnContext(threadId)).toContain(`art:${created.slug}`);
+        expect(j3TurnContext(threadId)).toContain("| v1 |");
+
+        yield* artifacts.patchArtifact({
+          idOrSlug: created.id,
+          expectedVersion: 1,
+          content: "# v2",
+          author: "architect",
+        });
+
+        expect(j3TurnContext(threadId)).toContain(`art:${created.slug}`);
+        expect(j3TurnContext(threadId)).toContain("| v2 |");
+      }).pipe(Effect.provide(testLayer)),
+    );
+  });
+
   it("stores idempotent entity links and queries backlinks and outgoing links", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {
