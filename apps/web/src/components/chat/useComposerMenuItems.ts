@@ -29,13 +29,16 @@ import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import type { ComposerTrigger } from "../../composer-logic";
 import type { DraftId } from "../../composerDraftStore";
 import { useJ3Workspace } from "../../j3/j3Store";
+import { j3Api } from "../../j3/j3Api";
+import { DEFAULT_J3_SNIPPETS } from "../../j3/silentTabComplete";
+import { useJ3Query } from "../../j3/useJ3Query";
 import {
   dedupeSlashMenuItems,
   getProviderSkillsForSlashMenu,
   getProviderSlashCommandsForSlashMenu,
 } from "@t3tools/client-runtime/providerSkills";
 import { searchProviderSkills } from "../../providerSkillSearch";
-import { useVisibleThreadShells } from "~/state/entities";
+import { useProjects, useVisibleThreadShells } from "~/state/entities";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
 import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
 import {
@@ -135,6 +138,12 @@ export function useComposerMenuItems({
   const isPathTrigger = composerTriggerKind === "path";
   const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
   const j3Bots = useJ3Workspace((state) => state.workspace.bots);
+  const allProjects = useProjects();
+  const slashArtifactsQuery = useJ3Query(
+    "composer-slash-artifacts",
+    () => j3Api.listArtifacts().catch(() => []),
+    { visible: composerTrigger?.kind === "slash-command" },
+  );
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
   // may leave out.
   useThreadSearch(
@@ -221,18 +230,25 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
+      const q = composerTrigger.query.trim().toLowerCase();
+      const matchedBotPings: ComposerCommandItem[] = j3Bots
+        .filter(
+          (bot) => bot.id !== activeThreadId && (q === "" || bot.name.toLowerCase().includes(q)),
+        )
+        .sort((a, b) => {
+          const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
+          const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+          return aStarts - bStarts || a.name.localeCompare(b.name);
+        })
+        .map((bot) => ({
+          id: `j3-ping:${bot.id}`,
+          type: "j3-agent-ping",
+          botId: bot.id,
+          handle: bot.name,
+          label: `@${bot.name}`,
+          description: bot.kind === "daemon" ? gt`Ping daemon` : gt`Ping agent`,
+        }));
       const botIds = new Set(j3Bots.map((bot) => bot.id));
-      const matchedBots = matchComposerThreadItems(
-        {
-          shells: environmentThreadShells.filter((shell) => botIds.has(shell.id)),
-          environmentId,
-          linkedEnvironments,
-          excludeThreadId: activeThreadId,
-          query: composerTrigger.query,
-          now,
-        },
-        messages,
-      );
       const otherThreads = matchComposerThreadItems(
         {
           shells: environmentThreadShells.filter((shell) => !botIds.has(shell.id)),
@@ -245,7 +261,7 @@ export function useComposerMenuItems({
         messages,
       );
       return [
-        ...matchedBots,
+        ...matchedBotPings,
         ...otherThreads,
         // An answer to an agent's question carries thread links, not machines.
         ...(questionAttachmentTarget === null && offersMachines
@@ -267,6 +283,233 @@ export function useComposerMenuItems({
       ];
     }
     if (composerTrigger.kind === "slash-command") {
+      const query = composerTrigger.query.trim().toLowerCase();
+      const slugOf = (title: string) =>
+        title
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+      const visibleProjects = allProjects.filter((p) => !p.isScratch && p.archivedAt == null);
+      const artifacts = slashArtifactsQuery.data ?? [];
+
+      const expandSnippet = (template: string) => {
+        const caret = template.indexOf("|");
+        if (caret === -1) return { replacement: template, cursorOffsetFromStart: template.length };
+        return {
+          replacement: template.slice(0, caret) + template.slice(caret + 1),
+          cursorOffsetFromStart: caret,
+        };
+      };
+
+      const colonIndex = query.indexOf(":");
+      if (colonIndex !== -1) {
+        const ns = query.slice(0, colonIndex);
+        const rest = query.slice(colonIndex + 1);
+
+        if (ns === "agent") {
+          return j3Bots
+            .filter((bot) => bot.name.toLowerCase().includes(rest))
+            .map((bot) => ({
+              id: `j3-uri:agent:${bot.id}`,
+              type: "j3-uri" as const,
+              category: "agent" as const,
+              label: `/agent:${bot.name}`,
+              description: gt`Passive agent reference (no ping)`,
+              replacement: `agent:${bot.name} `,
+            }));
+        }
+        if (ns === "project") {
+          const secondColon = rest.indexOf(":");
+          if (secondColon !== -1) {
+            const projQuery = rest.slice(0, secondColon);
+            const agentQuery = rest.slice(secondColon + 1);
+            const proj = visibleProjects.find(
+              (p) => slugOf(p.title) === projQuery || p.id.toLowerCase() === projQuery,
+            );
+            const projSlug = proj ? slugOf(proj.title) : projQuery;
+            return j3Bots
+              .filter((bot) => bot.name.toLowerCase().includes(agentQuery))
+              .map((bot) => ({
+                id: `j3-uri:project:${projSlug}:${bot.id}`,
+                type: "j3-uri" as const,
+                category: "agent" as const,
+                label: `/project:${projSlug}:${bot.name}`,
+                description: gt`Passive project agent reference`,
+                replacement: `project:${projSlug}:${bot.name} `,
+              }));
+          }
+          return visibleProjects
+            .filter((p) => slugOf(p.title).includes(rest) || p.title.toLowerCase().includes(rest))
+            .map((p) => {
+              const slug = slugOf(p.title);
+              return {
+                id: `j3-uri:project:${p.id}`,
+                type: "j3-uri" as const,
+                category: "project" as const,
+                label: `/project:${slug}`,
+                description: p.title,
+                replacement: `project:${slug} `,
+              };
+            });
+        }
+        if (ns === "art" || ns === "adr") {
+          return artifacts
+            .filter(
+              (a) =>
+                (ns === "adr" ? a.kind === "adr" : a.kind !== "adr") &&
+                (a.slug.toLowerCase().includes(rest) || a.title.toLowerCase().includes(rest)),
+            )
+            .map((a) => ({
+              id: `j3-uri:${ns}:${a.id}`,
+              type: "j3-uri" as const,
+              category: ns,
+              label: `/${ns}:${a.slug}`,
+              description: `${a.title} (v${a.version})`,
+              replacement: `${ns}:${a.slug} `,
+            }));
+        }
+        if (ns === "snippet") {
+          return DEFAULT_J3_SNIPPETS.filter(
+            (s) => s.trigger.startsWith(rest) || s.label.toLowerCase().includes(rest),
+          ).map((s) => {
+            const expanded = expandSnippet(s.template);
+            return {
+              id: `j3-uri:snippet:${s.trigger}`,
+              type: "j3-uri" as const,
+              category: "snippet" as const,
+              label: `/snippet:${s.trigger}`,
+              description: s.label,
+              replacement: expanded.replacement,
+              cursorOffsetFromStart: expanded.cursorOffsetFromStart,
+            };
+          });
+        }
+        if (ns === "skill") {
+          return getProviderSkillsForSlashMenu(selectedProviderSkills, true)
+            .filter((skill) => skill.name.toLowerCase().includes(rest))
+            .map((skill) => ({
+              id: `skill:${selectedProvider}:${skill.name}`,
+              type: "skill" as const,
+              provider: selectedProvider,
+              skill,
+              label: `/skill:${skill.name}`,
+              description: skill.shortDescription ?? skill.description ?? "",
+            }));
+        }
+        if (ns === "harness") {
+          return getProviderSlashCommandsForSlashMenu(
+            selectedProviderSlashCommands,
+            selectedProviderSkills,
+            selectedProvider,
+            showSkillsInSlashMenu,
+          )
+            .filter((cmd) => cmd.name.toLowerCase().includes(rest))
+            .map((cmd) => ({
+              id: `j3-uri:harness:${cmd.name}`,
+              type: "j3-uri" as const,
+              category: "harness" as const,
+              label: `/harness:${cmd.name}`,
+              description: cmd.description ?? cmd.input?.hint ?? gt`Forward harness command`,
+              replacement: `/${cmd.name} `,
+            }));
+        }
+        return [];
+      }
+
+      // Flat shorthand snippets (/rs, /ts, /py...) get exact-match priority so /rs + Tab works silently.
+      const exactSnippet = DEFAULT_J3_SNIPPETS.find((s) => s.trigger === query);
+      if (exactSnippet) {
+        const expanded = expandSnippet(exactSnippet.template);
+        return [
+          {
+            id: `j3-uri:snippet:${exactSnippet.trigger}`,
+            type: "j3-uri",
+            category: "snippet",
+            label: `/${exactSnippet.trigger}`,
+            description: exactSnippet.label,
+            replacement: expanded.replacement,
+            cursorOffsetFromStart: expanded.cursorOffsetFromStart,
+          },
+        ];
+      }
+
+      const j3Namespaces: Array<Extract<ComposerCommandItem, { type: "j3-uri" }>> = [
+        {
+          id: "j3-uri:ns:agent",
+          type: "j3-uri",
+          category: "agent",
+          label: "/agent:",
+          description: gt`Mention an agent without pinging`,
+          replacement: "/agent:",
+        },
+        {
+          id: "j3-uri:ns:project",
+          type: "j3-uri",
+          category: "project",
+          label: "/project:",
+          description: gt`Reference a project or project:agent`,
+          replacement: "/project:",
+        },
+        {
+          id: "j3-uri:ns:art",
+          type: "j3-uri",
+          category: "art",
+          label: "/art:",
+          description: gt`Reference an artifact`,
+          replacement: "/art:",
+        },
+        {
+          id: "j3-uri:ns:adr",
+          type: "j3-uri",
+          category: "adr",
+          label: "/adr:",
+          description: gt`Reference a decision (ADR)`,
+          replacement: "/adr:",
+        },
+        {
+          id: "j3-uri:ns:snippet",
+          type: "j3-uri",
+          category: "snippet",
+          label: "/snippet:",
+          description: gt`Insert a codeblock snippet (/rs, /ts, /py...)`,
+          replacement: "/snippet:",
+        },
+        {
+          id: "j3-uri:ns:skill",
+          type: "j3-uri",
+          category: "namespace",
+          label: "/skill:",
+          description: gt`Invoke a skill`,
+          replacement: "/skill:",
+        },
+        {
+          id: "j3-uri:ns:harness",
+          type: "j3-uri",
+          category: "harness",
+          label: "/harness:",
+          description: gt`Forward a native harness command`,
+          replacement: "/harness:",
+        },
+      ];
+      const matchingNamespaces = j3Namespaces.filter(
+        (item) => query === "" || item.label.slice(1).startsWith(query),
+      );
+      const matchingSnippets: Array<Extract<ComposerCommandItem, { type: "j3-uri" }>> =
+        query.length > 0
+          ? DEFAULT_J3_SNIPPETS.filter((s) => s.trigger.startsWith(query)).map((s) => {
+              const expanded = expandSnippet(s.template);
+              return {
+                id: `j3-uri:snippet:${s.trigger}`,
+                type: "j3-uri",
+                category: "snippet",
+                label: `/${s.trigger}`,
+                description: s.label,
+                replacement: expanded.replacement,
+                cursorOffsetFromStart: expanded.cursorOffsetFromStart,
+              };
+            })
+          : [];
+
       const builtInSlashCommandItems = [
         {
           id: "slash:model",
@@ -322,7 +565,6 @@ export function useComposerMenuItems({
         label: `/${command.name}`,
         description: command.description ?? command.input?.hint ?? gt`Run provider command`,
       }));
-      const query = composerTrigger.query.trim().toLowerCase();
       const skillItems = slashMenuSkills.map((skill) => ({
         id: `skill:${selectedProvider}:${skill.name}`,
         type: "skill" as const,
@@ -344,7 +586,8 @@ export function useComposerMenuItems({
         [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],
         slashCommandAtPromptStart,
       );
-      return dedupeSlashMenuItems(searchSlashCommandItems(slashCommandItems, query));
+      const matchedT3 = dedupeSlashMenuItems(searchSlashCommandItems(slashCommandItems, query));
+      return [...matchingSnippets, ...matchingNamespaces, ...matchedT3];
     }
     if (composerTrigger.kind === "skill") {
       return searchProviderSkills(selectedProviderSkills, composerTrigger.query).map((skill) => ({

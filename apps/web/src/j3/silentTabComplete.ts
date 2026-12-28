@@ -12,6 +12,11 @@ export interface J3AgentMentionCandidate {
   readonly displayName?: string;
 }
 
+export interface J3UriRefCandidate {
+  readonly uri: string;
+  readonly label: string;
+}
+
 export interface SilentTabCompleteContext {
   readonly text: string;
   readonly cursor: number;
@@ -19,13 +24,17 @@ export interface SilentTabCompleteContext {
   readonly skills?: ReadonlyArray<string>;
   readonly harnessCommands?: ReadonlyArray<string>;
   readonly agents?: ReadonlyArray<J3AgentMentionCandidate>;
+  readonly projects?: ReadonlyArray<{ readonly slug: string; readonly title: string }>;
+  readonly artifacts?: ReadonlyArray<J3UriRefCandidate>;
+  readonly tasks?: ReadonlyArray<J3UriRefCandidate>;
+  readonly boards?: ReadonlyArray<J3UriRefCandidate>;
 }
 
 export interface SilentTabCandidate {
   readonly id: string;
   readonly trigger: string;
   readonly label: string;
-  readonly category: "snippet" | "skill" | "harness" | "namespace" | "agent";
+  readonly category: "snippet" | "skill" | "harness" | "namespace" | "agent" | "uri";
   readonly replacement: string;
   readonly cursorOffsetFromReplacementStart: number;
 }
@@ -125,6 +134,10 @@ export function resolveSilentTabComplete(
     const skills = ctx.skills ?? [];
     const harnessCommands = ctx.harnessCommands ?? [];
     const agents = ctx.agents ?? [];
+    const projects = ctx.projects ?? [];
+    const artifacts = ctx.artifacts ?? [];
+    const tasks = ctx.tasks ?? [];
+    const boards = ctx.boards ?? [];
 
     const snippetCandidates: Array<SilentTabCandidate> = snippets.map((snippet) => {
       const expanded = expandTemplate(snippet.template);
@@ -172,6 +185,54 @@ export function resolveSilentTabComplete(
         cursorOffsetFromReplacementStart: text.length,
       };
     });
+    const projectUriCandidates: Array<SilentTabCandidate> = projects.map((project) => {
+      const text = `project:${project.slug} `;
+      return {
+        id: `uri-project:${project.slug}`,
+        trigger: `/project:${project.slug}`,
+        label: project.title,
+        category: "uri",
+        replacement: text,
+        cursorOffsetFromReplacementStart: text.length,
+      };
+    });
+    const artifactUriCandidates: Array<SilentTabCandidate> = artifacts.map((art) => {
+      const slug = art.uri.slice(art.uri.indexOf(":") + 1);
+      const scheme = art.uri.slice(0, art.uri.indexOf(":")) || "art";
+      const text = `${art.uri} `;
+      return {
+        id: `uri-${art.uri}`,
+        trigger: `/${scheme}:${slug}`,
+        label: art.label,
+        category: "uri",
+        replacement: text,
+        cursorOffsetFromReplacementStart: text.length,
+      };
+    });
+    const taskUriCandidates: Array<SilentTabCandidate> = tasks.map((task) => {
+      const id = task.uri.slice(task.uri.indexOf(":") + 1);
+      const text = `${task.uri} `;
+      return {
+        id: `uri-${task.uri}`,
+        trigger: `/task:${id}`,
+        label: task.label,
+        category: "uri",
+        replacement: text,
+        cursorOffsetFromReplacementStart: text.length,
+      };
+    });
+    const boardUriCandidates: Array<SilentTabCandidate> = boards.map((board) => {
+      const id = board.uri.slice(board.uri.indexOf(":") + 1);
+      const text = `${board.uri} `;
+      return {
+        id: `uri-${board.uri}`,
+        trigger: `/board:${id}`,
+        label: board.label,
+        category: "uri",
+        replacement: text,
+        cursorOffsetFromReplacementStart: text.length,
+      };
+    });
 
     const colonIndex = rawQuery.indexOf(":");
     let matches: ReadonlyArray<SilentTabCandidate>;
@@ -188,7 +249,15 @@ export function resolveSilentTabComplete(
               ? harnessCandidates
               : ns === "agent"
                 ? agentUriCandidates
-                : [];
+                : ns === "project"
+                  ? projectUriCandidates
+                  : ns === "art" || ns === "adr"
+                    ? artifactUriCandidates.filter((c) => c.trigger.startsWith(`/${ns}:`))
+                    : ns === "task"
+                      ? taskUriCandidates
+                      : ns === "board"
+                        ? boardUriCandidates
+                        : [];
       const exact = pool.filter((c) => c.trigger.slice(colonIndex + 2).toLowerCase() === itemQuery);
       matches =
         exact.length === 1
@@ -233,6 +302,38 @@ export function resolveSilentTabComplete(
           category: "namespace",
           replacement: "/agent:",
           cursorOffsetFromReplacementStart: "/agent:".length,
+        },
+        {
+          id: "ns:project",
+          trigger: "/project:",
+          label: "Reference project (/project:<slug>)",
+          category: "namespace",
+          replacement: "/project:",
+          cursorOffsetFromReplacementStart: "/project:".length,
+        },
+        {
+          id: "ns:art",
+          trigger: "/art:",
+          label: "Reference artifact (/art:<slug>)",
+          category: "namespace",
+          replacement: "/art:",
+          cursorOffsetFromReplacementStart: "/art:".length,
+        },
+        {
+          id: "ns:task",
+          trigger: "/task:",
+          label: "Reference task (/task:<id>)",
+          category: "namespace",
+          replacement: "/task:",
+          cursorOffsetFromReplacementStart: "/task:".length,
+        },
+        {
+          id: "ns:board",
+          trigger: "/board:",
+          label: "Reference board (/board:<id>)",
+          category: "namespace",
+          replacement: "/board:",
+          cursorOffsetFromReplacementStart: "/board:".length,
         },
       ];
       const flatCandidates: Array<SilentTabCandidate> = [

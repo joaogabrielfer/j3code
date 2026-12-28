@@ -15,7 +15,17 @@ import {
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
-import { MessagesSquareIcon } from "~/classicIcons";
+import {
+  BlocksIcon,
+  Code2Icon,
+  FileTextIcon,
+  FolderCodeIcon,
+  ListTodoIcon,
+  MessagesSquareIcon,
+  RobotIcon,
+  ScaleIcon,
+  TerminalIcon,
+} from "~/classicIcons";
 import { msg, useGT, useMessages, type Msg } from "gt-react";
 import { memo, useLayoutEffect, useRef, useState } from "react";
 
@@ -93,6 +103,32 @@ export type ComposerCommandItem =
       providerDisplayName: string;
       acpRegistryAgentId: string | undefined;
       acpRegistryIconUrl: string | undefined;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
+      type: "j3-agent-ping";
+      botId: string;
+      handle: string;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
+      type: "j3-uri";
+      category:
+        | "agent"
+        | "project"
+        | "art"
+        | "adr"
+        | "task"
+        | "board"
+        | "snippet"
+        | "harness"
+        | "namespace";
+      replacement: string;
+      cursorOffsetFromStart?: number;
       label: string;
       description: string;
     };
@@ -231,6 +267,7 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
   useLayoutEffect(() => {
     const description = descriptionRef.current;
     if (!props.isActive) {
+      // oxlint-disable-next-line react/set-state-in-effect -- resets measured truncation state when row loses active highlight
       setExpanded(false);
       return;
     }
@@ -292,6 +329,10 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       {props.item.type === "thread" ? (
         <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
       ) : null}
+      {props.item.type === "j3-agent-ping" ? (
+        <RobotIcon aria-hidden="true" className="size-4 shrink-0 text-primary" />
+      ) : null}
+      {props.item.type === "j3-uri" ? <J3UriItemIcon category={props.item.category} /> : null}
       {props.item.type === "environment" ? (
         <EnvironmentMachineIcon
           kind={props.item.machine}
@@ -354,3 +395,28 @@ const SKILL_SOURCE_LABEL_BY_KIND: Record<ProviderSkillSourceKind, string | Msg> 
   system: msg({ context: "skill source badge" })`System`,
   other: msg({ context: "skill source badge" })`Provider`,
 };
+
+function J3UriItemIcon(props: {
+  readonly category: Extract<ComposerCommandItem, { type: "j3-uri" }>["category"];
+}) {
+  const cls = "size-4 shrink-0 text-secondary-label";
+  switch (props.category) {
+    case "agent":
+      return <RobotIcon aria-hidden="true" className={cls} />;
+    case "project":
+      return <FolderCodeIcon aria-hidden="true" className={cls} />;
+    case "art":
+      return <FileTextIcon aria-hidden="true" className={cls} />;
+    case "adr":
+      return <ScaleIcon aria-hidden="true" className={cls} />;
+    case "task":
+      return <ListTodoIcon aria-hidden="true" className={cls} />;
+    case "board":
+      return <BlocksIcon aria-hidden="true" className={cls} />;
+    case "snippet":
+      return <Code2Icon aria-hidden="true" className={cls} />;
+    case "harness":
+    case "namespace":
+      return <TerminalIcon aria-hidden="true" className={cls} />;
+  }
+}

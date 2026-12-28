@@ -226,6 +226,7 @@ import {
   reviewCommentContextId,
   reviewCommentContextReference,
   reviewCommentContextRecord,
+  imageContextReference,
   terminalContextReference,
   terminalContextRecord,
   threadContextReference,
@@ -1523,7 +1524,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     modelMentions: { instanceEntries: providerInstanceEntries, modelOptionsByInstance },
   });
 
-  const composerMenuOpen = Boolean(composerTrigger);
+  const isSilentSingleOrEmpty =
+    (composerTrigger?.kind === "slash-command" || composerTrigger?.kind === "path") &&
+    (composerTrigger.query.trim().length === 0 || composerMenuItems.length === 1);
+  const composerMenuOpen = Boolean(composerTrigger) && !isSilentSingleOrEmpty;
+  const composerMenuVisibleRef = useRef(false);
   const composerMenuSearchKey = composerTrigger
     ? `${composerSuggestionListId}:${composerTrigger.kind}:${composerTrigger.query.trim().toLowerCase()}`
     : null;
@@ -1540,6 +1545,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   useLayoutEffect(() => {
     composerMenuItemsRef.current = composerMenuItems;
     activeComposerMenuItemRef.current = activeComposerMenuItem;
+    composerMenuVisibleRef.current = composerMenuOpen;
   });
 
   const isComposerApprovalState = activePendingApproval !== null;
@@ -2854,6 +2860,39 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       }
       return;
     }
+    if (item.type === "j3-agent-ping") {
+      const replacement = `@${item.handle} `;
+      const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
+        snapshot.value,
+        trigger.rangeEnd,
+        replacement,
+      );
+      const applied = applyPromptReplacement(trigger.rangeStart, replacementRangeEnd, replacement, {
+        expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd),
+      });
+      if (applied) {
+        setComposerHighlightedItemId(null);
+      }
+      return;
+    }
+    if (item.type === "j3-uri") {
+      const replacement = item.replacement;
+      const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
+        snapshot.value,
+        trigger.rangeEnd,
+        replacement,
+      );
+      const applied = applyPromptReplacement(trigger.rangeStart, replacementRangeEnd, replacement, {
+        expectedText: snapshot.value.slice(trigger.rangeStart, replacementRangeEnd),
+        ...(item.cursorOffsetFromStart !== undefined
+          ? { expandedCursorAfterReplace: trigger.rangeStart + item.cursorOffsetFromStart }
+          : {}),
+      });
+      if (applied) {
+        setComposerHighlightedItemId(null);
+      }
+      return;
+    }
     if (item.type === "thread") {
       if (trigger.kind !== "path") return;
       const shell = readThreadShell(item.thread);
@@ -3318,6 +3357,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       composerEditorRef,
       composerMenuItemsRef,
       activeComposerMenuItemRef,
+      composerMenuVisibleRef,
       setComposerDraftPrompt,
       setComposerDraftThreadContexts,
       setComposerDraftEnvironmentContexts,
@@ -3831,6 +3871,29 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       removeComposerImageFromDraft,
       onLargePasteAttached: (notice) =>
         setLargePasteNotice({ ...notice, targetKey: attachmentTargetKey }),
+      insertAttachmentReferences: (references, selection, pendingInsertion, focus) => {
+        if (references.length === 0 || !acceptsComposerText) return false;
+        if (pendingInsertion?.insert(references)) {
+          if (focus !== false) focusComposer();
+          return true;
+        }
+        const text = `${references.map(formatInlineContextReference).join(" ")} `;
+        if (selection !== undefined) {
+          const prompt = promptRef.current;
+          const boundary = leadingBoundary(prompt, selection.start);
+          const rangeEnd = extendReplacementRangeForTrailingSpace(prompt, selection.end, text);
+          return applyPromptReplacement(
+            selection.start,
+            rangeEnd,
+            `${boundary}${text}`,
+            focus === false ? { focusEditorAfterReplace: false } : undefined,
+          );
+        }
+        return insertComposerText(text, "cursor", {
+          ensureLeadingBoundary: true,
+          ...(focus === false ? { focus: false } : {}),
+        });
+      },
       createLocalFileFallbackPathResolver,
       insertLocalFileFallbackPaths: insertLocalFileFallbackPathsStable,
     });
@@ -4673,6 +4736,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onSaveImageEdit={saveComposerImageEditStable}
         onExpandImage={onExpandImage}
         onFileOpen={onFileOpen}
+        onMentionImage={
+          acceptsComposerText && !activePendingUserInput && !isLiteralPendingAnswer
+            ? (image) => insertContextReferencesAtCaretStable([imageContextReference(image)])
+            : undefined
+        }
         onRemoveImage={removeComposerImage}
         onRemoveFile={removeComposerFileFromDraft}
       />

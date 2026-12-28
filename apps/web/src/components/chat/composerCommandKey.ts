@@ -59,6 +59,7 @@ export function composerCommandKeyHandler(input: {
   readonly composerEditorRef: RefObject<ComposerPromptEditorHandle | null>;
   readonly composerMenuItemsRef: RefObject<ComposerCommandItem[]>;
   readonly activeComposerMenuItemRef: RefObject<ComposerCommandItem | null>;
+  readonly composerMenuVisibleRef?: RefObject<boolean>;
   readonly setComposerDraftPrompt: (
     target: ChatComposerProps["composerDraftTarget"],
     prompt: string,
@@ -114,6 +115,7 @@ export function composerCommandKeyHandler(input: {
     composerEditorRef,
     composerMenuItemsRef,
     activeComposerMenuItemRef,
+    composerMenuVisibleRef,
     setComposerDraftPrompt,
     setComposerDraftThreadContexts,
     setComposerDraftEnvironmentContexts,
@@ -257,6 +259,7 @@ export function composerCommandKeyHandler(input: {
         ? resolveActiveComposerTrigger().trigger
         : null;
     const menuIsActive = trigger !== null;
+    const menuIsVisible = menuIsActive && (composerMenuVisibleRef?.current ?? true);
     if (key === "Escape") {
       if (event.isComposing || event.keyCode === 229) return false;
       if (!menuIsActive && promptSuggestion !== null && promptRef.current.length === 0) {
@@ -276,6 +279,7 @@ export function composerCommandKeyHandler(input: {
       const currentItems = composerMenuItemsRef.current;
       const selectedItem = activeComposerMenuItemRef.current ?? currentItems[0];
       if (
+        menuIsVisible &&
         (key === "ArrowDown" || key === "ArrowUp") &&
         currentItems.length > 0 &&
         !event.altKey &&
@@ -285,7 +289,7 @@ export function composerCommandKeyHandler(input: {
         nudgeComposerMenuHighlight(key);
         return true;
       }
-      if ((key === "Enter" || key === "Tab") && selectedItem) {
+      if ((key === "Tab" || (key === "Enter" && menuIsVisible)) && selectedItem) {
         onSelectComposerItem(selectedItem);
         return true;
       }
