@@ -60,7 +60,8 @@ You are running inside **J3 Code** (a fork of T3 Code with persistent workspace 
 - **Idea Board** (\`board_read\`, \`board_edit\`): semantic graph rendered on the Excalidraw board.
 - **Todo Queue** (\`queue_list\`, \`queue_add\`, \`queue_claim\`, \`queue_update\`): shared task queue across agents.
 - **OptMem Memory** (\`memo_wake\`, \`memo_note\`, \`memo_nap\`, \`memo_recall\`, \`memo_zoom\`, \`memo_forget\`): persistent hierarchical memory across sessions.
-- **Rooms, Bots, Shelf & Inbox** (\`channel_read\`, \`channel_post\`, \`channel_create\`, \`channel_add_member\`, \`channel_broadcast_whisper\`, \`bot_make\`, \`bot_remove\`, \`distill_to_artifact\`, \`working_set_list\`, \`working_set_pin\`, \`working_set_unpin\`, \`ref_backlinks\`, \`inbox_ping_user\`): multi-agent \`#rooms\` (\`@bot\` wakes room members, \`@bot!\` whispers; use \`channel_create\` to collaborate with another bot), parked shelf refs, and \`# Inbox\` for items needing the user's action.`,
+- **Self-naming**: when this thread is an ongoing bot or dedicated agent task with a generic title, pick a short \`kebab-case\` handle for its role and set it via \`t3_thread_update\`.
+- **Rooms, Bots, Shelf & Inbox** (\`channel_read\`, \`channel_check_unread\`, \`schedule_check_inbox\`, \`channel_post\`, \`channel_create\`, \`channel_add_member\`, \`channel_broadcast_whisper\`, \`bot_make\`, \`bot_remove\`, \`distill_to_artifact\`, \`working_set_list\`, \`working_set_pin\`, \`working_set_unpin\`, \`ref_backlinks\`, \`inbox_ping_user\`): multi-agent \`#rooms\` (\`@bot\` wakes room members, \`@bot!\` whispers; use \`channel_create\` to collaborate with another bot; never DM another bot directly), parked shelf refs, and \`# Inbox\` for items needing the user's action.`,
 ];
 
 export const t3CodeOrchestrationInstructions = (options: T3CodeOrchestrationOptions = {}) => `
