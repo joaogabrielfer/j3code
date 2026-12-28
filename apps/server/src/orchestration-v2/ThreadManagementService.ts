@@ -1,3 +1,4 @@
+import { notifyJ3UserMessageDispatched } from "../j3/threadContext.ts";
 import type {
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -1066,6 +1067,17 @@ const make = Effect.gen(function* () {
       createdBy: input.createdBy,
       creationSource: input.creationSource,
     });
+    if (
+      input.createdBy === "user" &&
+      input.creationSource !== "server" &&
+      input.text.includes("@")
+    ) {
+      notifyJ3UserMessageDispatched({
+        sourceThreadId: input.threadId,
+        messageId: input.messageId,
+        text: input.text,
+      });
+    }
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
       runForMessageId: input.messageId,

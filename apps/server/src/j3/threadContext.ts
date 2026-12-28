@@ -54,5 +54,24 @@ export const registerJ3RoomWorkerThread = (roomThreadId: string, botId: string):
   roomWorkerToBot.set(roomThreadId, botId);
 };
 
+export const isJ3RoomWorkerThread = (threadId: string): boolean => roomWorkerToBot.has(threadId);
+
 export const resolveJ3BotId = (threadId: string): string =>
   roomWorkerToBot.get(threadId) ?? threadId;
+
+export interface J3CrossDmPingInput {
+  readonly sourceThreadId: string;
+  readonly messageId: string;
+  readonly text: string;
+}
+
+type J3CrossDmPingHandler = (input: J3CrossDmPingInput) => void;
+let crossDmPingHandler: J3CrossDmPingHandler | null = null;
+
+export const registerJ3CrossDmPingHandler = (handler: J3CrossDmPingHandler | null): void => {
+  crossDmPingHandler = handler;
+};
+
+export const notifyJ3UserMessageDispatched = (input: J3CrossDmPingInput): void => {
+  crossDmPingHandler?.(input);
+};

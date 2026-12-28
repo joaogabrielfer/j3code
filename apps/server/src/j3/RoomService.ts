@@ -26,6 +26,8 @@ import { ChannelOrchestratorService } from "./ChannelOrchestratorService.ts";
 import { InboxActivityService } from "./InboxActivityService.ts";
 import { J3Database } from "./persistence/J3Database.ts";
 import {
+  isJ3RoomWorkerThread,
+  registerJ3CrossDmPingHandler,
   registerJ3RoomWorkerThread,
   setJ3TurnContext,
   setRegisteredJ3Bot,
@@ -44,9 +46,12 @@ export const delegationPolicyText = (policy: J3DelegationPolicy): string =>
     ? "<delegation_policy>\nWork alone in this thread: start no subagents or delegated tasks.\n</delegation_policy>"
     : [
         "<delegation_policy>",
-        "The user set these limits for delegated work in this thread.",
-        `- At most ${policy.maxParallel} running at once, ${policy.maxDepth} level deep.`,
-        ...(policy.defaultWorker ? [`- Use ${policy.defaultWorker} unless told otherwise.`] : []),
+        "The user set these delegation preferences for this thread (treat effort as soft guidance).",
+        ...(policy.swarmEffort ? [`- Swarm effort preference: ${policy.swarmEffort}.`] : []),
+        `- Up to ${policy.maxParallel} parallel subagents, ${policy.maxDepth} level deep.`,
+        policy.allowedWorkers.length > 0
+          ? `- Preferred subagent models: ${policy.allowedWorkers.join(", ")}.`
+          : "- You may choose whichever subagent models fit each task.",
         policy.isolation === "worktree"
           ? "- Give each its own worktree."
           : policy.isolation === "shared"
@@ -488,6 +493,66 @@ export const layer = Layer.effect(
     yield* Effect.forEach(threadIds, ({ id }) => refreshContext(id), { discard: true }).pipe(
       Effect.ignore({ log: true }),
     );
+
+    const CROSS_DM_PING_RE = /(?:^|[\s([{'"])@([a-z0-9][a-z0-9_-]*)/gi;
+    const forwardCrossDmPings = Effect.fn("RoomService.forwardCrossDmPings")(function* (input: {
+      readonly sourceThreadId: string;
+      readonly messageId: string;
+      readonly text: string;
+    }) {
+      if (isJ3RoomWorkerThread(input.sourceThreadId)) return;
+      const stripped = input.text
+        .split(/(```[\s\S]*?```|`[^`\n]+`)/g)
+        .filter((_, idx) => idx % 2 === 0)
+        .join(" ");
+      const handles = new Set<string>();
+      for (const match of stripped.matchAll(CROSS_DM_PING_RE)) {
+        const handle = match[1]?.toLowerCase();
+        if (handle && handle !== "all") handles.add(handle);
+      }
+      if (handles.size === 0) return;
+      const bots = yield* syncBots();
+      const sourceBot = bots.find((b) => b.id === input.sourceThreadId) ?? null;
+      const sourceLabel = sourceBot
+        ? `agent:${sourceBot.name}`
+        : `a chat thread (${input.sourceThreadId})`;
+      const targets = bots.filter(
+        (bot) => bot.id !== input.sourceThreadId && handles.has(bot.name.toLowerCase()),
+      );
+      for (const targetBot of targets) {
+        const targetShell = yield* threads
+          .getThreadShell(ThreadId.make(targetBot.id))
+          .pipe(Effect.orElseSucceed(() => null));
+        if (!targetShell) continue;
+        const quoted = input.text
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n");
+        const forwardedText = [
+          `[Cross-DM ping] You were pinged in a message from the user to ${sourceLabel}:`,
+          "",
+          quoted,
+        ].join("\n");
+        yield* threads
+          .sendToThread({
+            projectId: targetShell.projectId,
+            threadId: targetShell.id,
+            commandId: CommandId.make(`j3-cross-dm:${input.messageId}:${targetBot.id}`),
+            messageId: MessageId.make(NodeCrypto.randomUUID()),
+            text: forwardedText,
+            attachments: [],
+            mode: "queue",
+            createdBy: "user",
+            creationSource: "server",
+          })
+          .pipe(Effect.ignore({ log: true }));
+      }
+    });
+
+    registerJ3CrossDmPingHandler((input) => {
+      fork(forwardCrossDmPings(input).pipe(Effect.ignoreCause({ log: true })));
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => registerJ3CrossDmPingHandler(null)));
 
     return { snapshot, makeBot, removeBot, deleteRoom, setThreadPolicy, post, scheduleCheckInbox };
   }),
