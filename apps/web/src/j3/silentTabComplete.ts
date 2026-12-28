@@ -1,0 +1,317 @@
+/* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
+export interface J3SlashSnippet {
+  readonly trigger: string;
+  readonly label: string;
+  readonly kind: "snippet" | "skill";
+  /** Replacement text; optional `|` marks where the cursor should land after expansion. */
+  readonly template: string;
+}
+
+export interface J3AgentMentionCandidate {
+  readonly handle: string;
+  readonly displayName?: string;
+}
+
+export interface SilentTabCompleteContext {
+  readonly text: string;
+  readonly cursor: number;
+  readonly snippets?: ReadonlyArray<J3SlashSnippet>;
+  readonly skills?: ReadonlyArray<string>;
+  readonly harnessCommands?: ReadonlyArray<string>;
+  readonly agents?: ReadonlyArray<J3AgentMentionCandidate>;
+}
+
+export interface SilentTabCandidate {
+  readonly id: string;
+  readonly trigger: string;
+  readonly label: string;
+  readonly category: "snippet" | "skill" | "harness" | "namespace" | "agent";
+  readonly replacement: string;
+  readonly cursorOffsetFromReplacementStart: number;
+}
+
+export type SilentTabCompleteResult =
+  | {
+      readonly kind: "expand";
+      readonly rangeStart: number;
+      readonly rangeEnd: number;
+      readonly candidate: SilentTabCandidate;
+      readonly nextText: string;
+      readonly nextCursor: number;
+    }
+  | {
+      readonly kind: "ambiguous";
+      readonly rangeStart: number;
+      readonly rangeEnd: number;
+      readonly prefix: string;
+      readonly candidates: ReadonlyArray<SilentTabCandidate>;
+    };
+
+export const DEFAULT_J3_SNIPPETS: ReadonlyArray<J3SlashSnippet> = [
+  { trigger: "rs", label: "Rust codeblock", kind: "snippet", template: "```rust\n|\n```" },
+  { trigger: "ts", label: "TypeScript codeblock", kind: "snippet", template: "```ts\n|\n```" },
+  { trigger: "tsx", label: "TSX codeblock", kind: "snippet", template: "```tsx\n|\n```" },
+  { trigger: "js", label: "JavaScript codeblock", kind: "snippet", template: "```js\n|\n```" },
+  { trigger: "py", label: "Python codeblock", kind: "snippet", template: "```python\n|\n```" },
+  { trigger: "sh", label: "Shell codeblock", kind: "snippet", template: "```bash\n|\n```" },
+  { trigger: "sql", label: "SQL codeblock", kind: "snippet", template: "```sql\n|\n```" },
+  { trigger: "json", label: "JSON codeblock", kind: "snippet", template: "```json\n|\n```" },
+  { trigger: "md", label: "Markdown codeblock", kind: "snippet", template: "```md\n|\n```" },
+  { trigger: "lisp", label: "Common Lisp codeblock", kind: "snippet", template: "```lisp\n|\n```" },
+  { trigger: "go", label: "Go codeblock", kind: "snippet", template: "```go\n|\n```" },
+  { trigger: "diff", label: "Diff codeblock", kind: "snippet", template: "```diff\n|\n```" },
+];
+
+/** Returns true if the cursor currently sits inside an unclosed triple-backtick code fence. */
+export function isCursorInsideCodeFence(text: string, cursor: number): boolean {
+  const before = text.slice(0, Math.max(0, Math.min(text.length, cursor)));
+  const fences = before.match(/```/g);
+  return (fences?.length ?? 0) % 2 === 1;
+}
+
+function expandTemplate(template: string): {
+  readonly replacement: string;
+  readonly cursorOffset: number;
+} {
+  const caretIndex = template.indexOf("|");
+  if (caretIndex === -1) {
+    return { replacement: template, cursorOffset: template.length };
+  }
+  return {
+    replacement: template.slice(0, caretIndex) + template.slice(caretIndex + 1),
+    cursorOffset: caretIndex,
+  };
+}
+
+export function applySilentTabCandidate(
+  text: string,
+  rangeStart: number,
+  rangeEnd: number,
+  candidate: SilentTabCandidate,
+): { readonly nextText: string; readonly nextCursor: number } {
+  const nextText = text.slice(0, rangeStart) + candidate.replacement + text.slice(rangeEnd);
+  const nextCursor = rangeStart + candidate.cursorOffsetFromReplacementStart;
+  return { nextText, nextCursor };
+}
+
+/** Silent Tab-complete for J3 (`/` namespaces/snippets/skills/harness and `@` agent pings). */
+export function resolveSilentTabComplete(
+  ctx: SilentTabCompleteContext,
+): SilentTabCompleteResult | null {
+  const cursor = Math.max(0, Math.min(ctx.text.length, ctx.cursor));
+  if (isCursorInsideCodeFence(ctx.text, cursor)) {
+    return null;
+  }
+
+  let tokenStart = cursor;
+  while (tokenStart > 0 && !/\s/.test(ctx.text[tokenStart - 1] ?? "")) {
+    tokenStart -= 1;
+  }
+
+  const token = ctx.text.slice(tokenStart, cursor);
+  if (token.length < 2) {
+    return null;
+  }
+
+  const sigil = token[0];
+  if (sigil === "/") {
+    const rawQuery = token.slice(1).toLowerCase();
+    // Ignore filesystem paths like /home/user or /tmp/foo.
+    if (rawQuery.includes("/") || rawQuery.includes("\\")) {
+      return null;
+    }
+
+    const snippets = ctx.snippets ?? DEFAULT_J3_SNIPPETS;
+    const skills = ctx.skills ?? [];
+    const harnessCommands = ctx.harnessCommands ?? [];
+
+    const snippetCandidates: Array<SilentTabCandidate> = snippets.map((snippet) => {
+      const expanded = expandTemplate(snippet.template);
+      return {
+        id: `snippet:${snippet.trigger}`,
+        trigger: `/snippet:${snippet.trigger}`,
+        label: snippet.label,
+        category: "snippet",
+        replacement: expanded.replacement,
+        cursorOffsetFromReplacementStart: expanded.cursorOffset,
+      };
+    });
+    const skillCandidates: Array<SilentTabCandidate> = skills.map((skill) => {
+      const normalized = skill.replace(/^\/+/, "");
+      const text = `/skill:${normalized} `;
+      return {
+        id: `skill:${normalized}`,
+        trigger: `/skill:${normalized}`,
+        label: `Skill /skill:${normalized}`,
+        category: "skill",
+        replacement: text,
+        cursorOffsetFromReplacementStart: text.length,
+      };
+    });
+    const harnessCandidates: Array<SilentTabCandidate> = harnessCommands.map((cmd) => {
+      const normalized = cmd.replace(/^\/+/, "");
+      const text = `/harness:${normalized} `;
+      return {
+        id: `harness:${normalized}`,
+        trigger: `/harness:${normalized}`,
+        label: `Harness /harness:${normalized}`,
+        category: "harness",
+        replacement: text,
+        cursorOffsetFromReplacementStart: text.length,
+      };
+    });
+
+    const colonIndex = rawQuery.indexOf(":");
+    let matches: ReadonlyArray<SilentTabCandidate>;
+
+    if (colonIndex !== -1) {
+      const ns = rawQuery.slice(0, colonIndex);
+      const itemQuery = rawQuery.slice(colonIndex + 1);
+      const pool =
+        ns === "snippet"
+          ? snippetCandidates
+          : ns === "skill"
+            ? skillCandidates
+            : ns === "harness"
+              ? harnessCandidates
+              : [];
+      const exact = pool.filter((c) => c.trigger.slice(colonIndex + 2).toLowerCase() === itemQuery);
+      matches =
+        exact.length === 1
+          ? exact
+          : pool.filter((c) =>
+              c.trigger
+                .slice(colonIndex + 2)
+                .toLowerCase()
+                .startsWith(itemQuery),
+            );
+    } else {
+      // Match namespaces (/sk -> /skill:, /sn -> /snippet:, /h -> /harness:) plus flat shorthand (/rs, /skill).
+      const namespaces: Array<SilentTabCandidate> = [
+        {
+          id: "ns:skill",
+          trigger: "/skill:",
+          label: "Skills (/skill:<name>)",
+          category: "namespace",
+          replacement: "/skill:",
+          cursorOffsetFromReplacementStart: "/skill:".length,
+        },
+        {
+          id: "ns:snippet",
+          trigger: "/snippet:",
+          label: "Snippets (/snippet:<trigger>)",
+          category: "namespace",
+          replacement: "/snippet:",
+          cursorOffsetFromReplacementStart: "/snippet:".length,
+        },
+        {
+          id: "ns:harness",
+          trigger: "/harness:",
+          label: "Harness commands (/harness:<cmd>)",
+          category: "namespace",
+          replacement: "/harness:",
+          cursorOffsetFromReplacementStart: "/harness:".length,
+        },
+      ];
+      const flatCandidates: Array<SilentTabCandidate> = [
+        ...snippets.map((snippet) => {
+          const expanded = expandTemplate(snippet.template);
+          return {
+            id: `snippet:${snippet.trigger}`,
+            trigger: `/${snippet.trigger}`,
+            label: snippet.label,
+            category: snippet.kind,
+            replacement: expanded.replacement,
+            cursorOffsetFromReplacementStart: expanded.cursorOffset,
+          };
+        }),
+        ...skills.map((skill) => {
+          const normalized = skill.replace(/^\/+/, "");
+          return {
+            id: `skill:${normalized}`,
+            trigger: `/${normalized}`,
+            label: `Skill /skill:${normalized}`,
+            category: "skill" as const,
+            replacement: `/skill:${normalized} `,
+            cursorOffsetFromReplacementStart: `/skill:${normalized} `.length,
+          };
+        }),
+      ];
+      const exactFlat = flatCandidates.filter((c) => c.trigger.slice(1).toLowerCase() === rawQuery);
+      if (exactFlat.length === 1) {
+        matches = exactFlat;
+      } else {
+        const nsMatches = namespaces.filter((n) => n.trigger.slice(1).startsWith(rawQuery));
+        const flatMatches = flatCandidates.filter((c) =>
+          c.trigger.slice(1).toLowerCase().startsWith(rawQuery),
+        );
+        matches = [...nsMatches, ...flatMatches];
+      }
+    }
+
+    if (matches.length === 0) return null;
+    if (matches.length === 1) {
+      const candidate = matches[0]!;
+      const applied = applySilentTabCandidate(ctx.text, tokenStart, cursor, candidate);
+      return {
+        kind: "expand",
+        rangeStart: tokenStart,
+        rangeEnd: cursor,
+        candidate,
+        ...applied,
+      };
+    }
+
+    return {
+      kind: "ambiguous",
+      rangeStart: tokenStart,
+      rangeEnd: cursor,
+      prefix: token,
+      candidates: matches,
+    };
+  }
+
+  if (sigil === "@") {
+    const isWhisper = token.endsWith("!");
+    const rawQuery = (isWhisper ? token.slice(1, -1) : token.slice(1)).toLowerCase();
+    if (!rawQuery) return null;
+
+    const agents = ctx.agents ?? [];
+    const candidates: Array<SilentTabCandidate> = agents
+      .filter((a) => a.handle.toLowerCase().startsWith(rawQuery))
+      .map((a) => {
+        const mention = `@${a.handle}${isWhisper ? "!" : ""} `;
+        return {
+          id: `agent:${a.handle}`,
+          trigger: `@${a.handle}${isWhisper ? "!" : ""}`,
+          label: a.displayName ? `${a.displayName} (@${a.handle})` : `@${a.handle}`,
+          category: "agent" as const,
+          replacement: mention,
+          cursorOffsetFromReplacementStart: mention.length,
+        };
+      });
+
+    if (candidates.length === 0) return null;
+    if (candidates.length === 1) {
+      const candidate = candidates[0]!;
+      const applied = applySilentTabCandidate(ctx.text, tokenStart, cursor, candidate);
+      return {
+        kind: "expand",
+        rangeStart: tokenStart,
+        rangeEnd: cursor,
+        candidate,
+        ...applied,
+      };
+    }
+
+    return {
+      kind: "ambiguous",
+      rangeStart: tokenStart,
+      rangeEnd: cursor,
+      prefix: token,
+      candidates,
+    };
+  }
+
+  return null;
+}
