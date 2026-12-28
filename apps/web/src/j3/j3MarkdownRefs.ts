@@ -18,7 +18,7 @@ const INLINE_CODE_URI_RE = new RegExp(
 
 /** Matches bare J3 URIs and active @pings outside code/links. */
 const BARE_TOKEN_RE = new RegExp(
-  `(^|[\\s([{'"])((?:${PLUGIN_REF_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY})|@([a-z0-9][a-z0-9_-]*)(!?))`,
+  `(^|[\\s([{"'*_>|])((?:${PLUGIN_REF_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY})|@([a-z0-9][a-z0-9_-]*)(!?))`,
   "gi",
 );
 
