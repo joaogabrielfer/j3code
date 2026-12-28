@@ -420,23 +420,26 @@ export const layer = Layer.effect(
 
         const id = `msg_${NodeCrypto.randomUUID().slice(0, 12)}`;
         const now = new Date().toISOString();
-        const maxRows = yield* sql<{ readonly max_seq: number | null }>`
-          SELECT MAX(seq) AS max_seq FROM j3_messages WHERE channel_id = ${input.channelId}
-        `.pipe(Effect.mapError(toOpError("Failed to compute message sequence")));
-        const nextSeq = (maxRows[0]?.max_seq ?? 0) + 1;
 
         yield* sql`
           INSERT INTO j3_messages (
             id, seq, channel_id, sender_kind, sender_id, body,
             delivery_mode, target_agent_ids_json, visible_to_json,
             broadcasted_at, hop_count, collapsed_into_ref, created_at
-          ) VALUES (
-            ${id}, ${nextSeq}, ${input.channelId}, ${senderKind}, ${senderId}, ${input.body},
+          )
+          SELECT
+            ${id}, COALESCE(MAX(seq), 0) + 1, ${input.channelId}, ${senderKind}, ${senderId}, ${input.body},
             ${deliveryMode}, ${JSON.stringify(targetAgentIds)},
             ${visibleTo ? JSON.stringify(visibleTo) : null},
             NULL, ${hopCount}, NULL, ${now}
-          )
+          FROM j3_messages
+          WHERE channel_id = ${input.channelId}
         `.pipe(Effect.mapError(toOpError("Failed to insert channel message")));
+
+        const seqRows = yield* sql<{ readonly seq: number }>`
+          SELECT seq FROM j3_messages WHERE id = ${id} LIMIT 1
+        `.pipe(Effect.mapError(toOpError("Failed to read inserted message sequence")));
+        const nextSeq = seqRows[0]?.seq ?? 1;
 
         yield* sql`
           UPDATE j3_channels SET updated_at = ${now} WHERE id = ${input.channelId}
@@ -462,7 +465,11 @@ export const layer = Layer.effect(
         }
 
         let escalatedToInbox = false;
-        if (senderKind === "agent" && wakeAgentIds.length > 0 && hopCount >= channel.maxAgentHops) {
+        if (
+          senderKind === "agent" &&
+          wakeAgentIds.some((agentId) => agentId !== "user") &&
+          hopCount >= channel.maxAgentHops
+        ) {
           wakeAgentIds = [];
           escalatedToInbox = true;
           yield* inbox.pingUserInbox({

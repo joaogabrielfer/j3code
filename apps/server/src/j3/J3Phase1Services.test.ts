@@ -1,0 +1,193 @@
+// oxlint-disable effecttsgo/global-date-in-effect effecttsgo/node-builtin-import unicorn/require-post-message-target-origin -- Pre-existing J3 Phase 1 test; incremental cleanup tracked separately.
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodePath from "node:path";
+import { describe, expect, it } from "@effect/vitest";
+import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import { layer as agentLayer } from "./AgentRegistryService.ts";
+import { ChannelOrchestratorService, layer as channelLayer } from "./ChannelOrchestratorService.ts";
+import { layer as inboxLayer } from "./InboxActivityService.ts";
+import { layerMemory } from "./persistence/J3Database.ts";
+import {
+  ScratchChannelService,
+  layer as scratchLayer,
+  resolvePromotedProjectPath,
+} from "./ScratchChannelService.ts";
+import {
+  USAGE_RESET_JITTER_MS,
+  UsageResetQueueService,
+  layer as queueLayer,
+} from "./UsageResetQueueService.ts";
+
+const testLayer = Layer.mergeAll(
+  scratchLayer.pipe(Layer.provide(layerMemory), Layer.provide(NodeFileSystem.layer)),
+  queueLayer.pipe(Layer.provide(layerMemory)),
+);
+const channelTestLayer = channelLayer.pipe(
+  Layer.provideMerge(
+    Layer.mergeAll(agentLayer, inboxLayer, scratchLayer).pipe(
+      Layer.provideMerge(layerMemory),
+      Layer.provide(NodeFileSystem.layer),
+    ),
+  ),
+);
+
+describe("ScratchChannelService", () => {
+  it.effect(
+    "creates, posts messages to, and promotes a scratch channel into defaultProjectsDirectory",
+    () =>
+      Effect.gen(function* () {
+        const scratch = yield* ScratchChannelService;
+        const tmpProjectsDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "j3-projects-"));
+
+        try {
+          const channel = yield* scratch.createScratchChannel({ title: "Quick auth fix" });
+          expect(channel.kind).toBe("scratch");
+          expect(channel.title).toBe("Quick auth fix");
+
+          const msg1 = yield* scratch.postMessage({
+            channelId: channel.id,
+            body: "Check token expiry bug",
+          });
+          const msg2 = yield* scratch.postMessage({
+            channelId: channel.id,
+            body: "Looks like UTC offset",
+          });
+          expect(msg1.seq).toBe(1);
+          expect(msg2.seq).toBe(2);
+
+          const listed = yield* scratch.listScratchChannels();
+          expect(listed.map((c) => c.id)).toContain(channel.id);
+
+          const promoted = yield* scratch.promoteScratchChannel(
+            { channelId: channel.id, projectPath: "auth-service", t3ThreadId: "thread_123" },
+            { defaultProjectsDirectory: tmpProjectsDir },
+          );
+          expect(promoted.channel.kind).toBe("direct");
+          expect(promoted.channel.t3ThreadId).toBe("thread_123");
+          expect(promoted.resolvedProjectPath).toBe(NodePath.join(tmpProjectsDir, "auth-service"));
+          expect(NodeFS.existsSync(promoted.resolvedProjectPath!)).toBe(true);
+
+          // Promoted channel should no longer appear in scratch list
+          const remaining = yield* scratch.listScratchChannels();
+          expect(remaining.map((c) => c.id)).not.toContain(channel.id);
+        } finally {
+          NodeFS.rmSync(tmpProjectsDir, { recursive: true, force: true });
+        }
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("allocates unique scratch message sequences under concurrent posts", () =>
+    Effect.gen(function* () {
+      const scratch = yield* ScratchChannelService;
+      const channel = yield* scratch.createScratchChannel({ title: "Race" });
+      const results = yield* Effect.all(
+        Array.from({ length: 10 }, (_, index) =>
+          scratch.postMessage({ channelId: channel.id, body: `message ${index}` }),
+        ),
+        { concurrency: "unbounded" },
+      );
+      expect(results.map((result) => result.seq).sort((a, b) => a - b)).toEqual(
+        Array.from({ length: 10 }, (_, index) => index + 1),
+      );
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("rejects posting to, promoting, and deleting non-scratch channels", () =>
+    Effect.gen(function* () {
+      const channels = yield* ChannelOrchestratorService;
+      const scratch = yield* ScratchChannelService;
+      const group = yield* channels.createChannel({ kind: "group", title: "real-room" });
+
+      const postExit = yield* Effect.exit(
+        scratch.postMessage({ channelId: group.id, body: "should fail" }),
+      );
+      expect(postExit._tag).toBe("Failure");
+
+      const promoteExit = yield* Effect.exit(
+        scratch.promoteScratchChannel({ channelId: group.id }),
+      );
+      expect(promoteExit._tag).toBe("Failure");
+
+      const deleteExit = yield* Effect.exit(scratch.deleteScratchChannel(group.id));
+      expect(deleteExit._tag).toBe("Failure");
+
+      const stillThere = yield* channels.getChannel(group.id);
+      expect(stillThere?.kind).toBe("group");
+    }).pipe(Effect.provide(channelTestLayer)),
+  );
+
+  it("resolves relative project names under defaultProjectsDirectory", () => {
+    expect(resolvePromotedProjectPath("my-app", "/home/user/projects")).toBe(
+      "/home/user/projects/my-app",
+    );
+    expect(resolvePromotedProjectPath("/abs/path/app", "/home/user/projects")).toBe(
+      "/abs/path/app",
+    );
+  });
+});
+
+describe("UsageResetQueueService", () => {
+  it.effect("applies +60s jitter, pauses on git HEAD drift, and backs off on retries", () =>
+    Effect.gen(function* () {
+      const queue = yield* UsageResetQueueService;
+      const baseNow = new Date("2026-12-26T10:00:00.000Z");
+      const resetAt = "2026-12-26T10:10:00.000Z";
+
+      const item = yield* queue.enqueue(
+        {
+          channelId: "chan_1",
+          providerInstanceId: "claude-default",
+          payloadJson: JSON.stringify({ text: "Continue refactor" }),
+          workspaceCwd: "/tmp/repo",
+          resetAt,
+        },
+        { now: baseNow, resolveGitHead: async () => "aaaa1111" },
+      );
+
+      expect(item.sendAfter).toBe(
+        new Date(Date.parse(resetAt) + USAGE_RESET_JITTER_MS).toISOString(),
+      );
+      expect(item.gitHeadSha).toBe("aaaa1111");
+
+      // Not due yet at resetAt exact (inside 60s jitter window)
+      const earlyDue = yield* queue.pollDueMessages({
+        now: new Date(resetAt),
+        resolveGitHead: async () => "aaaa1111",
+      });
+      expect(earlyDue).toHaveLength(0);
+
+      // Due after jitter, and HEAD matches -> returned as ready
+      const afterJitter = new Date(Date.parse(resetAt) + USAGE_RESET_JITTER_MS + 1_000);
+      const ready = yield* queue.pollDueMessages({
+        now: afterJitter,
+        resolveGitHead: async () => "aaaa1111",
+      });
+      expect(ready.map((r) => r.id)).toEqual([item.id]);
+
+      // Failure triggers exponential backoff retry
+      const retried = yield* queue.recordRetryFailure(item.id, "429 rate limited", afterJitter);
+      expect(retried.retryCount).toBe(1);
+      expect(retried.status).toBe("waiting");
+      expect(retried.sendAfter).toBe(
+        new Date(afterJitter.getTime() + USAGE_RESET_JITTER_MS).toISOString(),
+      );
+
+      // If git HEAD drifted before retry fires -> paused_drift
+      const afterBackoff = new Date(afterJitter.getTime() + USAGE_RESET_JITTER_MS + 1_000);
+      const driftedDue = yield* queue.pollDueMessages({
+        now: afterBackoff,
+        resolveGitHead: async () => "bbbb2222",
+      });
+      expect(driftedDue).toHaveLength(0);
+
+      const paused = yield* queue.list({ channelId: "chan_1", status: "paused_drift" });
+      expect(paused).toHaveLength(1);
+      expect(paused[0]?.lastError).toContain("aaaa111");
+      expect(paused[0]?.lastError).toContain("bbbb222");
+    }).pipe(Effect.provide(testLayer)),
+  );
+});

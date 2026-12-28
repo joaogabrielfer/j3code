@@ -447,6 +447,17 @@ const ChannelAddMember = writing(
     success: Ok,
   }),
 );
+const ChannelDelete = writing(
+  "Delete a room",
+  Tool.make("channel_delete", {
+    ...shared,
+    description:
+      "Delete a #room you are in, with its messages and shelf. Accepts a room id or #title.",
+    parameters: Schema.Struct({ room: TrimmedNonEmptyString }),
+    success: Ok,
+  }),
+  true,
+);
 const BotMake = writing(
   "Register a persistent bot",
   Tool.make("bot_make", {
@@ -588,6 +599,7 @@ export const J3Toolkit = Toolkit.make(
   ChannelBroadcastWhisper,
   ChannelCreate,
   ChannelAddMember,
+  ChannelDelete,
   BotMake,
   BotRemove,
   DistillToArtifact,

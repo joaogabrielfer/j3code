@@ -457,6 +457,14 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       return { ok: true as const };
     }).pipe(failing),
   ),
+  channel_delete: McpToolAccess.actsAsCaller(({ room }) =>
+    Effect.gen(function* () {
+      const ownThreadId = yield* callerId;
+      const found = yield* findRoom(ownThreadId, room);
+      yield* (yield* RoomService).deleteRoom(found.id);
+      return { ok: true as const };
+    }).pipe(failing),
+  ),
   bot_make: McpToolAccess.actsAsCaller(({ threadId }) =>
     Effect.gen(function* () {
       const targetId = threadId ? String(threadId) : yield* callerId;
@@ -491,8 +499,37 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   ),
   inbox_ping_user: McpToolAccess.actsAsCaller(({ summary }) =>
     Effect.gen(function* () {
-      const { threadId, channelId } = yield* place(undefined);
-      yield* (yield* InboxActivityService).pingUserInbox({ channelId, agentId: threadId, summary });
+      const threadId = yield* callerId;
+      const channels = yield* ChannelOrchestratorService;
+      const existing = (yield* channels.listChannels({ kind: "direct" })).find(
+        (channel) => channel.t3ThreadId === threadId,
+      );
+      const channel =
+        existing ??
+        (yield* channels.createChannel({
+          kind: "direct",
+          title: threadId,
+          t3ThreadId: threadId,
+          defaultAgentId: threadId,
+          agentIds: [threadId],
+        }));
+      if (existing) {
+        const members = yield* channels.listMembers(existing.id);
+        if (
+          !members.some((member) => member.memberKind === "agent" && member.memberId === threadId)
+        ) {
+          yield* channels.addMember({
+            channelId: existing.id,
+            memberKind: "agent",
+            memberId: threadId,
+          });
+        }
+      }
+      yield* (yield* InboxActivityService).pingUserInbox({
+        channelId: channel.id,
+        agentId: threadId,
+        summary,
+      });
       return { ok: true as const };
     }).pipe(failing),
   ),

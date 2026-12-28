@@ -25,10 +25,12 @@ import { AgentRegistryService, normalizeAgentHandle } from "./AgentRegistryServi
 import { ChannelOrchestratorService } from "./ChannelOrchestratorService.ts";
 import { InboxActivityService } from "./InboxActivityService.ts";
 import { J3Database } from "./persistence/J3Database.ts";
+import { RefGraphService } from "./RefGraphService.ts";
 import {
   isJ3RoomWorkerThread,
   registerJ3CrossDmPingHandler,
   registerJ3RoomWorkerThread,
+  setJ3ThreadContextPart,
   setJ3TurnContext,
   setRegisteredJ3Bot,
 } from "./threadContext.ts";
@@ -124,6 +126,7 @@ export const layer = Layer.effect(
     const agents = yield* AgentRegistryService;
     const channels = yield* ChannelOrchestratorService;
     const inbox = yield* InboxActivityService;
+    const refGraph = yield* RefGraphService;
     const threads = yield* ThreadManagementService.ThreadManagementService;
     const fork = yield* FiberSet.makeRuntime<never>();
     const thinking = new Map<string, Set<string>>();
@@ -245,6 +248,10 @@ export const layer = Layer.effect(
     }) {
       // Cancel any pending scheduled inbox check since this bot is waking now.
       checkTokens.delete(wakeKey(room.id, botId));
+      yield* sql`
+        DELETE FROM j3_scheduled_checks
+        WHERE channel_id = ${room.id} AND agent_id = ${botId}
+      `.pipe(Effect.ignore({ log: true }));
       const shell = yield* readShell(botId);
       if (shell === null) {
         return yield* new J3OperationError({ message: "This bot's thread no longer exists." });
@@ -271,6 +278,10 @@ export const layer = Layer.effect(
         ),
       ].join("\n\n");
       const target = { projectId: workerShell.projectId, threadId: workerShell.id };
+      const roomToc = yield* refGraph
+        .buildWorkingSetToc(room.id)
+        .pipe(Effect.orElseSucceed(() => ""));
+      setJ3ThreadContextPart(String(workerShell.id), "working_set", roomToc);
       const wakeStartedAt = DateTime.formatIso(yield* DateTime.now);
       const sent = yield* threads
         .sendToThread({
@@ -376,26 +387,18 @@ export const layer = Layer.effect(
       return result;
     });
 
-    const scheduleCheckInbox: RoomService["Service"]["scheduleCheckInbox"] = Effect.fn(
-      "RoomService.scheduleCheckInbox",
-    )(function* ({ channelId, agentId, afterSeconds, reason }) {
-      const clampedSeconds = Math.min(86_400, Math.max(5, Math.floor(afterSeconds)));
-      const now = yield* DateTime.now;
-      const nowIso = DateTime.formatIso(now);
-      const dueAt = DateTime.formatIso(DateTime.add(now, { seconds: clampedSeconds }));
-      yield* sql`
-        INSERT INTO j3_scheduled_checks (channel_id, agent_id, due_at, reason, created_at)
-        VALUES (${channelId}, ${agentId}, ${dueAt}, ${reason ?? null}, ${nowIso})
-        ON CONFLICT(channel_id, agent_id) DO UPDATE SET
-          due_at = excluded.due_at,
-          reason = excluded.reason,
-          created_at = excluded.created_at
-      `.pipe(Effect.mapError(toOpError("Failed to schedule inbox check")));
+    const armScheduledCheck = (input: {
+      readonly channelId: string;
+      readonly agentId: string;
+      readonly dueAt: string;
+      readonly delayMs: number;
+    }): { readonly dueAt: string } => {
+      const { channelId, agentId, dueAt, delayMs } = input;
       const key = wakeKey(channelId, agentId);
       const token = NodeCrypto.randomUUID();
       checkTokens.set(key, token);
       fork(
-        Effect.sleep(Duration.seconds(clampedSeconds)).pipe(
+        Effect.sleep(Duration.millis(Math.max(0, Math.floor(delayMs)))).pipe(
           Effect.andThen(
             Effect.gen(function* () {
               if (checkTokens.get(key) !== token) return;
@@ -415,7 +418,53 @@ export const layer = Layer.effect(
         ),
       );
       return { dueAt };
+    };
+
+    const scheduleCheckInbox: RoomService["Service"]["scheduleCheckInbox"] = Effect.fn(
+      "RoomService.scheduleCheckInbox",
+    )(function* ({ channelId, agentId, afterSeconds, reason }) {
+      const clampedSeconds = Math.min(86_400, Math.max(5, Math.floor(afterSeconds)));
+      const now = yield* DateTime.now;
+      const nowIso = DateTime.formatIso(now);
+      const dueAt = DateTime.formatIso(DateTime.add(now, { seconds: clampedSeconds }));
+      yield* Effect.gen(function* () {
+        yield* sql`
+          DELETE FROM j3_scheduled_checks
+          WHERE channel_id = ${channelId} AND agent_id = ${agentId}
+        `;
+        yield* sql`
+          INSERT INTO j3_scheduled_checks (channel_id, agent_id, due_at, reason, created_at)
+          VALUES (${channelId}, ${agentId}, ${dueAt}, ${reason ?? null}, ${nowIso})
+        `;
+      }).pipe(sql.withTransaction, Effect.mapError(toOpError("Failed to schedule inbox check")));
+      return armScheduledCheck({
+        channelId,
+        agentId,
+        dueAt,
+        delayMs: clampedSeconds * 1000,
+      });
     });
+
+    // Reload checks persisted before a restart. Fired, cancelled and superseded rows are removed,
+    // so every remaining row is pending.
+    const pendingChecks = yield* sql<{
+      readonly channel_id: string;
+      readonly agent_id: string;
+      readonly due_at: string;
+    }>`
+      SELECT channel_id, agent_id, due_at FROM j3_scheduled_checks
+    `.pipe(Effect.orElseSucceed(() => []));
+    const reloadedAtMs = DateTime.toEpochMillis(yield* DateTime.now);
+    for (const row of pendingChecks) {
+      const dueMs = Date.parse(row.due_at);
+      const delayMs = Number.isFinite(dueMs) ? Math.max(0, dueMs - reloadedAtMs) : 0;
+      armScheduledCheck({
+        channelId: row.channel_id,
+        agentId: row.agent_id,
+        dueAt: row.due_at,
+        delayMs,
+      });
+    }
 
     const makeBot = Effect.fn("RoomService.makeBot")(function* (threadId: string) {
       const existing = (yield* agents.listAgents()).find((agent) => agent.id === threadId);
@@ -448,8 +497,12 @@ export const layer = Layer.effect(
         sql`DELETE FROM j3_channel_members WHERE channel_id = ${channelId}`,
         sql`DELETE FROM j3_channel_working_set WHERE channel_id = ${channelId}`,
         sql`DELETE FROM j3_inbox_items WHERE channel_id = ${channelId}`,
+        sql`DELETE FROM j3_scheduled_checks WHERE channel_id = ${channelId}`,
         sql`DELETE FROM j3_channels WHERE id = ${channelId}`,
       ]).pipe(sql.withTransaction, Effect.mapError(toOpError("Failed to delete the room")));
+      for (const key of checkTokens.keys()) {
+        if (key.startsWith(`${channelId}:`)) checkTokens.delete(key);
+      }
     });
 
     const setThreadPolicy = Effect.fn("RoomService.setThreadPolicy")(function* (
@@ -476,12 +529,33 @@ export const layer = Layer.effect(
       ]);
       const rooms = all.filter((channel) => channel.kind === "group");
       const members = yield* Effect.forEach(rooms, (room) => channels.listMembers(room.id));
+      const memberBotIds = [
+        ...new Set(
+          members.flatMap((list) =>
+            list.filter((member) => member.memberKind === "agent").map((member) => member.memberId),
+          ),
+        ),
+      ];
+      const inactiveBotIds = new Set(
+        (yield* Effect.forEach(memberBotIds, (botId) =>
+          readShell(botId).pipe(
+            Effect.map((shell) => ({
+              botId,
+              inactive: shell === null || shell.archivedAt !== null,
+            })),
+          ),
+        ))
+          .filter((entry) => entry.inactive)
+          .map((entry) => entry.botId),
+      );
       return {
         bots,
         rooms: rooms.map((channel, index) => ({
           channel,
           botIds: (members[index] ?? [])
-            .filter((member) => member.memberKind === "agent")
+            .filter(
+              (member) => member.memberKind === "agent" && !inactiveBotIds.has(member.memberId),
+            )
             .map((member) => member.memberId),
           thinkingBotIds: [...(thinking.get(channel.id) ?? [])],
         })),
