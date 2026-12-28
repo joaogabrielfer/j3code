@@ -1,0 +1,309 @@
+/* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
+import { type ScopedThreadRef, ThreadId } from "@t3tools/contracts";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { Link } from "@tanstack/react-router";
+import { useState } from "react";
+import {
+  ArrowLeftIcon,
+  ChevronRightIcon,
+  HashIcon,
+  PencilIcon,
+  PlusIcon,
+  RobotIcon,
+  Trash2Icon,
+  UserIcon,
+  UsersIcon,
+} from "~/classicIcons";
+import { ProjectFavicon } from "~/components/ProjectFavicon";
+import {
+  THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+  THREAD_DETAILS_PANEL_ICON_CLASS,
+  THREAD_DETAILS_PANEL_LABEL_CLASS,
+  THREAD_DETAILS_PANEL_META_ACTION_CLASS,
+  THREAD_DETAILS_PANEL_ROW_CLASS,
+  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+} from "~/components/chat/threadDetailsPanelStyles";
+import { ScrollArea } from "~/components/ui/scroll-area";
+import { cn } from "~/lib/utils";
+import { readProject, readThreadShell } from "~/state/entities";
+import { buildThreadRouteParams } from "~/threadRoutes";
+import { j3Api } from "../j3Api";
+import { runJ3, useJ3Workspace } from "../j3Store";
+import { roomName } from "../roomName";
+import { SharedMediaSubmenu, SharedMediaSummaryRows } from "../SharedMediaSection";
+import { useBotHandle } from "../useBots";
+
+type RoomEntry = ReturnType<typeof useJ3Workspace.getState>["workspace"]["rooms"][number];
+type RoomSubView = "root" | "members" | "media";
+
+/**
+ * Floating room details & config card styled with the exact same
+ * [data-thread-details-card] + [data-details-stack] charcoal surface as ThreadDetailsPanel.
+ */
+export function RoomConfigCard(props: {
+  readonly room: RoomEntry;
+  readonly panelRef: ScopedThreadRef;
+  readonly onRename: () => void;
+  readonly onDelete: () => void;
+}) {
+  const { room, panelRef } = props;
+  const { channel } = room;
+  const bots = useJ3Workspace((state) => state.workspace.bots);
+  const botName = useBotHandle();
+  const [nav, setNav] = useState<{
+    readonly view: RoomSubView;
+    readonly dir: "forward" | "back" | null;
+  }>({ view: "root", dir: null });
+
+  const go = (view: RoomSubView, dir: "forward" | "back") => setNav({ view, dir });
+
+  const memberSet = new Set(room.botIds);
+  const addableBots = bots.filter((bot) => !memberSet.has(bot.id));
+
+  const addMember = async (botId: string) => {
+    await runJ3("Could not add agent to room", () =>
+      j3Api.addChannelMember({
+        channelId: channel.id,
+        memberKind: "agent",
+        memberId: botId,
+      }),
+    );
+  };
+
+  const projectForBot = (botId: string) => {
+    const shell = readThreadShell(scopeThreadRef(panelRef.environmentId, ThreadId.make(botId)));
+    if (!shell) return null;
+    const project = readProject(scopeProjectRef(shell.environmentId, shell.projectId));
+    return project && !project.isScratch ? project : null;
+  };
+
+  return (
+    <aside
+      data-thread-details-panel="inline"
+      className="absolute top-12 right-3 z-20 w-72 max-h-[calc(100%-4rem)]"
+    >
+      <div
+        data-thread-details-card
+        data-j3-card-swap=""
+        className="isolate contain-paint grid max-h-full grid-rows-[minmax(0,1fr)] overflow-hidden rounded-2xl shadow-lg"
+      >
+        <ScrollArea scrollFade className="min-h-0">
+          {nav.view === "media" ? (
+            <SharedMediaSubmenu
+              channelId={channel.id}
+              panelRef={panelRef}
+              onBack={() => go("root", "back")}
+            />
+          ) : nav.view === "members" ? (
+            <div className="flex flex-col" data-details-stack data-j3-drill="forward">
+              <section data-workspace-tray className="flex flex-col">
+                <div data-workspace-rows>
+                  <div data-thread-details-block>
+                    <button
+                      type="button"
+                      onClick={() => go("root", "back")}
+                      className={cn(
+                        THREAD_DETAILS_PANEL_ROW_CLASS,
+                        "flex cursor-pointer items-center gap-2",
+                      )}
+                    >
+                      <ArrowLeftIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                      <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Add agent to room</span>
+                    </button>
+                  </div>
+                </div>
+                <div data-workspace-rows>
+                  <div data-thread-details-block>
+                    {addableBots.length === 0 ? (
+                      <div
+                        className={cn(
+                          "flex h-8 items-center text-xs text-muted-foreground",
+                          THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                        )}
+                      >
+                        Every agent is already in this room
+                      </div>
+                    ) : (
+                      addableBots.map((bot) => {
+                        const project = projectForBot(bot.id);
+                        return (
+                          <button
+                            key={bot.id}
+                            type="button"
+                            onClick={() => void addMember(bot.id)}
+                            className={cn(
+                              THREAD_DETAILS_PANEL_ROW_CLASS,
+                              "flex cursor-pointer items-center justify-between",
+                            )}
+                          >
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              {project ? (
+                                <ProjectFavicon project={project} className="size-3.5 shrink-0" />
+                              ) : (
+                                <RobotIcon
+                                  aria-hidden
+                                  className={THREAD_DETAILS_PANEL_ICON_CLASS}
+                                />
+                              )}
+                              <span className="truncate text-inbox-title font-medium text-foreground/85">
+                                @{bot.name}
+                              </span>
+                            </span>
+                            <PlusIcon
+                              aria-hidden
+                              className="ms-auto size-3.5 text-muted-foreground"
+                            />
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+              </section>
+            </div>
+          ) : (
+            <div className="flex flex-col" data-details-stack data-j3-drill={nav.dir ?? undefined}>
+              <section data-workspace-tray className="flex flex-col">
+                {/* Room identity */}
+                <div data-workspace-rows>
+                  <div data-thread-details-block>
+                    <div
+                      className={cn(
+                        "flex h-8 min-w-0 items-center justify-between",
+                        THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <HashIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                        <span
+                          className={cn(
+                            "truncate text-inbox-title font-medium text-foreground/90",
+                            THREAD_DETAILS_PANEL_LABEL_CLASS,
+                          )}
+                        >
+                          {roomName(channel.title)}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={props.onRename}
+                        aria-label="Rename room"
+                        className={cn(
+                          "inline-flex shrink-0 cursor-pointer items-center",
+                          THREAD_DETAILS_PANEL_META_ACTION_CLASS,
+                        )}
+                      >
+                        <PencilIcon className="size-3" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Members */}
+                <div data-workspace-rows>
+                  <div data-thread-details-block>
+                    <div className="flex items-center justify-between px-2.5 pt-1 pb-0.5">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                        <UsersIcon aria-hidden className="size-3.5" />
+                        Members · {room.botIds.length + 1}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => go("members", "forward")}
+                        className={cn(
+                          "inline-flex cursor-pointer items-center gap-0.5",
+                          THREAD_DETAILS_PANEL_META_ACTION_CLASS,
+                        )}
+                      >
+                        <PlusIcon className="size-3" />
+                        Add
+                      </button>
+                    </div>
+                    <div
+                      className={cn(
+                        "flex h-8 min-w-0 items-center justify-between",
+                        THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <UserIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                        <span className="truncate text-inbox-title font-medium text-foreground/85">
+                          You
+                        </span>
+                      </span>
+                      <span className="text-2xs text-muted-foreground">Owner</span>
+                    </div>
+                    {room.botIds.map((id) => {
+                      const project = projectForBot(id);
+                      const isThinking = room.thinkingBotIds.includes(id);
+                      return (
+                        <Link
+                          key={id}
+                          to="/$environmentId/$threadId"
+                          params={buildThreadRouteParams({
+                            environmentId: panelRef.environmentId,
+                            threadId: ThreadId.make(id),
+                          })}
+                          className={cn(
+                            THREAD_DETAILS_PANEL_ROW_CLASS,
+                            "flex items-center justify-between",
+                          )}
+                        >
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            {project ? (
+                              <ProjectFavicon project={project} className="size-3.5 shrink-0" />
+                            ) : (
+                              <RobotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                            )}
+                            <span className="truncate text-inbox-title font-medium text-foreground/85">
+                              @{botName(id)}
+                            </span>
+                          </span>
+                          <span className="ms-auto flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
+                            {isThinking ? <span>Working</span> : null}
+                            <ChevronRightIcon
+                              aria-hidden
+                              className={THREAD_DETAILS_PANEL_CHEVRON_CLASS}
+                            />
+                          </span>
+                        </Link>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Media & shared (replaces top ShelfBar) */}
+                <div data-workspace-rows>
+                  <div data-thread-details-block>
+                    <SharedMediaSummaryRows
+                      channelId={channel.id}
+                      panelRef={panelRef}
+                      onOpenAll={() => go("media", "forward")}
+                    />
+                  </div>
+                </div>
+
+                {/* Room actions */}
+                <div data-workspace-rows>
+                  <div data-thread-details-block>
+                    <button
+                      type="button"
+                      onClick={props.onDelete}
+                      className={cn(
+                        THREAD_DETAILS_PANEL_ROW_CLASS,
+                        "flex cursor-pointer items-center gap-2.5 text-destructive/85 hover:text-destructive",
+                      )}
+                    >
+                      <Trash2Icon aria-hidden className="size-4 shrink-0" />
+                      <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Delete room</span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+            </div>
+          )}
+        </ScrollArea>
+      </div>
+    </aside>
+  );
+}

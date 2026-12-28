@@ -20,8 +20,15 @@ const keyOf = (thread: Pick<Thread, "environmentId">, id: string) =>
 const parentIdOf = (thread: Thread) =>
   thread.forkedFrom?.type === "run" ? thread.forkedFrom.threadId : thread.lineage.parentThreadId;
 
+const ROOM_WORKER_TITLE_RE = /^#[^\n]+\s·\s@/;
+
+/** Room worker side-chats (#room · @bot) are internal execution threads and stay out of the sidebar. */
+export const isRoomWorkerThread = (thread: Thread) =>
+  thread.lineage.sideChat === true && ROOM_WORKER_TITLE_RE.test(thread.title);
+
 export const isInnerThread = (thread: Thread) =>
   thread.lineage.workflowStep !== true &&
+  !isRoomWorkerThread(thread) &&
   (thread.lineage.relationshipToParent === "subagent" || thread.lineage.sideChat === true);
 
 /**

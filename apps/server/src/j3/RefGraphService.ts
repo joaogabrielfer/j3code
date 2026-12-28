@@ -28,6 +28,7 @@ export interface RefGraphServiceShape {
     channelId: string,
   ) => Effect.Effect<ReadonlyArray<J3WorkingSetItem>, J3OperationError>;
   readonly compileWorkingSetToc: (channelId: string) => Effect.Effect<string, J3OperationError>;
+  readonly buildWorkingSetToc: (channelId: string) => Effect.Effect<string, J3OperationError>;
   readonly addLink: (input: J3EntityLinkInput) => Effect.Effect<J3EntityLink, J3OperationError>;
   readonly removeLink: (
     fromUri: string,
@@ -223,19 +224,23 @@ export const layer = Layer.effect(
       return lines.join("\n");
     });
 
+    const buildWorkingSetToc: RefGraphServiceShape["buildWorkingSetToc"] = Effect.fn(
+      "RefGraphService.buildWorkingSetToc",
+    )(function* (channelId) {
+      const items = yield* listWorkingSet(channelId);
+      if (items.length === 0) return "";
+      const toc = yield* compileWorkingSetToc(channelId);
+      return `<working_set>\n${toc}\n</working_set>`;
+    });
+
     const syncThreadWorkingSet = Effect.fn("RefGraphService.syncThreadWorkingSet")(function* (
       channelId: string,
     ) {
       if (!channelId.startsWith(THREAD_CHANNEL_PREFIX)) return;
       const threadId = channelId.slice(THREAD_CHANNEL_PREFIX.length);
       if (threadId === "") return;
-      const items = yield* listWorkingSet(channelId);
-      if (items.length === 0) {
-        setJ3ThreadContextPart(threadId, "working_set", "");
-        return;
-      }
-      const toc = yield* compileWorkingSetToc(channelId);
-      setJ3ThreadContextPart(threadId, "working_set", `<working_set>\n${toc}\n</working_set>`);
+      const toc = yield* buildWorkingSetToc(channelId);
+      setJ3ThreadContextPart(threadId, "working_set", toc);
     });
 
     const addLink: RefGraphServiceShape["addLink"] = Effect.fn("RefGraphService.addLink")(
@@ -301,6 +306,7 @@ export const layer = Layer.effect(
       unpinFromWorkingSet,
       listWorkingSet,
       compileWorkingSetToc,
+      buildWorkingSetToc,
       addLink,
       removeLink,
       getBacklinks,

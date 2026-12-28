@@ -2,26 +2,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { J3ChannelMessage, ScopedThreadRef } from "@t3tools/contracts";
 import { ThreadId } from "@t3tools/contracts";
-import { Link, useNavigate } from "@tanstack/react-router";
+import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
-import {
-  AtSignIcon,
-  EyeOffIcon,
-  HashIcon,
-  MoreHorizontalIcon,
-  PanelRightIcon,
-  PencilIcon,
-  Trash2Icon,
-  UsersIcon,
-} from "~/classicIcons";
+import { EyeOffIcon, HashIcon, PanelRightIcon, SquareMenuIcon } from "~/classicIcons";
 import { ChatRightPanel } from "../../components/chat/ChatRightPanel";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { RelativeTime } from "../../components/RelativeTime";
 import { InboxRowMark } from "../../components/sidebar/SidebarThreadRow";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../../components/ui/menu";
 import { SidebarInset } from "../../components/ui/sidebar";
 import { Toggle } from "../../components/ui/toggle";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
@@ -34,16 +24,15 @@ import {
 } from "../../rightPanelStore";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { buildThreadRouteParams } from "../../threadRoutes";
 import { j3Api } from "../j3Api";
 import { runJ3, useJ3Workspace } from "../j3Store";
 import { J3PluginSurface } from "../plugins/J3PluginSurface";
-import { ShelfBar } from "../ShelfBar";
 import { roomName } from "../roomName";
 import { useBotHandle } from "../useBots";
 import { useJ3Query } from "../useJ3Query";
 import { BotAvatar } from "./BotAvatar";
 import { RoomComposer } from "./RoomComposer";
+import { RoomConfigCard } from "./RoomConfigCard";
 
 const IDLE_MS = 5_000;
 const BUSY_MS = 1_500;
@@ -87,6 +76,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
   const navigate = useNavigate();
   const [layoutElement, setLayoutElement] = useState<HTMLElement | null>(null);
   const [renaming, setRenaming] = useState(false);
+  const [configOpen, setConfigOpen] = useState(false);
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, panelRef),
   );
@@ -129,7 +119,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
       <div ref={setLayoutElement} className="flex min-h-0 min-w-0 flex-1">
         <div
           className={cn(
-            "flex min-h-0 min-w-0 flex-col bg-background",
+            "relative flex min-h-0 min-w-0 flex-col bg-background",
             panel.isOpen && panel.maximized ? "w-0 flex-none overflow-hidden" : "flex-1",
           )}
         >
@@ -159,48 +149,15 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               <h1 className="min-w-0 truncate text-sm font-medium">{roomName(channel.title)}</h1>
             )}
             <div className="ms-auto flex items-center gap-1 [-webkit-app-region:no-drag]">
-              <Menu>
-                <MenuTrigger render={<Button size="xs" variant="ghost-muted" />}>
-                  <UsersIcon />
-                  {room.botIds.length}
-                </MenuTrigger>
-                <MenuPopup align="end">
-                  {room.botIds.map((id) => (
-                    <MenuItem
-                      key={id}
-                      render={
-                        <Link
-                          to="/$environmentId/$threadId"
-                          params={buildThreadRouteParams({
-                            environmentId: panelRef.environmentId,
-                            threadId: ThreadId.make(id),
-                          })}
-                        />
-                      }
-                    >
-                      <AtSignIcon />
-                      {botName(id)}
-                    </MenuItem>
-                  ))}
-                </MenuPopup>
-              </Menu>
-              <Menu>
-                <MenuTrigger
-                  render={<Button size="icon-xs" variant="ghost-muted" aria-label="Room actions" />}
-                >
-                  <MoreHorizontalIcon />
-                </MenuTrigger>
-                <MenuPopup align="end">
-                  <MenuItem onClick={() => setRenaming(true)}>
-                    <PencilIcon />
-                    Rename
-                  </MenuItem>
-                  <MenuItem variant="destructive" onClick={() => void remove()}>
-                    <Trash2Icon />
-                    Delete room and its messages
-                  </MenuItem>
-                </MenuPopup>
-              </Menu>
+              <Toggle
+                size="sm"
+                variant="ghost"
+                pressed={configOpen}
+                aria-label="Toggle room details"
+                onPressedChange={() => setConfigOpen((open) => !open)}
+              >
+                <SquareMenuIcon className="size-4" />
+              </Toggle>
               <Toggle
                 size="sm"
                 variant="ghost"
@@ -216,7 +173,20 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               </Toggle>
             </div>
           </WorkspacePageHeader>
-          <ShelfBar channelId={channel.id} panelRef={panelRef} />
+          {configOpen ? (
+            <RoomConfigCard
+              room={room}
+              panelRef={panelRef}
+              onRename={() => {
+                setConfigOpen(false);
+                setRenaming(true);
+              }}
+              onDelete={() => {
+                setConfigOpen(false);
+                void remove();
+              }}
+            />
+          ) : null}
           <Messages
             messages={messages.data ?? []}
             loading={messages.loading}

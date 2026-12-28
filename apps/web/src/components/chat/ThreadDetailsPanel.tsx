@@ -215,7 +215,9 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
       {(density) => {
         if (threadDetailsTab === "agent") {
           return (
-            <AgentConfigCardBody environmentId={props.environmentId} threadId={props.threadId} />
+            <div key="agent" data-j3-card-swap="">
+              <AgentConfigCardBody environmentId={props.environmentId} threadId={props.threadId} />
+            </div>
           );
         }
         // Keep every enabled section reachable through the card when space is tight.
@@ -388,7 +390,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           ) : null,
         };
         return (
-          <>
+          <div key="details" data-j3-card-swap="">
             <div className="group/details-items">
               <ThreadDetailsBlocks
                 order={order}
@@ -438,7 +440,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                 <ThreadDetailsItemsMenuItems />
               </MenuPopup>
             </Menu>
-          </>
+          </div>
         );
       }}
     </ThreadDetailsCard>

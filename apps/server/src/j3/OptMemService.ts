@@ -535,16 +535,29 @@ export const layer = Layer.effect(
           });
         }
 
-        const markedRows = yield* sql<{ readonly lo: number }>`
-          UPDATE j3_optmem_nodes
-          SET stale = 1, updated_at = ${DateTime.formatIso(yield* DateTime.now)}
+        const deletedRows = yield* sql<{ readonly id: number }>`
+          DELETE FROM j3_optmem_entries
+          WHERE tree_id = ${input.treeId}
+            AND idx >= ${input.lo}
+            AND idx <= ${input.hi}
+          RETURNING id
+        `.pipe(Effect.mapError(toOpError("Failed to forget OptMem entries")));
+
+        yield* sql`
+          DELETE FROM j3_optmem_fts
+          WHERE tree_id = ${input.treeId}
+            AND idx >= ${input.lo}
+            AND idx <= ${input.hi}
+        `.pipe(Effect.mapError(toOpError("Failed to forget OptMem search index")));
+
+        yield* sql`
+          DELETE FROM j3_optmem_nodes
           WHERE tree_id = ${input.treeId}
             AND lo <= ${input.hi}
             AND hi >= ${input.lo}
-          RETURNING lo
         `.pipe(Effect.mapError(toOpError("Failed to forget OptMem summaries")));
 
-        return markedRows.length;
+        return deletedRows.length;
       },
     );
 

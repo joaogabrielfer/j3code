@@ -3,6 +3,7 @@ import {
   DEFAULT_J3_DELEGATION_POLICY,
   type EnvironmentId,
   type J3DelegationPolicy,
+  type J3DmDeliveryMode,
   type J3IsolationDefault,
   type J3OversightStance,
   type J3SiblingPolicy,
@@ -15,10 +16,14 @@ import { useAtomValue } from "@effect/atom-react";
 import { useMessages } from "gt-react";
 import { useState } from "react";
 import {
+  ArrowLeftIcon,
+  BrainIcon,
   CalendarClockIcon,
   CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
+  ClockIcon,
+  FileTextIcon,
   FolderGit2Icon,
   GitForkIcon,
   LayersIcon,
@@ -29,7 +34,6 @@ import {
   UsersIcon,
 } from "~/classicIcons";
 import { scheduleLabel } from "~/components/settings/scheduledTasksSettings.logic";
-import { ThreadDetailsSection } from "~/components/chat/ThreadDetailsSection";
 import {
   THREAD_DETAILS_PANEL_CHEVRON_CLASS,
   THREAD_DETAILS_PANEL_ICON_CLASS,
@@ -40,61 +44,47 @@ import {
 } from "~/components/chat/threadDetailsPanelStyles";
 import { Button } from "~/components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
-import { Popover, PopoverPopup, PopoverTrigger } from "~/components/ui/popover";
 import { Switch } from "~/components/ui/switch";
 import { useClientSettings } from "~/hooks/useSettings";
 import { cn } from "~/lib/utils";
+import { useRightPanelStore } from "~/rightPanelStore";
 import { useThreadShell } from "~/state/entities";
 import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { j3Api } from "./j3Api";
-import { parsePolicy, runJ3, useJ3Workspace } from "./j3Store";
+import { memoryTreeOf, parsePolicy, runJ3, threadChannelId, useJ3Workspace } from "./j3Store";
+import { SharedMediaSubmenu, SharedMediaSummaryRows } from "./SharedMediaSection";
+import { useJ3Query } from "./useJ3Query";
 
-const EFFORT_PRESETS = [
-  {
-    id: "solo",
-    label: "Solo",
-    icon: UserIcon,
-    patch: { swarmEffort: "solo", mode: "off", maxParallel: 1, siblingPolicy: "off" },
-  },
-  {
-    id: "light",
-    label: "Light",
-    icon: GitForkIcon,
-    patch: { swarmEffort: "light", mode: "subchats", maxParallel: 2 },
-  },
-  {
-    id: "balanced",
-    label: "Balanced",
-    icon: UsersIcon,
-    patch: { swarmEffort: "balanced", mode: "subchats_and_siblings", maxParallel: 5 },
-  },
-  {
-    id: "deep",
-    label: "Deep",
-    icon: LayersIcon,
-    patch: { swarmEffort: "deep", mode: "subchats_and_siblings", maxParallel: 8 },
-  },
-] as const satisfies ReadonlyArray<{
+type AgentSubView = "root" | "swarm" | "models" | "instructions" | "media";
+
+const EFFORT_PRESETS: ReadonlyArray<{
   readonly id: J3SwarmEffort;
   readonly label: string;
+  readonly hint: string;
   readonly icon: typeof UserIcon;
-  readonly patch: Partial<J3DelegationPolicy>;
-}>;
+}> = [
+  { id: "solo", label: "Solo", hint: "Never", icon: UserIcon },
+  { id: "light", label: "Light", hint: "Rarely", icon: GitForkIcon },
+  { id: "balanced", label: "Balanced", hint: "As needed", icon: UsersIcon },
+  { id: "deep", label: "Deep", hint: "Eagerly", icon: LayersIcon },
+];
 
 function resolveEffort(policy: J3DelegationPolicy): J3SwarmEffort {
   if (policy.swarmEffort) return policy.swarmEffort;
   if (policy.mode === "off") return "solo";
-  if (policy.maxParallel <= 2) return "light";
-  if (policy.maxParallel >= 8) return "deep";
   return "balanced";
 }
 
+function effortLabel(effort: J3SwarmEffort): string {
+  return EFFORT_PRESETS.find((entry) => entry.id === effort)?.label ?? "Balanced";
+}
+
 /**
- * Agent configuration menu rendered inside ThreadDetailsCard with the exact same
- * section dividers, row rhythm, right-aligned metadata values, and bar styling
- * as the Thread Details hamburger menu.
+ * Agent configuration menu rendered inside ThreadDetailsCard using the exact
+ * [data-details-stack] / [data-workspace-tray] / [data-workspace-rows] structure
+ * so its surface color, borders, dividers, and density match ThreadDetailsPanel 1:1.
  */
 export function AgentConfigCardBody(props: {
   readonly environmentId: EnvironmentId;
@@ -102,6 +92,8 @@ export function AgentConfigCardBody(props: {
 }) {
   const { environmentId, threadId } = props;
   const threadRef = scopeThreadRef(environmentId, threadId);
+  const channelId = threadChannelId(threadId);
+  const treeId = memoryTreeOf(channelId);
   const thread = useThreadShell(threadRef);
   const bot = useJ3Workspace((state) =>
     state.workspace.bots.find((entry) => entry.id === threadId),
@@ -111,10 +103,28 @@ export function AgentConfigCardBody(props: {
   );
   const policy = parsePolicy(rawPolicy) ?? DEFAULT_J3_DELEGATION_POLICY;
   const effort = resolveEffort(policy);
+  const dmDelivery: J3DmDeliveryMode = policy.dmDelivery ?? "wake";
+
+  const [nav, setNav] = useState<{
+    readonly view: AgentSubView;
+    readonly dir: "forward" | "back" | null;
+  }>({ view: "root", dir: null });
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [draftInstructions, setDraftInstructions] = useState<string | null>(null);
+  const [savingInstructions, setSavingInstructions] = useState(false);
+  const [napping, setNapping] = useState(false);
+
+  const go = (view: AgentSubView, dir: "forward" | "back") => setNav({ view, dir });
 
   const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId)) ?? [];
   const enabledProviders = providers.filter(
     (provider) => provider.enabled && provider.models.length > 0,
+  );
+
+  const memoryQuery = useJ3Query(
+    `mem-count:${treeId}`,
+    () => j3Api.optMemWake(treeId, 1).catch(() => null),
+    { visible: true },
   );
 
   const canOperateTasks = useAtomValue(
@@ -133,12 +143,33 @@ export function AgentConfigCardBody(props: {
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const messages = useMessages();
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
 
   const boundTasks = (tasksQuery.data?.tasks ?? []).filter((task) => task.threadId === threadId);
 
   const savePolicy = (next: J3DelegationPolicy) =>
     void runJ3("Could not update agent config", () => j3Api.setThreadPolicy(threadId, next));
+
+  /** Effort controls ONLY how readily the agent spawns subagents; never overwrites maxParallel. */
+  const setEffort = (nextEffort: J3SwarmEffort) => {
+    const nextMode =
+      nextEffort === "solo"
+        ? "off"
+        : policy.siblingPolicy === "off"
+          ? "subchats"
+          : "subchats_and_siblings";
+    savePolicy({
+      ...policy,
+      swarmEffort: nextEffort,
+      mode: nextMode,
+    });
+  };
+
+  const toggleDmDelivery = () => {
+    savePolicy({
+      ...policy,
+      dmDelivery: dmDelivery === "wake" ? "buffer" : "wake",
+    });
+  };
 
   const toggleAllowedModel = (modelKey: string) => {
     const exists = policy.allowedWorkers.includes(modelKey);
@@ -153,16 +184,37 @@ export function AgentConfigCardBody(props: {
   };
 
   const setAgentPicksModels = () => {
-    savePolicy({
-      ...policy,
-      allowedWorkers: [],
-      defaultWorker: null,
-    });
+    savePolicy({ ...policy, allowedWorkers: [], defaultWorker: null });
   };
 
-  const promoteToBot = () => {
+  const promotePersistent = () => {
     if (bot) return;
-    void runJ3("Could not promote to bot", () => j3Api.makeBot(threadId));
+    void runJ3("Could not make agent persistent", () => j3Api.makeBot(threadId));
+  };
+
+  const saveInstructions = async () => {
+    if (!bot || draftInstructions === null) return;
+    setSavingInstructions(true);
+    try {
+      await runJ3("Could not save instructions", () =>
+        j3Api.updateAgent({ id: bot.id, systemPrompt: draftInstructions }),
+      );
+      setDraftInstructions(null);
+      go("root", "back");
+    } finally {
+      setSavingInstructions(false);
+    }
+  };
+
+  const triggerNap = async () => {
+    if (napping) return;
+    setNapping(true);
+    try {
+      await runJ3("Could not run memory nap", () => j3Api.optMemNap({ treeId }));
+      void memoryQuery.reload();
+    } finally {
+      setNapping(false);
+    }
   };
 
   const toggleTask = async (task: ScheduledTask, enabled: boolean) => {
@@ -185,8 +237,8 @@ export function AgentConfigCardBody(props: {
     }
   };
 
-  const maxAgents = Math.max(1, Math.min(12, policy.maxParallel));
-  const sliderPercent = ((maxAgents - 1) / 11) * 100;
+  const maxSubagents = Math.max(1, Math.min(12, policy.maxParallel));
+  const sliderPercent = ((maxSubagents - 1) / 11) * 100;
 
   const modelSummary =
     policy.allowedWorkers.length === 0
@@ -195,299 +247,579 @@ export function AgentConfigCardBody(props: {
         ? (policy.allowedWorkers[0]?.split("/").slice(1).join("/") ?? policy.allowedWorkers[0])
         : `${policy.allowedWorkers.length} models`;
 
-  return (
-    <>
-      {/* Identity header row matching the top machine row of ThreadDetailsPanel */}
-      <ThreadDetailsSection
-        headingId="j3-agent-identity"
-        title="Agent"
-        showHeading={false}
-        separated={false}
-      >
-        <div
-          className={cn(
-            "flex h-8 min-w-0 items-center justify-between",
-            THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-          )}
-        >
-          <span className="flex min-w-0 items-center gap-2.5">
-            <RobotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-            <span
-              className={cn(
-                "truncate text-inbox-title font-medium text-foreground/90",
-                THREAD_DETAILS_PANEL_LABEL_CLASS,
-              )}
-            >
-              {bot ? `@${bot.name}` : (thread?.title ?? "Agent")}
-            </span>
-          </span>
-          {bot ? (
-            <span className="shrink-0 text-xs text-muted-foreground">Bot</span>
-          ) : (
-            <button
-              type="button"
-              onClick={promoteToBot}
-              className={cn(
-                "inline-flex shrink-0 cursor-pointer items-center",
-                THREAD_DETAILS_PANEL_META_ACTION_CLASS,
-              )}
-            >
-              Make bot
-            </button>
-          )}
-        </div>
-      </ThreadDetailsSection>
+  const swarmSummary = effort === "solo" ? "Solo" : `${effortLabel(effort)} · max ${maxSubagents}`;
 
-      {/* Swarm & delegation */}
-      <ThreadDetailsSection headingId="j3-agent-swarm" title="Swarm">
-        <div className="flex flex-col gap-0.5">
-          <div className="grid grid-cols-4 gap-1 px-1 pb-2">
-            {EFFORT_PRESETS.map((entry) => {
-              const active = effort === entry.id;
-              return (
-                <button
-                  key={entry.id}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => savePolicy({ ...policy, ...entry.patch })}
-                  className={cn(
-                    "flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-transparent px-1.5 py-2 text-center transition-colors outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.08]",
-                    active &&
-                      "border-border/70 bg-black/[0.05] text-foreground dark:bg-white/[0.09]",
-                  )}
-                >
-                  <entry.icon
-                    aria-hidden
-                    className={cn("size-3.5", active ? "text-foreground" : "text-muted-foreground")}
-                  />
-                  <span className="text-2xs leading-none font-medium">{entry.label}</span>
-                </button>
-              );
-            })}
-          </div>
+  const roleBadge = bot ? (bot.kind === "daemon" ? "Daemon" : "Agent") : null;
+  const memoryLeafCount = memoryQuery.data?.totalEntries ?? 0;
+  const instructionsPreview = bot?.systemPrompt?.trim()
+    ? bot.systemPrompt.trim().split("\n")[0]?.slice(0, 26)
+    : "Default";
 
-          {effort === "solo" ? null : (
-            <>
-              {/* Max agents sleek bar slider matching the Context meter row */}
-              <div
+  if (nav.view === "media") {
+    return (
+      <SharedMediaSubmenu
+        channelId={channelId}
+        panelRef={threadRef}
+        onBack={() => go("root", "back")}
+      />
+    );
+  }
+
+  if (nav.view === "models") {
+    return (
+      <div className="flex flex-col" data-details-stack data-j3-drill="forward">
+        <section data-workspace-tray className="flex flex-col">
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              <button
+                type="button"
+                onClick={() => go("swarm", "back")}
                 className={cn(
-                  "flex h-8 min-w-0 items-center gap-2.5",
-                  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                  THREAD_DETAILS_PANEL_ROW_CLASS,
+                  "flex cursor-pointer items-center gap-2",
                 )}
               >
-                <UsersIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                <span
-                  className={cn(
-                    "shrink-0 text-inbox-title font-medium text-foreground/80",
-                    THREAD_DETAILS_PANEL_LABEL_CLASS,
-                  )}
-                >
-                  Agents
-                </span>
-                <div className="relative mx-1 flex h-4 min-w-0 flex-1 items-center">
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/12">
-                    <div
-                      className="h-full rounded-full bg-foreground/75 transition-[width] duration-75"
-                      style={{ width: `${Math.max(6, sliderPercent)}%` }}
-                    />
-                  </div>
-                  <div
-                    aria-hidden
-                    className="pointer-events-none absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground shadow-sm ring-1 ring-background transition-[left] duration-75"
-                    style={{ left: `${sliderPercent}%` }}
-                  />
-                  <input
-                    type="range"
-                    min={1}
-                    max={12}
-                    step={1}
-                    value={maxAgents}
-                    aria-label="Max parallel agents"
-                    onChange={(event) =>
-                      savePolicy({ ...policy, maxParallel: Number(event.currentTarget.value) })
-                    }
-                    className="absolute inset-0 size-full cursor-pointer opacity-0"
-                  />
+                <ArrowLeftIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Subagent models</span>
+              </button>
+            </div>
+          </div>
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              <button
+                type="button"
+                onClick={setAgentPicksModels}
+                className={cn(
+                  THREAD_DETAILS_PANEL_ROW_CLASS,
+                  "flex cursor-pointer items-center justify-between",
+                )}
+              >
+                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Agent picks</span>
+                {policy.allowedWorkers.length === 0 ? (
+                  <CheckIcon aria-hidden className="ms-auto size-3.5 text-foreground" />
+                ) : null}
+              </button>
+            </div>
+          </div>
+          {enabledProviders.map((provider) => (
+            <div key={provider.instanceId} data-workspace-rows>
+              <div data-thread-details-block>
+                <div className="px-2.5 pt-1 pb-0.5 text-2xs font-medium text-muted-foreground">
+                  {provider.displayName ?? provider.driver}
                 </div>
-                <span className="w-5 shrink-0 text-right text-xs font-medium text-muted-foreground tabular-nums">
-                  {maxAgents}
-                </span>
-              </div>
-
-              {/* Subagent models checkmark multi-select row */}
-              <Popover open={modelPickerOpen} onOpenChange={setModelPickerOpen}>
-                <PopoverTrigger
-                  render={
+                {provider.models.map((model) => {
+                  const key = `${provider.instanceId}/${model.slug}`;
+                  const checked = policy.allowedWorkers.includes(key);
+                  return (
                     <button
+                      key={key}
                       type="button"
+                      onClick={() => toggleAllowedModel(key)}
                       className={cn(
                         THREAD_DETAILS_PANEL_ROW_CLASS,
                         "flex cursor-pointer items-center justify-between",
                       )}
+                    >
+                      <span className="min-w-0 truncate text-xs font-normal text-foreground/85">
+                        {model.name}
+                      </span>
+                      <span className="ms-auto flex size-4 shrink-0 items-center justify-center">
+                        {checked ? (
+                          <CheckIcon aria-hidden className="size-3.5 text-foreground" />
+                        ) : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </section>
+      </div>
+    );
+  }
+
+  if (nav.view === "instructions") {
+    const value = draftInstructions ?? bot?.systemPrompt ?? "";
+    return (
+      <div className="flex flex-col" data-details-stack data-j3-drill="forward">
+        <section data-workspace-tray className="flex flex-col">
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              <button
+                type="button"
+                onClick={() => {
+                  setDraftInstructions(null);
+                  go("root", "back");
+                }}
+                className={cn(
+                  THREAD_DETAILS_PANEL_ROW_CLASS,
+                  "flex cursor-pointer items-center gap-2",
+                )}
+              >
+                <ArrowLeftIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Instructions</span>
+              </button>
+            </div>
+          </div>
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              {bot ? (
+                <div className="flex flex-col gap-2 px-1.5 py-1.5">
+                  <textarea
+                    rows={6}
+                    value={value}
+                    onChange={(event) => setDraftInstructions(event.currentTarget.value)}
+                    placeholder="Role, habits, and persistent instructions for this agent..."
+                    className="w-full resize-none rounded-lg border border-border/60 bg-background/60 p-2 text-xs leading-relaxed text-foreground outline-none focus:border-ring"
+                  />
+                  <div className="flex justify-end gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="ghost-muted"
+                      onClick={() => {
+                        setDraftInstructions(null);
+                        go("root", "back");
+                      }}
+                    >
+                      Cancel
+                    </Button>
+                    <Button
+                      size="xs"
+                      disabled={savingInstructions || draftInstructions === null}
+                      onClick={() => void saveInstructions()}
+                    >
+                      Save
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2 px-2.5 py-2 text-xs text-muted-foreground">
+                  <p>Make this chat a persistent agent to give it standing instructions.</p>
+                  <div>
+                    <Button size="xs" variant="outline" onClick={promotePersistent}>
+                      Make persistent
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  if (nav.view === "swarm") {
+    return (
+      <div className="flex flex-col" data-details-stack data-j3-drill={nav.dir ?? "forward"}>
+        <section data-workspace-tray className="flex flex-col">
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              <button
+                type="button"
+                onClick={() => go("root", "back")}
+                className={cn(
+                  THREAD_DETAILS_PANEL_ROW_CLASS,
+                  "flex cursor-pointer items-center gap-2",
+                )}
+              >
+                <ArrowLeftIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Swarm & delegation</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Effort: propensity to spawn subagents (independent of max subagents) */}
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              <div className="flex items-center justify-between px-2.5 pt-1 pb-1.5">
+                <span className="text-xs font-medium text-muted-foreground">Effort</span>
+                <span className="text-2xs text-muted-foreground/75">Spawn propensity</span>
+              </div>
+              <div className="grid grid-cols-4 gap-1 px-1 pb-1">
+                {EFFORT_PRESETS.map((entry) => {
+                  const active = effort === entry.id;
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setEffort(entry.id)}
+                      className={cn(
+                        "flex cursor-pointer flex-col items-center gap-1 rounded-lg border border-transparent px-1 py-2 text-center transition-colors outline-none hover:bg-black/[0.035] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.08]",
+                        active &&
+                          "border-border/70 bg-black/[0.05] text-foreground dark:bg-white/[0.09]",
+                      )}
+                    >
+                      <entry.icon
+                        aria-hidden
+                        className={cn(
+                          "size-3.5",
+                          active ? "text-foreground" : "text-muted-foreground",
+                        )}
+                      />
+                      <span className="text-2xs leading-none font-medium">{entry.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+
+          {/* Max subagents (completely independent ceiling) + Subagent models */}
+          {effort === "solo" ? null : (
+            <div data-workspace-rows>
+              <div data-thread-details-block>
+                <div
+                  className={cn(
+                    "flex h-8 min-w-0 items-center gap-2",
+                    THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                  )}
+                >
+                  <UsersIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                  <span
+                    className={cn(
+                      "shrink-0 text-inbox-title font-medium text-foreground/80",
+                      THREAD_DETAILS_PANEL_LABEL_CLASS,
+                    )}
+                  >
+                    Max subagents
+                  </span>
+                  <div className="relative mx-1 flex h-4 min-w-0 flex-1 items-center">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-foreground/12">
+                      <div
+                        className="h-full rounded-full bg-foreground/75 transition-[width] duration-75"
+                        style={{ width: `${Math.max(6, sliderPercent)}%` }}
+                      />
+                    </div>
+                    <div
+                      aria-hidden
+                      className="pointer-events-none absolute top-1/2 size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-foreground shadow-sm ring-1 ring-background transition-[left] duration-75"
+                      style={{ left: `${sliderPercent}%` }}
                     />
-                  }
+                    <input
+                      type="range"
+                      min={1}
+                      max={12}
+                      step={1}
+                      value={maxSubagents}
+                      aria-label="Max subagents"
+                      onChange={(event) =>
+                        savePolicy({ ...policy, maxParallel: Number(event.currentTarget.value) })
+                      }
+                      className="absolute inset-0 size-full cursor-pointer opacity-0"
+                    />
+                  </div>
+                  <span className="w-5 shrink-0 text-right text-xs font-medium text-muted-foreground tabular-nums">
+                    {maxSubagents}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => go("models", "forward")}
+                  className={cn(
+                    THREAD_DETAILS_PANEL_ROW_CLASS,
+                    "flex cursor-pointer items-center justify-between",
+                  )}
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <LayersIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                    <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Models</span>
+                    <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Subagent models</span>
                   </span>
                   <span className="ms-auto flex min-w-0 items-center gap-1 text-xs font-normal text-muted-foreground">
-                    <span className="max-w-28 truncate">{modelSummary}</span>
+                    <span className="max-w-24 truncate">{modelSummary}</span>
                     <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
                   </span>
-                </PopoverTrigger>
-                <PopoverPopup align="end" width="md" padding="compact" initialFocus={false}>
-                  <div className="flex max-h-72 flex-col gap-0.5 overflow-y-auto py-1">
-                    <button
-                      type="button"
-                      onClick={setAgentPicksModels}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-fill-hover"
-                    >
-                      <span className="font-medium text-foreground">Agent picks</span>
-                      {policy.allowedWorkers.length === 0 ? (
-                        <CheckIcon className="size-3.5 text-primary" />
-                      ) : null}
-                    </button>
-                    {enabledProviders.map((provider) => (
-                      <div
-                        key={provider.instanceId}
-                        className="mt-1 border-t border-border/50 pt-1.5"
-                      >
-                        <div className="px-2 pb-1 text-2xs font-medium text-muted-foreground">
-                          {provider.displayName ?? provider.driver}
-                        </div>
-                        {provider.models.map((model) => {
-                          const key = `${provider.instanceId}/${model.slug}`;
-                          const checked = policy.allowedWorkers.includes(key);
-                          return (
-                            <button
-                              key={key}
-                              type="button"
-                              onClick={() => toggleAllowedModel(key)}
-                              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-fill-hover"
-                            >
-                              <span className="min-w-0 truncate text-foreground">{model.name}</span>
-                              <span className="flex size-4 shrink-0 items-center justify-center">
-                                {checked ? <CheckIcon className="size-3.5 text-primary" /> : null}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    ))}
-                  </div>
-                </PopoverPopup>
-              </Popover>
-
-              <MenuSelectRow<J3IsolationDefault>
-                icon={FolderGit2Icon}
-                label="Checkout"
-                value={policy.isolation}
-                options={[
-                  ["shared", "Shared"],
-                  ["worktree", "Own worktree"],
-                  ["auto", "Agent picks"],
-                ]}
-                onChange={(isolation) => savePolicy({ ...policy, isolation })}
-              />
-
-              <MenuSelectRow<J3SiblingPolicy>
-                icon={GitForkIcon}
-                label="New threads"
-                value={policy.siblingPolicy}
-                options={[
-                  ["off", "Never"],
-                  ["propose", "Ask first"],
-                  ["auto", "Freely"],
-                ]}
-                onChange={(siblingPolicy) =>
-                  savePolicy({
-                    ...policy,
-                    siblingPolicy,
-                    mode: siblingPolicy === "off" ? "subchats" : "subchats_and_siblings",
-                  })
-                }
-              />
-
-              <MenuSelectRow<J3OversightStance>
-                icon={ShieldCheckIcon}
-                label="Review"
-                value={policy.oversight === "inbox" ? "review" : policy.oversight}
-                options={[
-                  ["review", "Agent checks"],
-                  ["autonomous", "Trust"],
-                ]}
-                onChange={(oversight) => savePolicy({ ...policy, oversight })}
-              />
-            </>
+                </button>
+              </div>
+            </div>
           )}
-        </div>
-      </ThreadDetailsSection>
 
-      {/* Hooks & schedules (same visual language as Servers in ThreadDetailsPanel) */}
-      <ThreadDetailsSection
-        headingId="j3-agent-hooks"
-        title="Hooks & schedules"
-        data-thread-automations-panel=""
-      >
-        {boundTasks.length === 0 ? (
-          <div
-            className={cn(
-              "flex h-8 items-center justify-between text-xs text-muted-foreground",
-              THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-            )}
-          >
-            <span>No hooks attached</span>
+          {/* Collapsible "More" section for Checkout / New threads / Review */}
+          {effort === "solo" ? null : (
+            <div data-workspace-rows>
+              <div data-thread-details-block>
+                <button
+                  type="button"
+                  aria-expanded={moreOpen}
+                  onClick={() => setMoreOpen((open) => !open)}
+                  className={cn(
+                    THREAD_DETAILS_PANEL_ROW_CLASS,
+                    "flex cursor-pointer items-center justify-between text-muted-foreground",
+                  )}
+                >
+                  <span className="text-xs font-medium">More options</span>
+                  {moreOpen ? (
+                    <ChevronDownIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+                  ) : (
+                    <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+                  )}
+                </button>
+                {moreOpen ? (
+                  <div className="flex flex-col gap-0.5 pt-0.5">
+                    <MenuSelectRow<J3IsolationDefault>
+                      icon={FolderGit2Icon}
+                      label="Checkout"
+                      value={policy.isolation}
+                      options={[
+                        ["shared", "Shared"],
+                        ["worktree", "Own worktree"],
+                        ["auto", "Agent picks"],
+                      ]}
+                      onChange={(isolation) => savePolicy({ ...policy, isolation })}
+                    />
+                    <MenuSelectRow<J3SiblingPolicy>
+                      icon={GitForkIcon}
+                      label="New threads"
+                      value={policy.siblingPolicy}
+                      options={[
+                        ["off", "Never"],
+                        ["propose", "Ask first"],
+                        ["auto", "Freely"],
+                      ]}
+                      onChange={(siblingPolicy) =>
+                        savePolicy({
+                          ...policy,
+                          siblingPolicy,
+                          mode: siblingPolicy === "off" ? "subchats" : "subchats_and_siblings",
+                        })
+                      }
+                    />
+                    <MenuSelectRow<J3OversightStance>
+                      icon={ShieldCheckIcon}
+                      label="Review"
+                      value={policy.oversight === "inbox" ? "review" : policy.oversight}
+                      options={[
+                        ["review", "Agent checks"],
+                        ["autonomous", "Trust"],
+                      ]}
+                      onChange={(oversight) => savePolicy({ ...policy, oversight })}
+                    />
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
+
+  // Root Agent Config view — exact same stacked tray structure as ThreadDetailsPanel.
+  return (
+    <div className="flex flex-col" data-details-stack data-j3-drill={nav.dir ?? undefined}>
+      <section data-workspace-tray className="flex flex-col">
+        {/* Tray 1: Identity & instructions */}
+        <div data-workspace-rows>
+          <div data-thread-details-block>
+            <div
+              className={cn(
+                "flex h-8 min-w-0 items-center justify-between",
+                THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <RobotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span
+                  className={cn(
+                    "truncate text-inbox-title font-medium text-foreground/90",
+                    THREAD_DETAILS_PANEL_LABEL_CLASS,
+                  )}
+                >
+                  {bot ? `@${bot.name}` : (thread?.title ?? "Chat")}
+                </span>
+              </span>
+              {roleBadge ? (
+                <span className="shrink-0 text-xs text-muted-foreground">{roleBadge}</span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={promotePersistent}
+                  className={cn(
+                    "inline-flex shrink-0 cursor-pointer items-center",
+                    THREAD_DETAILS_PANEL_META_ACTION_CLASS,
+                  )}
+                >
+                  Make persistent
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => go("instructions", "forward")}
+              className={cn(
+                THREAD_DETAILS_PANEL_ROW_CLASS,
+                "flex cursor-pointer items-center justify-between",
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <FileTextIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Instructions</span>
+              </span>
+              <span className="ms-auto flex min-w-0 items-center gap-1 text-xs font-normal text-muted-foreground">
+                <span className="max-w-24 truncate">{instructionsPreview}</span>
+                <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+              </span>
+            </button>
           </div>
-        ) : (
-          <div className="flex flex-col gap-0.5">
-            {boundTasks.map((task) => (
-              <div
-                key={task.id}
+        </div>
+
+        {/* Tray 2: Swarm submenu & DM delivery */}
+        <div data-workspace-rows>
+          <div data-thread-details-block>
+            <button
+              type="button"
+              onClick={() => go("swarm", "forward")}
+              className={cn(
+                THREAD_DETAILS_PANEL_ROW_CLASS,
+                "flex cursor-pointer items-center justify-between",
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <UsersIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Swarm & delegation</span>
+              </span>
+              <span className="ms-auto flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground tabular-nums">
+                <span>{swarmSummary}</span>
+                <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleDmDelivery}
+              className={cn(
+                THREAD_DETAILS_PANEL_ROW_CLASS,
+                "flex cursor-pointer items-center justify-between",
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <ClockIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>DM delivery</span>
+              </span>
+              <span className="ms-auto shrink-0 text-xs font-normal text-muted-foreground">
+                {dmDelivery === "wake" ? "Wake on send" : "Buffer until ping"}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {/* Tray 3: Memory (OptMem) */}
+        <div data-workspace-rows>
+          <div data-thread-details-block>
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => useRightPanelStore.getState().openJ3Plugin(threadRef, "memory")}
                 className={cn(
-                  "flex min-h-10 items-center justify-between gap-2 rounded-lg py-1 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.08]",
+                  THREAD_DETAILS_PANEL_ROW_CLASS,
+                  "flex flex-1 cursor-pointer items-center justify-between",
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <BrainIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                  <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Memory</span>
+                </span>
+                <span className="ms-auto shrink-0 text-xs font-normal text-muted-foreground tabular-nums">
+                  {memoryLeafCount} {memoryLeafCount === 1 ? "note" : "notes"}
+                </span>
+              </button>
+              <button
+                type="button"
+                disabled={napping}
+                onClick={() => void triggerNap()}
+                className={cn(
+                  "inline-flex shrink-0 cursor-pointer items-center disabled:opacity-40",
+                  THREAD_DETAILS_PANEL_META_ACTION_CLASS,
+                )}
+              >
+                {napping ? "..." : "Nap"}
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Tray 4: Media & shared (substitutes the old top ShelfBar) */}
+        <div data-workspace-rows>
+          <div data-thread-details-block>
+            <SharedMediaSummaryRows
+              channelId={channelId}
+              panelRef={threadRef}
+              onOpenAll={() => go("media", "forward")}
+            />
+          </div>
+        </div>
+
+        {/* Tray 5: Hooks & schedules */}
+        <div data-workspace-rows data-thread-automations-panel="">
+          <div data-thread-details-block>
+            <div className="flex items-center justify-between px-2.5 pt-1 pb-0.5">
+              <span className="text-xs font-medium text-muted-foreground">Hooks & schedules</span>
+              <span className="text-2xs text-muted-foreground tabular-nums">
+                {boundTasks.length}
+              </span>
+            </div>
+            {boundTasks.length === 0 ? (
+              <div
+                className={cn(
+                  "flex h-7 items-center text-xs text-muted-foreground/80",
                   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
                 )}
               >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <CalendarClockIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                  <div className="min-w-0">
-                    <div className="truncate text-inbox-title font-medium text-foreground/85">
-                      {task.title}
+                No hooks attached
+              </div>
+            ) : (
+              <div className="flex flex-col gap-0.5">
+                {boundTasks.map((task) => (
+                  <div
+                    key={task.id}
+                    className={cn(
+                      "flex min-h-9 items-center justify-between gap-2 rounded-lg py-1 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.08]",
+                      THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                    )}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <CalendarClockIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                      <div className="min-w-0">
+                        <div className="truncate text-inbox-title font-medium text-foreground/85">
+                          {task.title}
+                        </div>
+                        <div className="truncate text-2xs text-muted-foreground">
+                          {scheduleLabel(
+                            task.schedule,
+                            timestampFormat,
+                            undefined,
+                            task.nextRunAt,
+                            messages,
+                          )}
+                        </div>
+                      </div>
                     </div>
-                    <div className="truncate text-2xs text-muted-foreground">
-                      {scheduleLabel(
-                        task.schedule,
-                        timestampFormat,
-                        undefined,
-                        task.nextRunAt,
-                        messages,
-                      )}
+                    <div className="flex shrink-0 items-center gap-1">
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-muted"
+                        aria-label={`Run ${task.title} now`}
+                        disabled={!canOperateTasks || busyTaskId === task.id}
+                        onClick={() => void triggerTaskNow(task)}
+                      >
+                        <PlayIcon className="size-3.5" />
+                      </Button>
+                      <Switch
+                        checked={task.enabled}
+                        disabled={!canOperateTasks || busyTaskId === task.id}
+                        onCheckedChange={(checked) => void toggleTask(task, checked)}
+                      />
                     </div>
                   </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label={`Run ${task.title} now`}
-                    disabled={!canOperateTasks || busyTaskId === task.id}
-                    onClick={() => void triggerTaskNow(task)}
-                  >
-                    <PlayIcon className="size-3.5" />
-                  </Button>
-                  <Switch
-                    checked={task.enabled}
-                    disabled={!canOperateTasks || busyTaskId === task.id}
-                    onCheckedChange={(checked) => void toggleTask(task, checked)}
-                  />
-                </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
-        )}
-      </ThreadDetailsSection>
-    </>
+        </div>
+      </section>
+    </div>
   );
 }
 
@@ -526,7 +858,7 @@ function MenuSelectRow<Value extends string>(props: {
         {props.options.map(([value, label]) => (
           <MenuItem key={value} onClick={() => props.onChange(value)}>
             <span className="flex-1">{label}</span>
-            {value === props.value ? <CheckIcon className="size-3.5 text-primary" /> : null}
+            {value === props.value ? <CheckIcon className="size-3.5 text-foreground" /> : null}
           </MenuItem>
         ))}
       </MenuPopup>

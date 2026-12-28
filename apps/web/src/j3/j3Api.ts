@@ -305,9 +305,13 @@ export const j3Api = {
     return data.channel;
   },
 
-  async listChannelMessages(channelId: string): Promise<ReadonlyArray<J3ChannelMessage>> {
+  async listChannelMessages(
+    channelId: string,
+    viewerId: string = "user",
+  ): Promise<ReadonlyArray<J3ChannelMessage>> {
+    const qs = viewerId ? `?viewerId=${encodeURIComponent(viewerId)}` : "";
     const data = await j3Fetch<{ messages: ReadonlyArray<J3ChannelMessage> }>(
-      `/api/j3/channels/${encodeURIComponent(channelId)}/messages`,
+      `/api/j3/channels/${encodeURIComponent(channelId)}/messages${qs}`,
     );
     return data.messages;
   },
