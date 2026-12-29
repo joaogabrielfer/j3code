@@ -1,18 +1,10 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type {
-  EnvironmentId,
-  J3WorkspaceSnapshot,
-  ScheduledTaskId,
-  ThreadId,
-} from "@t3tools/contracts";
-import { Link, useNavigate, useParams } from "@tanstack/react-router";
-import { useMessages } from "gt-react";
+import type { J3WorkspaceSnapshot } from "@t3tools/contracts";
+import { Link, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import {
-  AlarmClockIcon,
   ChevronDownIcon,
   RobotIcon,
   FolderIcon,
@@ -20,9 +12,7 @@ import {
   LoaderCircleIcon,
   PlusIcon,
   StatusListIcon,
-  TriangleAlertIcon,
 } from "~/classicIcons";
-import { ScheduledRelativeLabel } from "../components/settings/ScheduledRelativeLabel";
 import { sidebarActivityAt } from "../components/Sidebar.logic";
 import { InboxRowMark } from "../components/sidebar/SidebarThreadRow";
 import { Button } from "../components/ui/button";
@@ -30,10 +20,6 @@ import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-h
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../components/ui/menu";
 import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { cn } from "../lib/utils";
-import { usePrimaryEnvironmentId } from "../state/environments";
-import { useEnvironmentQuery } from "../state/query";
-import { serverEnvironment } from "../state/server";
-import { buildThreadRouteParams } from "../threadRoutes";
 import { InboxButton } from "./InboxButton";
 import { useJ3Ui, useJ3Workspace, type J3Lens } from "./j3Store";
 import { openNewRoom } from "./NewRoomDialog";
@@ -51,7 +37,7 @@ const LENSES = [
   { id: "projects", label: "Projects", icon: FolderIcon },
   { id: "needs", label: "Needs you or finished", icon: InboxIcon },
   { id: "working", label: "Working", icon: LoaderCircleIcon },
-  { id: "bots", label: "Bots and daemons", icon: RobotIcon },
+  { id: "bots", label: "Bots", icon: RobotIcon },
   { id: "flat", label: "All threads by status", icon: StatusListIcon },
 ] as const satisfies ReadonlyArray<{ readonly id: J3Lens } & Record<string, unknown>>;
 
@@ -160,7 +146,7 @@ export function SidebarFold(props: {
   );
 }
 
-/** Bots and daemons, above the projects: they outlive any one piece of work. */
+/** Persistent bots above the projects: they outlive any one piece of work and own their routines/graphs. */
 export function SidebarBots(props: {
   readonly threads: ReadonlyArray<EnvironmentThreadShell>;
   readonly draftOpen: boolean;
@@ -171,25 +157,17 @@ export function SidebarBots(props: {
   const toggle = useJ3Ui((state) => state.toggleSection);
   const start = useStartChat();
   const hasBots = useJ3Workspace((state) => state.workspace.bots.length > 0);
-  const environmentId = usePrimaryEnvironmentId();
-  const daemons =
-    useEnvironmentQuery(
-      environmentId === null
-        ? null
-        : serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
-      useMessages(),
-    ).data?.tasks ?? [];
   const isDormant = (thread: EnvironmentThreadShell) =>
     Date.parse(props.now) - sidebarActivityAt(thread) > OLD_AFTER_MS;
   const awake = props.threads.filter((thread) => !isDormant(thread));
   const dormant = props.threads.filter(isDormant);
-  const count = props.threads.length + daemons.length;
+  const count = props.threads.length;
 
   return (
     <>
       <SidebarFold
         rowId={J3_BOTS_ROW}
-        label="Bots and daemons"
+        label="Bots"
         count={count}
         expanded={!closed.bots}
         onToggle={() => toggle("bots")}
@@ -220,11 +198,6 @@ export function SidebarBots(props: {
             </li>
           ) : null}
           {awake.map(props.renderThread)}
-          {environmentId === null
-            ? null
-            : daemons.map((task) => (
-                <DaemonRow key={task.id} environmentId={environmentId} task={task} />
-              ))}
           {count === 0 && !hasBots && !props.draftOpen ? (
             <li className="list-none">
               <button type="button" className={J3_ROW_CLASS} onClick={() => void start("bot")}>
@@ -246,62 +219,6 @@ export function SidebarBots(props: {
         </>
       )}
     </>
-  );
-}
-
-type DaemonTask = {
-  readonly id: ScheduledTaskId;
-  readonly title: string;
-  readonly enabled: boolean;
-  readonly threadId: ThreadId | null;
-  readonly nextRunAt: string | null;
-  readonly lastRunStatus: string;
-  readonly lastRunInProgress?: boolean | undefined;
-};
-
-function DaemonRow(props: { readonly environmentId: EnvironmentId; readonly task: DaemonTask }) {
-  const { environmentId, task } = props;
-  const navigate = useNavigate();
-  return (
-    <li className="list-none">
-      <button
-        type="button"
-        data-sidebar-row={`j3:daemon:${task.id}`}
-        data-sidebar-parent={J3_BOTS_ROW}
-        className={J3_ROW_CLASS}
-        onClick={() =>
-          void (task.threadId !== null
-            ? navigate({
-                to: "/$environmentId/$threadId",
-                params: buildThreadRouteParams(scopeThreadRef(environmentId, task.threadId)),
-              })
-            : navigate({
-                to: "/settings/scheduled-tasks",
-                search: { environmentId, taskId: task.id },
-              }))
-        }
-      >
-        <AlarmClockIcon className={cn("size-4 shrink-0", !task.enabled && "opacity-50")} />
-        <span className={cn("min-w-0 flex-1 truncate", !task.enabled && "opacity-60")}>
-          {task.title}
-        </span>
-        {task.lastRunInProgress ? (
-          <InboxRowMark kind="quiet" activity="working" label="Running" />
-        ) : task.lastRunStatus === "failed" ? (
-          <TriangleAlertIcon
-            aria-label="Last run failed"
-            className="size-3.5 shrink-0 text-destructive-foreground"
-          />
-        ) : null}
-        <span className="shrink-0 text-inbox-detail tabular-nums">
-          {!task.enabled ? (
-            "Paused"
-          ) : task.nextRunAt === null ? null : (
-            <ScheduledRelativeLabel value={task.nextRunAt} />
-          )}
-        </span>
-      </button>
-    </li>
   );
 }
 

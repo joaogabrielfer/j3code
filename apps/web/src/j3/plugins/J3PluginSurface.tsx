@@ -4,6 +4,7 @@ import { useRightPanelStore } from "../../rightPanelStore";
 import { boardIdOf, memoryTreeOf } from "../j3Store";
 import { ArtifactsPane } from "./ArtifactsPane";
 import { BoardPane } from "./BoardPane";
+import { GraphsPane } from "./GraphsPane";
 import { MemoryPane } from "./MemoryPane";
 import { QueuePane } from "./QueuePane";
 import { pluginForRef, type J3PluginId } from "./types";
@@ -50,6 +51,11 @@ export function J3PluginSurface(props: {
         <QueuePane {...pane} />
       ) : pluginId === "memory" ? (
         <MemoryPane {...pane} treeId={memoryTreeOf(channelId)} />
+      ) : pluginId === "graphs" ? (
+        <GraphsPane
+          {...pane}
+          agentId={channelId.startsWith("thread_") ? channelId.slice("thread_".length) : null}
+        />
       ) : (
         <XRayPane {...pane} threadRef={panelRef} />
       )}

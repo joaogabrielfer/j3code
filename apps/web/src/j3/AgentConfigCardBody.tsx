@@ -29,9 +29,11 @@ import {
   ClockIcon,
   FileTextIcon,
   FolderGit2Icon,
+  GitBranchIcon,
   GitForkIcon,
   LayersIcon,
   PlayIcon,
+  PlusIcon,
   RobotIcon,
   ShieldCheckIcon,
   UserIcon,
@@ -70,7 +72,14 @@ import { memoryTreeOf, parsePolicy, runJ3, threadChannelId, useJ3Workspace } fro
 import { SharedMediaSubmenu, SharedMediaSummaryRows } from "./SharedMediaSection";
 import { useJ3Query } from "./useJ3Query";
 
-type AgentSubView = "root" | "permissions" | "swarm" | "models" | "instructions" | "media";
+type AgentSubView =
+  | "root"
+  | "permissions"
+  | "swarm"
+  | "models"
+  | "instructions"
+  | "media"
+  | "routines";
 
 const EFFORT_PRESETS: ReadonlyArray<{
   readonly id: J3SwarmEffort;
@@ -154,6 +163,13 @@ export function AgentConfigCardBody(props: {
     () => j3Api.optMemWake(treeId, 1).catch(() => null),
     { visible: true },
   );
+  const graphsQuery = useJ3Query(
+    `agent-graphs:${threadId}`,
+    () => j3Api.listGraphs({ agentId: threadId }).catch(() => []),
+    { visible: true },
+  );
+  const agentGraphs = graphsQuery.data ?? [];
+  const [busyGraphId, setBusyGraphId] = useState<string | null>(null);
 
   const canOperateTasks = useAtomValue(
     serverEnvironment.runScheduledTaskNow.permissionAtom(environmentId),
@@ -720,6 +736,210 @@ export function AgentConfigCardBody(props: {
     );
   }
 
+  if (nav.view === "routines") {
+    const openGraphView = () => {
+      useRightPanelStore.getState().openJ3Plugin(threadRef, "graphs");
+    };
+    const createSimpleRoutine = async () => {
+      setBusyGraphId("new");
+      try {
+        await runJ3("Could not create routine", () =>
+          j3Api.createGraph({
+            agentId: threadId,
+            name: `${bot ? `@${bot.name}` : (thread?.title ?? "Agent")} routine`,
+            description: "Scheduled trigger -> agent routine",
+            enabled: true,
+            kind: "routine",
+            nodes: [
+              {
+                id: "trigger",
+                kind: "trigger",
+                label: "Daily 09:00",
+                config: { triggerKind: "cron", cron: "0 9 * * *", timezone: "America/Recife" },
+              },
+              {
+                id: "agent",
+                kind: "agent",
+                label: bot ? `@${bot.name}` : "Run agent",
+                config: {
+                  agentId: threadId,
+                  promptTemplate: "Run your scheduled check and summarize any updates.",
+                },
+              },
+            ],
+            edges: [{ id: "e1", from: "trigger", to: "agent" }],
+          }),
+        );
+        await graphsQuery.reload();
+      } finally {
+        setBusyGraphId(null);
+      }
+    };
+    return (
+      <div className="flex flex-col" data-details-stack data-j3-drill="forward">
+        <section data-workspace-tray className="flex flex-col">
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              <button
+                type="button"
+                onClick={() => go("root", "back")}
+                className={cn(
+                  THREAD_DETAILS_PANEL_ROW_CLASS,
+                  "flex cursor-pointer items-center gap-2 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                )}
+              >
+                <ArrowLeftIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Routines &amp; graphs</span>
+              </button>
+            </div>
+          </div>
+
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              <div
+                className={cn(
+                  "flex items-center gap-1.5 py-1.5",
+                  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                )}
+              >
+                <Button size="xs" variant="outline" className="flex-1" onClick={openGraphView}>
+                  <GitBranchIcon className="size-3.5" />
+                  Open graph view
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost-muted"
+                  disabled={busyGraphId === "new"}
+                  onClick={() => void createSimpleRoutine()}
+                >
+                  <PlusIcon className="size-3.5" />
+                  Add
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              {agentGraphs.length === 0 && boundTasks.length === 0 ? (
+                <div
+                  className={cn(
+                    "py-2 text-xs text-muted-foreground/80",
+                    THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                  )}
+                >
+                  No routines attached yet. Add one here or open the full graph view.
+                </div>
+              ) : (
+                <div className="flex flex-col gap-0.5 py-0.5">
+                  {agentGraphs.map((graph) => (
+                    <div
+                      key={graph.id}
+                      className={cn(
+                        "flex min-h-9 items-center justify-between gap-2 rounded-lg py-1 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.08]",
+                        THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                      )}
+                    >
+                      <button
+                        type="button"
+                        onClick={openGraphView}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left"
+                      >
+                        <GitBranchIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                        <div className="min-w-0">
+                          <div className="truncate text-inbox-title font-medium text-foreground/85">
+                            {graph.name}
+                          </div>
+                          <div className="truncate text-2xs text-muted-foreground">
+                            {graph.nodes.length} nodes · {graph.kind}
+                          </div>
+                        </div>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={`Run ${graph.name} now`}
+                          disabled={busyGraphId === graph.id}
+                          onClick={() => {
+                            setBusyGraphId(graph.id);
+                            void runJ3("Could not run graph", () =>
+                              j3Api.runGraph(graph.id, { triggerKind: "manual" }),
+                            ).finally(() => setBusyGraphId(null));
+                          }}
+                        >
+                          <PlayIcon className="size-3.5" />
+                        </Button>
+                        <Switch
+                          checked={graph.enabled}
+                          disabled={busyGraphId === graph.id}
+                          onCheckedChange={(checked) => {
+                            setBusyGraphId(graph.id);
+                            void runJ3("Could not toggle routine", () =>
+                              j3Api.updateGraph({ id: graph.id, enabled: checked }),
+                            )
+                              .then(() => graphsQuery.reload())
+                              .finally(() => setBusyGraphId(null));
+                          }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                  {boundTasks.map((task) => (
+                    <div
+                      key={task.id}
+                      className={cn(
+                        "flex min-h-9 items-center justify-between gap-2 rounded-lg py-1 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.08]",
+                        THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                      )}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <CalendarClockIcon
+                          aria-hidden
+                          className={THREAD_DETAILS_PANEL_ICON_CLASS}
+                        />
+                        <div className="min-w-0">
+                          <div className="truncate text-inbox-title font-medium text-foreground/85">
+                            {task.title}
+                          </div>
+                          <div className="truncate text-2xs text-muted-foreground">
+                            {scheduleLabel(
+                              task.schedule,
+                              timestampFormat,
+                              undefined,
+                              task.nextRunAt,
+                              messages,
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={`Run ${task.title} now`}
+                          disabled={!canOperateTasks || busyTaskId === task.id}
+                          onClick={() => void triggerTaskNow(task)}
+                        >
+                          <PlayIcon className="size-3.5" />
+                        </Button>
+                        <Switch
+                          checked={task.enabled}
+                          disabled={!canOperateTasks || busyTaskId === task.id}
+                          onCheckedChange={(checked) => void toggleTask(task, checked)}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   // Root Agent Config view — exact same stacked tray structure as ThreadDetailsPanel.
   return (
     <div className="flex flex-col" data-details-stack data-j3-drill={nav.dir ?? undefined}>
@@ -961,71 +1181,30 @@ export function AgentConfigCardBody(props: {
           </div>
         </div>
 
-        {/* Tray 5: Hooks & schedules */}
+        {/* Tray 5: Routines & graphs submenu */}
         <div data-workspace-rows data-thread-automations-panel="">
           <div data-thread-details-block>
-            <div className="flex items-center justify-between px-2.5 pt-1 pb-0.5">
-              <span className="text-xs font-medium text-muted-foreground">Hooks & schedules</span>
-              <span className="text-2xs text-muted-foreground tabular-nums">
-                {boundTasks.length}
+            <button
+              type="button"
+              onClick={() => go("routines", "forward")}
+              className={cn(
+                THREAD_DETAILS_PANEL_ROW_CLASS,
+                "flex cursor-pointer items-center justify-between outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <GitBranchIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Routines &amp; graphs</span>
               </span>
-            </div>
-            {boundTasks.length === 0 ? (
-              <div
-                className={cn(
-                  "flex h-7 items-center text-xs text-muted-foreground/80",
-                  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-                )}
-              >
-                No hooks attached
-              </div>
-            ) : (
-              <div className="flex flex-col gap-0.5">
-                {boundTasks.map((task) => (
-                  <div
-                    key={task.id}
-                    className={cn(
-                      "flex min-h-9 items-center justify-between gap-2 rounded-lg py-1 transition-colors hover:bg-black/[0.035] dark:hover:bg-white/[0.08]",
-                      THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-                    )}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <CalendarClockIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                      <div className="min-w-0">
-                        <div className="truncate text-inbox-title font-medium text-foreground/85">
-                          {task.title}
-                        </div>
-                        <div className="truncate text-2xs text-muted-foreground">
-                          {scheduleLabel(
-                            task.schedule,
-                            timestampFormat,
-                            undefined,
-                            task.nextRunAt,
-                            messages,
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1">
-                      <Button
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        aria-label={`Run ${task.title} now`}
-                        disabled={!canOperateTasks || busyTaskId === task.id}
-                        onClick={() => void triggerTaskNow(task)}
-                      >
-                        <PlayIcon className="size-3.5" />
-                      </Button>
-                      <Switch
-                        checked={task.enabled}
-                        disabled={!canOperateTasks || busyTaskId === task.id}
-                        onCheckedChange={(checked) => void toggleTask(task, checked)}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+              <span className="ms-auto flex items-center gap-1 text-xs font-normal text-muted-foreground tabular-nums">
+                <span>
+                  {agentGraphs.length + boundTasks.length === 0
+                    ? "None"
+                    : `${agentGraphs.length + boundTasks.length}`}
+                </span>
+                <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+              </span>
+            </button>
           </div>
         </div>
       </section>

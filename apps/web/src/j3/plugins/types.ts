@@ -3,12 +3,13 @@ import {
   BlocksIcon,
   BrainIcon,
   FileTextIcon,
+  GitBranchIcon,
   ListTodoIcon,
   ScaleIcon,
   ScanIcon,
 } from "~/classicIcons";
 
-export type J3PluginId = "artifacts" | "board" | "queue" | "memory" | "xray" | "adr";
+export type J3PluginId = "artifacts" | "board" | "queue" | "memory" | "xray" | "adr" | "graphs";
 
 /** Each plugin is a right-panel surface of its own, listed beside Browser, Terminal and Files. */
 export const J3_PLUGINS = [
@@ -17,6 +18,7 @@ export const J3_PLUGINS = [
   { id: "board", label: "Board", shortcut: "O", icon: BlocksIcon, refs: ["board", "node"] },
   { id: "queue", label: "Queue", shortcut: "Q", icon: ListTodoIcon, refs: ["task"] },
   { id: "memory", label: "Memory", shortcut: "Y", icon: BrainIcon, refs: ["mem"] },
+  { id: "graphs", label: "Graphs", shortcut: "G", icon: GitBranchIcon, refs: ["flow"] },
   { id: "xray", label: "X-Ray", shortcut: "X", icon: ScanIcon, refs: ["xray"] },
 ] as const satisfies ReadonlyArray<{
   readonly id: J3PluginId;

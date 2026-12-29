@@ -62,6 +62,7 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
   const [kind, setKind] = useState<J3BoardNodeKind>("idea");
   const [connectFrom, setConnectFrom] = useState<string | null>(null);
   const [moved, setMoved] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [localPins, setLocalPins] = useState<Record<string, { x: number; y: number }>>({});
   const drag = useRef<{ id: string; startX: number; startY: number; x: number; y: number } | null>(
     null,
   );
@@ -76,18 +77,22 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
     await reload();
   };
 
-  const baseNodes: ReadonlyArray<PlacedNode> = (data?.nodes ?? []).map((node) => ({
-    ...node,
-    width: Math.max(node.width, MIN_WIDTH),
-    height: Math.max(node.height, MIN_HEIGHT),
-  }));
+  const baseNodes: ReadonlyArray<PlacedNode> = (data?.nodes ?? []).map((node) => {
+    const optimistic = localPins[node.node.id];
+    return {
+      ...node,
+      ...(optimistic ? { x: optimistic.x, y: optimistic.y, isPinned: true } : {}),
+      width: Math.max(node.width, MIN_WIDTH),
+      height: Math.max(node.height, MIN_HEIGHT),
+    };
+  });
   const nodes: ReadonlyArray<PlacedNode> = baseNodes.map((node) =>
     moved?.id === node.node.id ? { ...node, x: moved.x, y: moved.y } : node,
   );
   const byId = new Map(nodes.map((node) => [node.node.id, node]));
-  // Keep the origin anchored to saved positions so dragging cannot shift sibling nodes.
-  const left = Math.min(...baseNodes.map((node) => node.x)) - PADDING;
-  const top = Math.min(...baseNodes.map((node) => node.y)) - PADDING;
+  // Anchor origin at <= 0 so dragging nodes right/down never shifts siblings.
+  const left = Math.min(0, ...baseNodes.map((node) => node.x)) - PADDING;
+  const top = Math.min(0, ...baseNodes.map((node) => node.y)) - PADDING;
   const width =
     Math.max(
       ...baseNodes.map((node) => node.x + node.width),
@@ -125,8 +130,14 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
       }
       return;
     }
-    void change(() => j3Api.pinBoardNodePosition({ id: node.node.id, x, y })).then(() =>
-      setMoved(null),
+    setLocalPins((prev) => ({ ...prev, [node.node.id]: { x, y } }));
+    setMoved(null);
+    void change(() => j3Api.pinBoardNodePosition({ id: node.node.id, x, y })).finally(() =>
+      setLocalPins((prev) => {
+        const next = { ...prev };
+        delete next[node.node.id];
+        return next;
+      }),
     );
   };
 
