@@ -33,6 +33,7 @@ import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageInt
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
 import * as ProjectCloneTracker from "../../../project/ProjectCloneTracker.ts";
+import { getJ3EffectivePolicy } from "../../../j3/threadContext.ts";
 import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
@@ -338,6 +339,28 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const context = yield* readCaller();
       const { caller } = context;
+      if (caller !== undefined) {
+        const j3Policy = getJ3EffectivePolicy(caller.id);
+        if (j3Policy) {
+          if (
+            j3Policy.permissions.siblingThreads === "deny" ||
+            j3Policy.policy.siblingPolicy === "off"
+          ) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message:
+                "Spawning sibling threads is disabled by this agent's permissions (siblingThreads: deny).",
+            });
+          }
+          if (j3Policy.permissions.siblingThreads === "ask") {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message:
+                "Spawning sibling threads requires user confirmation (siblingThreads: ask). Ask the user first.",
+            });
+          }
+        }
+      }
       // A retry with the same key replays the first launch: the ids derive
       // from the caller and the key, and the launch service replays a
       // command it already accepted.

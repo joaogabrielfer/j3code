@@ -1,11 +1,11 @@
 import {
+  DEFAULT_J3_AGENT_PERMISSIONS,
   type J3Artifact,
   type J3BoardCompiledLayout,
   type J3OperationError,
   OrchestratorMcpFailure,
   ThreadId,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { AgentRegistryService, normalizeAgentHandle } from "../../../j3/AgentRegistryService.ts";
@@ -13,12 +13,15 @@ import { ArtifactService, artifactRefUri } from "../../../j3/ArtifactService.ts"
 import { ChannelOrchestratorService } from "../../../j3/ChannelOrchestratorService.ts";
 import { InboxActivityService } from "../../../j3/InboxActivityService.ts";
 import { OptMemService } from "../../../j3/OptMemService.ts";
-import { J3Database } from "../../../j3/persistence/J3Database.ts";
 import { QueueService } from "../../../j3/QueueService.ts";
 import { RefGraphService } from "../../../j3/RefGraphService.ts";
 import { RoomService } from "../../../j3/RoomService.ts";
 import { SemanticBoardService } from "../../../j3/SemanticBoardService.ts";
-import { resolveJ3BotId, setJ3ThreadContextPart } from "../../../j3/threadContext.ts";
+import {
+  getJ3EffectivePolicy,
+  resolveJ3BotId,
+  setJ3ThreadContextPart,
+} from "../../../j3/threadContext.ts";
 import { ThreadWorkspaceService } from "../../../project/ThreadWorkspaceService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -43,6 +46,62 @@ const callerId = McpInvocationContext.McpInvocationContext.pipe(
   Effect.flatMap((scope) => McpInvocationContext.requireThreadScope(scope, "This tool")),
   Effect.map((scope) => resolveJ3BotId(String(scope.thread.threadId))),
 );
+
+const callerPermissions = Effect.fn("J3Tools.callerPermissions")(function* () {
+  const threadId = yield* callerId;
+  return getJ3EffectivePolicy(threadId)?.permissions ?? DEFAULT_J3_AGENT_PERMISSIONS;
+});
+
+const requirePermission = Effect.fn("J3Tools.requirePermission")(function* (
+  permission: "manageRoomsAndSharing" | "modifyOtherAgents" | "spawnSubagents",
+  action: string,
+) {
+  const permissions = yield* callerPermissions();
+  const decision = permissions[permission];
+  if (decision === "allow") return;
+  if (decision === "deny") {
+    return yield* invalid(
+      `Permission denied: ${permission} is disabled for this agent, so it cannot ${action}.`,
+    );
+  }
+  return yield* invalid(
+    `Approval required: ${permission} is set to ask for this agent, so it cannot ${action} without user approval. Ask the user to allow it in Agent Config -> Permissions.`,
+  );
+});
+
+const GLOBAL_MEMORY_TREE_ID = "mem_global";
+
+const memoryTreeId = Effect.fn("J3Tools.memoryTreeId")(function* (
+  scope: "local" | "global" | undefined,
+  room: string | undefined,
+  action: "read" | "write",
+) {
+  if (scope !== "global") return (yield* place(room)).treeId;
+  const permissions = yield* callerPermissions();
+  const globalMemory = permissions.globalMemory;
+  if (action === "read") {
+    if (globalMemory === "deny") {
+      return yield* invalid(
+        "Permission denied: globalMemory is disabled for this agent, so it cannot read Global OptMem (tree mem_global). Ask the user to allow globalMemory in Agent Config -> Permissions.",
+      );
+    }
+    return GLOBAL_MEMORY_TREE_ID;
+  }
+  if (globalMemory === "allow") return GLOBAL_MEMORY_TREE_ID;
+  if (globalMemory === "deny") {
+    return yield* invalid(
+      "Permission denied: globalMemory is disabled for this agent, so it cannot write to Global OptMem (tree mem_global). Ask the user to allow it in Agent Config -> Permissions.",
+    );
+  }
+  if (globalMemory === "ask") {
+    return yield* invalid(
+      "Approval required: globalMemory is set to ask for this agent. Ask the user for permission to write Global OptMem (tree mem_global), or have the user enable Global OptMem write in Agent Config -> Permissions.",
+    );
+  }
+  return yield* invalid(
+    "Permission denied: globalMemory is read-only for this agent, so it cannot write to Global OptMem (tree mem_global). Ask the user for permission or have the user enable Global OptMem write in Agent Config -> Permissions.",
+  );
+});
 
 const roomsOf = Effect.fn("J3Tools.roomsOf")(function* (threadId: string) {
   const channels = yield* ChannelOrchestratorService;
@@ -318,9 +377,9 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       return yield* (yield* QueueService).updateTask(input);
     }).pipe(failing),
   ),
-  memo_wake: McpToolAccess.readsAsCaller(({ room }) =>
+  memo_wake: McpToolAccess.readsAsCaller(({ room, scope }) =>
     Effect.gen(function* () {
-      const { treeId } = yield* place(room);
+      const treeId = yield* memoryTreeId(scope, room, "read");
       const memory = yield* (yield* OptMemService).memoWake(treeId);
       return {
         context: memory.formattedContext,
@@ -329,15 +388,16 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       };
     }).pipe(failing),
   ),
-  memo_note: McpToolAccess.actsAsCaller(({ content, room }) =>
+  memo_note: McpToolAccess.actsAsCaller(({ content, room, scope }) =>
     Effect.gen(function* () {
-      const { treeId, threadId } = yield* place(room);
+      const threadId = yield* callerId;
+      const treeId = yield* memoryTreeId(scope, room, "write");
       return yield* (yield* OptMemService).memoNote({ treeId, author: threadId, content });
     }).pipe(failing),
   ),
-  memo_recall: McpToolAccess.readsAsCaller(({ query, mode, room }) =>
+  memo_recall: McpToolAccess.readsAsCaller(({ query, mode, room, scope }) =>
     Effect.gen(function* () {
-      const { treeId } = yield* place(room);
+      const treeId = yield* memoryTreeId(scope, room, "read");
       const memory = yield* OptMemService;
       return {
         notes: yield* memory.memoRecall({
@@ -348,16 +408,16 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       };
     }).pipe(failing),
   ),
-  memo_zoom: McpToolAccess.readsAsCaller(({ lo, hi, room }) =>
+  memo_zoom: McpToolAccess.readsAsCaller(({ lo, hi, room, scope }) =>
     Effect.gen(function* () {
-      const { treeId } = yield* place(room);
+      const treeId = yield* memoryTreeId(scope, room, "read");
       const { entries } = yield* (yield* OptMemService).memoZoom({ treeId, lo, hi });
       return { notes: entries };
     }).pipe(failing),
   ),
-  memo_nap: McpToolAccess.actsAsCaller(({ lo, hi, summary, room }) =>
+  memo_nap: McpToolAccess.actsAsCaller(({ lo, hi, summary, room, scope }) =>
     Effect.gen(function* () {
-      const { treeId } = yield* place(room);
+      const treeId = yield* memoryTreeId(scope, room, "write");
       const hasSpan = lo !== undefined || hi !== undefined;
       if (hasSpan && (lo === undefined || hi === undefined)) {
         return yield* invalid("Pass both `lo` and `hi`, or omit both to auto-summarize.");
@@ -371,9 +431,9 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       };
     }).pipe(failing),
   ),
-  memo_forget: McpToolAccess.actsAsCaller(({ lo, hi, room }) =>
+  memo_forget: McpToolAccess.actsAsCaller(({ lo, hi, room, scope }) =>
     Effect.gen(function* () {
-      const { treeId } = yield* place(room);
+      const treeId = yield* memoryTreeId(scope, room, "write");
       return { forgotten: yield* (yield* OptMemService).memoForget({ treeId, lo, hi }) };
     }).pipe(failing),
   ),
@@ -469,6 +529,7 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   ),
   channel_create: McpToolAccess.actsAsCaller(({ title, bots: requestedBots, projectId }) =>
     Effect.gen(function* () {
+      yield* requirePermission("manageRoomsAndSharing", "create a room");
       const ownThreadId = yield* callerId;
       const rooms = yield* RoomService;
       const channels = yield* ChannelOrchestratorService;
@@ -504,6 +565,32 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       };
     }).pipe(failing),
   ),
+  channel_spawn_subchat: McpToolAccess.actsAsCaller(({ title, bots, initialPrompt }) =>
+    Effect.gen(function* () {
+      const callerThreadId = yield* callerId;
+      yield* requirePermission("spawnSubagents", "spawn a subchat");
+      const registry = yield* AgentRegistryService;
+      const allBots = yield* registry.listAgents();
+      const agentIds = new Set<string>();
+      for (const ref of bots ?? []) {
+        const wanted = normalizeAgentHandle(ref);
+        const target = allBots.find(
+          (candidate) => candidate.id === ref || normalizeAgentHandle(candidate.name) === wanted,
+        );
+        if (!target) return yield* invalid(`Unknown bot ${ref}.`);
+        agentIds.add(target.id);
+      }
+      const memberIds = agentIds.size > 0 ? [...agentIds] : [callerThreadId];
+      const channel = yield* (yield* ChannelOrchestratorService).spawnSubchat({
+        parentChannelId: `thread_${callerThreadId}`,
+        title,
+        agentIds: memberIds,
+        ...(initialPrompt === undefined ? {} : { initialPrompt }),
+        creatorAgentId: callerThreadId,
+      });
+      return { channel, memberIds };
+    }).pipe(failing),
+  ),
   channel_add_member: McpToolAccess.actsAsCaller(({ room, bot }) =>
     Effect.gen(function* () {
       const ownThreadId = yield* callerId;
@@ -525,6 +612,7 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   ),
   channel_delete: McpToolAccess.actsAsCaller(({ room }) =>
     Effect.gen(function* () {
+      yield* requirePermission("manageRoomsAndSharing", "delete a room");
       const ownThreadId = yield* callerId;
       const found = yield* findRoom(ownThreadId, room);
       yield* (yield* RoomService).deleteRoom(found.id);
@@ -533,21 +621,23 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   ),
   channel_move_project: McpToolAccess.actsAsCaller(({ room, projectId }) =>
     Effect.gen(function* () {
+      yield* requirePermission("manageRoomsAndSharing", "move a room to a project");
       const ownThreadId = yield* callerId;
       const found = yield* findRoom(ownThreadId, room);
-      const { sql } = yield* J3Database;
-      const now = DateTime.formatIso(yield* DateTime.now);
-      yield* sql`
-        UPDATE j3_channels
-        SET project_id = ${projectId}, updated_at = ${now}
-        WHERE id = ${found.id}
-      `;
-      return { ok: true as const, channelId: found.id, projectId };
+      const moved = yield* (yield* ChannelOrchestratorService).moveChannelProject(
+        found.id,
+        projectId,
+      );
+      return { ok: true as const, channelId: moved.id, projectId };
     }).pipe(failing),
   ),
   bot_make: McpToolAccess.actsAsCaller(({ threadId, name, systemPrompt }) =>
     Effect.gen(function* () {
-      const targetId = threadId ? String(threadId) : yield* callerId;
+      const callerThreadId = yield* callerId;
+      const targetId = threadId ? String(threadId) : callerThreadId;
+      if (targetId !== callerThreadId) {
+        yield* requirePermission("modifyOtherAgents", "modify another agent");
+      }
       const agent = yield* (yield* RoomService).makeBot(targetId, {
         ...(name === undefined ? {} : { name }),
         ...(systemPrompt === undefined ? {} : { systemPrompt }),
@@ -557,7 +647,11 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   ),
   bot_remove: McpToolAccess.actsAsCaller(({ threadId }) =>
     Effect.gen(function* () {
-      const targetId = threadId ? String(threadId) : yield* callerId;
+      const callerThreadId = yield* callerId;
+      const targetId = threadId ? String(threadId) : callerThreadId;
+      if (targetId !== callerThreadId) {
+        yield* requirePermission("modifyOtherAgents", "remove another agent");
+      }
       yield* (yield* RoomService).removeBot(targetId);
       return { ok: true as const };
     }).pipe(failing),
@@ -628,7 +722,11 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   ),
   working_set_pin: McpToolAccess.actsAsCaller(({ ref, folder, room, agent }) =>
     Effect.gen(function* () {
+      const callerThreadId = yield* callerId;
       const { channelId, agentId } = yield* workingSetTarget(room, agent);
+      if (agentId !== undefined && agentId !== callerThreadId) {
+        yield* requirePermission("manageRoomsAndSharing", "pin to another agent's shelf");
+      }
       yield* (yield* RefGraphService).pinToWorkingSet({
         channelId,
         refUri: ref,
@@ -640,7 +738,11 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   ),
   working_set_unpin: McpToolAccess.actsAsCaller(({ ref, room, agent }) =>
     Effect.gen(function* () {
+      const callerThreadId = yield* callerId;
       const { channelId, agentId } = yield* workingSetTarget(room, agent);
+      if (agentId !== undefined && agentId !== callerThreadId) {
+        yield* requirePermission("manageRoomsAndSharing", "unpin from another agent's shelf");
+      }
       yield* (yield* RefGraphService).unpinFromWorkingSet(channelId, ref);
       yield* syncAgentWorkingSet(channelId, agentId);
       return { ok: true as const };

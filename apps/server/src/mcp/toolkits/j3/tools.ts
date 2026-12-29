@@ -1,5 +1,6 @@
 import {
   J3ArtifactKind,
+  J3Channel,
   J3ArtifactRevision,
   J3BoardNodeKind,
   J3DmBufferMessage,
@@ -21,7 +22,6 @@ import * as ArtifactService from "../../../j3/ArtifactService.ts";
 import * as ChannelOrchestratorService from "../../../j3/ChannelOrchestratorService.ts";
 import * as InboxActivityService from "../../../j3/InboxActivityService.ts";
 import * as OptMemService from "../../../j3/OptMemService.ts";
-import * as J3Database from "../../../j3/persistence/J3Database.ts";
 import * as QueueService from "../../../j3/QueueService.ts";
 import * as RefGraphService from "../../../j3/RefGraphService.ts";
 import * as RoomService from "../../../j3/RoomService.ts";
@@ -41,7 +41,6 @@ const shared = {
     ArtifactService.ArtifactService,
     ChannelOrchestratorService.ChannelOrchestratorService,
     InboxActivityService.InboxActivityService,
-    J3Database.J3Database,
     OptMemService.OptMemService,
     QueueService.QueueService,
     RefGraphService.RefGraphService,
@@ -68,6 +67,12 @@ const room = Schema.optionalKey(
   TrimmedNonEmptyString.annotate({ description: "A #room you are in. Default: this chat." }),
 );
 const Ok = Schema.Struct({ ok: Schema.Literal(true) });
+const memoryScope = Schema.optionalKey(
+  Schema.Literals(["local", "global"]).annotate({
+    description:
+      "Memory scope. Use `global` for the shared cross-agent memory tree (mem_global); default is this chat or room.",
+  }),
+);
 
 const ArtifactSummary = Schema.Struct({
   ref: Schema.String,
@@ -273,7 +278,7 @@ const MemoWake = reading(
     ...shared,
     description:
       "Load the chat's long-term memory: summaries, recent notes, and spans that still need a summary.",
-    parameters: Schema.Struct({ room }),
+    parameters: Schema.Struct({ room, scope: memoryScope }),
     success: Schema.Struct({
       context: Schema.String,
       totalNotes: Schema.Number,
@@ -287,7 +292,7 @@ const MemoNote = writing(
     ...shared,
     description:
       "Remember one durable fact, decision or preference for later turns. One fact per note.",
-    parameters: Schema.Struct({ content: TrimmedNonEmptyString, room }),
+    parameters: Schema.Struct({ content: TrimmedNonEmptyString, room, scope: memoryScope }),
     success: J3OptMemEntry,
   }),
 );
@@ -300,6 +305,7 @@ const MemoRecall = reading(
       query: TrimmedNonEmptyString,
       mode: Schema.optionalKey(Schema.Literals(["fts", "regex"])),
       room,
+      scope: memoryScope,
     }),
     success: Schema.Struct({ notes: Schema.Array(J3OptMemEntry) }),
   }),
@@ -310,7 +316,7 @@ const MemoZoom = reading(
   Tool.make("memo_zoom", {
     ...shared,
     description: "Read the original notes behind a memory summary, by its lo and hi.",
-    parameters: Schema.Struct({ ...span, room }),
+    parameters: Schema.Struct({ ...span, room, scope: memoryScope }),
     success: Schema.Struct({ notes: Schema.Array(J3OptMemEntry) }),
   }),
 );
@@ -325,6 +331,7 @@ const MemoNap = writing(
       hi: Schema.optionalKey(Schema.Number),
       summary: Schema.optionalKey(TrimmedNonEmptyString),
       room,
+      scope: memoryScope,
     }),
     success: Schema.Struct({ nodes: Schema.Array(J3OptMemNode) }),
   }),
@@ -334,7 +341,7 @@ const MemoForget = writing(
   Tool.make("memo_forget", {
     ...shared,
     description: "Delete a span of remembered notes, only when they are wrong or the user asks.",
-    parameters: Schema.Struct({ ...span, room }),
+    parameters: Schema.Struct({ ...span, room, scope: memoryScope }),
     success: Schema.Struct({ forgotten: Schema.Number }),
   }),
   true,
@@ -434,6 +441,23 @@ const ChannelCreate = writing(
     success: Schema.Struct({
       channelId: Schema.String,
       title: Schema.String,
+      memberIds: Schema.Array(Schema.String),
+    }),
+  }),
+);
+const ChannelSpawnSubchat = writing(
+  "Spawn a subagent room",
+  Tool.make("channel_spawn_subchat", {
+    ...shared,
+    description:
+      "Spawn a collapsible subagent room beneath this thread. `bots` names agents by @handle or thread ID; omitting it uses this agent. `initialPrompt` is posted to the new room.",
+    parameters: Schema.Struct({
+      title: TrimmedNonEmptyString,
+      bots: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+      initialPrompt: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+    success: Schema.Struct({
+      channel: J3Channel,
       memberIds: Schema.Array(Schema.String),
     }),
   }),
@@ -650,6 +674,7 @@ export const J3Toolkit = Toolkit.make(
   ChannelPost,
   ChannelBroadcastWhisper,
   ChannelCreate,
+  ChannelSpawnSubchat,
   ChannelAddMember,
   ChannelDelete,
   ChannelMoveProject,

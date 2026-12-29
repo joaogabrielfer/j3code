@@ -1,12 +1,17 @@
 // oxlint-disable effecttsgo/deterministic-keys effecttsgo/node-builtin-import effecttsgo/global-date-in-effect unicorn/require-post-message-target-origin -- J3 service namespace and channels.postMessage (not Window.postMessage).
 import {
   CommandId,
+  DEFAULT_J3_AGENT_PERMISSIONS,
+  DEFAULT_J3_DELEGATION_POLICY,
+  J3AgentPermissions,
   J3DelegationPolicy,
   J3OperationError,
   MessageId,
   ThreadId,
+  resolveJ3AgentPermissions,
   type J3Agent,
   type J3Channel,
+  type J3DefaultAgentConfig,
   type J3DmBufferMessage,
   type J3PostChannelMessageInput,
   type J3PostChannelMessageResult,
@@ -35,7 +40,9 @@ import {
   isJ3RoomWorkerThread,
   registerJ3CrossDmPingHandler,
   registerJ3RoomWorkerThread,
+  setJ3DefaultPolicy,
   setJ3ThreadContextPart,
+  setJ3ThreadPolicyCache,
   setJ3TurnContext,
   setRegisteredJ3Bot,
 } from "./threadContext.ts";
@@ -47,6 +54,9 @@ const UNTITLED = "new-thread";
 const PROVISIONAL_NAME = /^bot-[a-z0-9]{6}$/;
 
 const decodePolicy = Schema.decodeUnknownOption(Schema.fromJsonString(J3DelegationPolicy));
+const decodePermissions = Schema.decodeUnknownOption(Schema.fromJsonString(J3AgentPermissions));
+const encodePolicy = Schema.encodeSync(Schema.fromJsonString(J3DelegationPolicy));
+const encodePermissions = Schema.encodeSync(Schema.fromJsonString(J3AgentPermissions));
 
 const EFFORT_HINT: Record<string, string> = {
   light: "Prefer working directly; spawn subagents only when clearly worthwhile.",
@@ -85,12 +95,39 @@ export const delegationPolicyText = (policy: J3DelegationPolicy): string =>
         "</delegation_policy>",
       ].join("\n");
 
+export const permissionsText = (
+  permissions: J3AgentPermissions,
+  policy: J3DelegationPolicy | null = null,
+): string => {
+  const swarmLimits = policy
+    ? ` (max ${policy.maxParallel} parallel, depth ${policy.maxDepth})`
+    : "";
+  const siblingLimit =
+    policy && policy.siblingPolicy === "auto" ? ` (up to ${policy.maxSiblings})` : "";
+  return [
+    "<permissions>",
+    "Your effective permissions:",
+    `- Workspace files: ${permissions.files}`,
+    `- Shell commands: ${permissions.shell}`,
+    `- Spawn subagents: ${permissions.spawnSubagents}${swarmLimits}`,
+    `- Spawn sibling threads: ${permissions.siblingThreads}${siblingLimit}`,
+    `- Modify other agents: ${permissions.modifyOtherAgents}`,
+    `- Manage rooms and sharing: ${permissions.manageRoomsAndSharing}`,
+    `- Global OptMem (mem_global): ${permissions.globalMemory}`,
+    `- Global config and defaults: ${permissions.globalConfig}`,
+    "</permissions>",
+  ].join("\n");
+};
+
 export const botContextText = (
   bot: Pick<J3Agent, "id" | "name">,
   named: boolean,
   userHandle = "user",
-): string =>
-  [
+  policy: J3DelegationPolicy | null = null,
+  defaultPermissions: J3AgentPermissions = DEFAULT_J3_AGENT_PERMISSIONS,
+): string => {
+  const permissions = resolveJ3AgentPermissions(policy, defaultPermissions);
+  return [
     "<persistent_bot>",
     named
       ? `You are @${bot.name}, a persistent bot. This thread is your home and stays open across tasks.`
@@ -99,13 +136,20 @@ export const botContextText = (
     `The user's handle is @${userHandle}. In group rooms, only ping @${userHandle} when you genuinely need the user's input, approval, or review; normal bot-to-bot talk should stay ambient so it only lights up subtly without notifying.`,
     "In DMs, replies notify the user by default unless muted; use dm_send_silent for minor mid-turn progress updates and dm_check_buffer to inspect any buffered notes the user left while you worked.",
     "Your memory outlives this conversation: load it with memo_wake when a task starts, and keep lasting facts, decisions and preferences with memo_note.",
+    permissionsText(permissions, policy),
     "</persistent_bot>",
   ].join("\n");
+};
 
 export class RoomService extends Context.Service<
   RoomService,
   {
     readonly snapshot: () => Effect.Effect<J3WorkspaceSnapshot, J3OperationError>;
+    readonly getDefaultAgentConfig: () => Effect.Effect<J3DefaultAgentConfig, J3OperationError>;
+    readonly setDefaultAgentConfig: (input: {
+      readonly permissions?: J3AgentPermissions;
+      readonly delegation?: J3DelegationPolicy;
+    }) => Effect.Effect<J3DefaultAgentConfig, J3OperationError>;
     readonly makeBot: (
       threadId: string,
       options?: { readonly name?: string; readonly systemPrompt?: string },
@@ -209,8 +253,36 @@ export const layer = Layer.effect(
       return stored === undefined || stored.trim() === "" ? "user" : normalizeUserHandle(stored);
     });
 
+    const readDefaultAgentConfig = Effect.fn("RoomService.readDefaultAgentConfig")(function* () {
+      const rows = yield* sql<{ readonly key: string; readonly value: string }>`
+        SELECT key, value FROM j3_settings
+        WHERE key IN ('default_agent_permissions', 'default_delegation_policy')
+      `.pipe(Effect.mapError(toOpError("Failed to read default agent config")));
+      const settings = new Map<string, string>();
+      for (const row of rows) settings.set(row.key, row.value);
+      const parsedPermissions = decodePermissions(settings.get("default_agent_permissions"));
+      const parsedDelegation = decodePolicy(settings.get("default_delegation_policy"));
+      const permissions: J3AgentPermissions = {
+        ...DEFAULT_J3_AGENT_PERMISSIONS,
+        ...(parsedPermissions._tag === "Some" ? parsedPermissions.value : {}),
+      };
+      const delegation: J3DelegationPolicy = {
+        ...DEFAULT_J3_DELEGATION_POLICY,
+        ...(parsedDelegation._tag === "Some" ? parsedDelegation.value : {}),
+        permissions,
+      };
+      return { permissions, delegation };
+    });
+
+    const getDefaultAgentConfig: RoomService["Service"]["getDefaultAgentConfig"] = Effect.fn(
+      "RoomService.getDefaultAgentConfig",
+    )(function* () {
+      return yield* readDefaultAgentConfig();
+    });
+
     const refreshContext = Effect.fn("RoomService.refreshContext")(function* (threadId: string) {
       const userHandle = yield* getUserHandle();
+      const defaultConfig = yield* readDefaultAgentConfig();
       const allAgents = yield* agents.listAgents();
       const directBot = allAgents.find((agent) => agent.id === threadId);
       let bot = directBot;
@@ -231,15 +303,56 @@ export const layer = Layer.effect(
         WHERE t3_thread_id = ${threadId} AND delegation_policy_json IS NOT NULL LIMIT 1
       `.pipe(Effect.mapError(toOpError("Failed to read the thread's policy")));
       const policy = decodePolicy(rows[0]?.policy);
+      const effectivePolicy = policy._tag === "Some" ? policy.value : null;
       setJ3TurnContext(
         threadId,
         [
-          bot ? botContextText(bot, !PROVISIONAL_NAME.test(bot.name), userHandle) : "",
-          policy._tag === "Some" ? delegationPolicyText(policy.value) : "",
+          bot
+            ? botContextText(
+                bot,
+                !PROVISIONAL_NAME.test(bot.name),
+                userHandle,
+                effectivePolicy,
+                defaultConfig.permissions,
+              )
+            : "",
+          effectivePolicy ? delegationPolicyText(effectivePolicy) : "",
         ]
           .filter((part) => part !== "")
           .join("\n\n"),
       );
+    });
+
+    const syncThreadPolicyCache = Effect.fn("RoomService.syncThreadPolicyCache")(function* () {
+      const rows = yield* sql<{
+        readonly t3_thread_id: string;
+        readonly delegation_policy_json: string;
+      }>`
+        SELECT t3_thread_id, delegation_policy_json FROM j3_channels
+        WHERE t3_thread_id IS NOT NULL AND delegation_policy_json IS NOT NULL
+      `.pipe(Effect.mapError(toOpError("Failed to read thread policies")));
+      for (const row of rows) {
+        const decoded = decodePolicy(row.delegation_policy_json);
+        if (decoded._tag === "Some") setJ3ThreadPolicyCache(row.t3_thread_id, decoded.value);
+      }
+    });
+
+    const refreshAllContexts = Effect.fn("RoomService.refreshAllContexts")(function* () {
+      const contextThreadIds = new Set<string>();
+      for (const agent of yield* agents.listAgents()) contextThreadIds.add(agent.id);
+      const policyRows = yield* sql<{ readonly id: string }>`
+        SELECT t3_thread_id AS id FROM j3_channels
+        WHERE delegation_policy_json IS NOT NULL AND t3_thread_id IS NOT NULL
+      `.pipe(Effect.orElseSucceed(() => []));
+      for (const row of policyRows) contextThreadIds.add(row.id);
+      const workerRows = yield* sql<{ readonly room_thread_id: string }>`
+        SELECT room_thread_id FROM j3_channel_members
+        WHERE member_kind = 'agent' AND room_thread_id IS NOT NULL
+      `.pipe(Effect.orElseSucceed(() => []));
+      for (const row of workerRows) contextThreadIds.add(row.room_thread_id);
+      yield* Effect.forEach(contextThreadIds, (threadId) => refreshContext(threadId), {
+        discard: true,
+      }).pipe(Effect.ignore({ log: true }));
     });
 
     /** A bot answers to its thread's title, first the generated one, then the name it picks. */
@@ -277,6 +390,16 @@ export const layer = Layer.effect(
       >,
     ) {
       const userHandle = yield* getUserHandle();
+      const defaultConfig = yield* readDefaultAgentConfig();
+      const policyOption = decodePolicy(room.delegationPolicyJson);
+      const roomPolicy = policyOption._tag === "Some" ? policyOption.value : null;
+      const contextText = botContextText(
+        bot,
+        !PROVISIONAL_NAME.test(bot.name),
+        userHandle,
+        roomPolicy,
+        defaultConfig.permissions,
+      );
       const rows = yield* sql<{ readonly room_thread_id: string | null }>`
         SELECT room_thread_id FROM j3_channel_members
         WHERE channel_id = ${room.id} AND member_kind = 'agent' AND member_id = ${bot.id}
@@ -287,10 +410,7 @@ export const layer = Layer.effect(
         const existingShell = yield* readShell(existingId);
         if (existingShell !== null && existingShell.deletedAt === null) {
           registerJ3RoomWorkerThread(existingId, bot.id);
-          setJ3TurnContext(
-            existingId,
-            botContextText(bot, !PROVISIONAL_NAME.test(bot.name), userHandle),
-          );
+          setJ3TurnContext(existingId, contextText);
           return existingShell;
         }
       }
@@ -314,10 +434,7 @@ export const layer = Layer.effect(
         WHERE channel_id = ${room.id} AND member_kind = 'agent' AND member_id = ${bot.id}
       `.pipe(Effect.mapError(toOpError("Failed to save room worker thread")));
       registerJ3RoomWorkerThread(String(targetThreadId), bot.id);
-      setJ3TurnContext(
-        String(targetThreadId),
-        botContextText(bot, !PROVISIONAL_NAME.test(bot.name), userHandle),
-      );
+      setJ3TurnContext(String(targetThreadId), contextText);
       const created = yield* readShell(String(targetThreadId));
       return created ?? homeShell;
     });
@@ -561,21 +678,7 @@ export const layer = Layer.effect(
         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
       `.pipe(Effect.mapError(toOpError("Failed to update user handle")));
 
-      const contextThreadIds = new Set<string>();
-      for (const agent of yield* agents.listAgents()) contextThreadIds.add(agent.id);
-      const policyRows = yield* sql<{ readonly id: string }>`
-        SELECT t3_thread_id AS id FROM j3_channels
-        WHERE delegation_policy_json IS NOT NULL AND t3_thread_id IS NOT NULL
-      `.pipe(Effect.orElseSucceed(() => []));
-      for (const row of policyRows) contextThreadIds.add(row.id);
-      const workerRows = yield* sql<{ readonly room_thread_id: string }>`
-        SELECT room_thread_id FROM j3_channel_members
-        WHERE member_kind = 'agent' AND room_thread_id IS NOT NULL
-      `.pipe(Effect.orElseSucceed(() => []));
-      for (const row of workerRows) contextThreadIds.add(row.room_thread_id);
-      yield* Effect.forEach(contextThreadIds, (threadId) => refreshContext(threadId), {
-        discard: true,
-      }).pipe(Effect.ignore({ log: true }));
+      yield* refreshAllContexts();
       return normalized;
     });
 
@@ -679,6 +782,15 @@ export const layer = Layer.effect(
       }
       return { flushedCount: items.length, sent: true };
     });
+
+    const startupDefaults = yield* readDefaultAgentConfig().pipe(
+      Effect.orElseSucceed(() => ({
+        permissions: DEFAULT_J3_AGENT_PERMISSIONS,
+        delegation: DEFAULT_J3_DELEGATION_POLICY,
+      })),
+    );
+    setJ3DefaultPolicy(startupDefaults.delegation, startupDefaults.permissions);
+    yield* syncThreadPolicyCache().pipe(Effect.ignore({ log: true }));
 
     // Reload checks persisted before a restart. Fired, cancelled and superseded rows are removed,
     // so every remaining row is pending.
@@ -789,21 +901,64 @@ export const layer = Layer.effect(
         existing ??
         (yield* channels.createChannel({ kind: "direct", title: threadId, t3ThreadId: threadId }));
       const updated = yield* channels.updateDelegationPolicy(channel.id, policy);
+      const defaultConfig = yield* readDefaultAgentConfig();
+      setJ3DefaultPolicy(defaultConfig.delegation, defaultConfig.permissions);
+      setJ3ThreadPolicyCache(threadId, policy);
       yield* refreshContext(threadId);
       return updated;
     });
 
+    const setDefaultAgentConfig: RoomService["Service"]["setDefaultAgentConfig"] = Effect.fn(
+      "RoomService.setDefaultAgentConfig",
+    )(function* (input) {
+      const current = yield* readDefaultAgentConfig();
+      const permissions: J3AgentPermissions =
+        input.permissions !== undefined
+          ? { ...DEFAULT_J3_AGENT_PERMISSIONS, ...input.permissions }
+          : input.delegation?.permissions !== undefined
+            ? { ...current.permissions, ...input.delegation.permissions }
+            : current.permissions;
+      const delegation: J3DelegationPolicy = {
+        ...DEFAULT_J3_DELEGATION_POLICY,
+        ...current.delegation,
+        ...input.delegation,
+        permissions,
+      };
+      const now = new Date().toISOString();
+      yield* Effect.gen(function* () {
+        yield* sql`
+          INSERT INTO j3_settings (key, value, updated_at)
+          VALUES ('default_agent_permissions', ${encodePermissions(permissions)}, ${now})
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        `;
+        yield* sql`
+          INSERT INTO j3_settings (key, value, updated_at)
+          VALUES ('default_delegation_policy', ${encodePolicy(delegation)}, ${now})
+          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+        `;
+      }).pipe(
+        sql.withTransaction,
+        Effect.mapError(toOpError("Failed to save default agent config")),
+      );
+      setJ3DefaultPolicy(delegation, permissions);
+      yield* syncThreadPolicyCache();
+      yield* refreshAllContexts();
+      return { permissions, delegation };
+    });
+
     const snapshot = Effect.fn("RoomService.snapshot")(function* () {
-      const [syncedBots, all, unread, activity, userHandle, dmCountRows] = yield* Effect.all([
-        syncBots(),
-        channels.listChannels(),
-        inbox.listInbox("unread"),
-        inbox.listActivity(30),
-        getUserHandle(),
-        sql<{ readonly thread_id: string; readonly cnt: number }>`
-          SELECT thread_id, COUNT(*) AS cnt FROM j3_dm_buffer GROUP BY thread_id
-        `.pipe(Effect.orElseSucceed(() => [])),
-      ]);
+      const [syncedBots, all, unread, activity, userHandle, defaultConfig, dmCountRows] =
+        yield* Effect.all([
+          syncBots(),
+          channels.listChannels(),
+          inbox.listInbox("unread"),
+          inbox.listActivity(30),
+          getUserHandle(),
+          readDefaultAgentConfig(),
+          sql<{ readonly thread_id: string; readonly cnt: number }>`
+            SELECT thread_id, COUNT(*) AS cnt FROM j3_dm_buffer GROUP BY thread_id
+          `.pipe(Effect.orElseSucceed(() => [])),
+        ]);
       const bots = yield* Effect.forEach(syncedBots, (bot) =>
         readShell(bot.id).pipe(
           Effect.map((shell) => {
@@ -812,13 +967,17 @@ export const layer = Layer.effect(
           }),
         ),
       ).pipe(Effect.map((list) => list.filter((bot): bot is J3Agent => bot !== null)));
-      const rooms = all.filter((channel) => channel.kind === "group");
-      const members = yield* Effect.forEach(rooms, (room) => channels.listMembers(room.id));
-      const roomCounts = yield* Effect.forEach(rooms, (room) =>
+      const summaryChannels = all.filter(
+        (channel) => channel.kind === "group" || channel.kind === "subagent",
+      );
+      const members = yield* Effect.forEach(summaryChannels, (channel) =>
+        channels.listMembers(channel.id),
+      );
+      const roomCounts = yield* Effect.forEach(summaryChannels, (channel) =>
         Effect.gen(function* () {
           const cursorRows = yield* sql<{ readonly last_seen_message_id: string | null }>`
             SELECT last_seen_message_id FROM j3_channel_members
-            WHERE channel_id = ${room.id} AND member_kind = 'user' AND member_id = 'user'
+            WHERE channel_id = ${channel.id} AND member_kind = 'user' AND member_id = 'user'
             LIMIT 1
           `.pipe(Effect.orElseSucceed(() => []));
           const lastSeenId = cursorRows[0]?.last_seen_message_id ?? null;
@@ -835,7 +994,7 @@ export const layer = Layer.effect(
             readonly visible_to_json: string | null;
           }>`
             SELECT body, target_agent_ids_json, visible_to_json FROM j3_messages
-            WHERE channel_id = ${room.id} AND seq > ${lastSeenSeq} AND sender_kind != 'user'
+            WHERE channel_id = ${channel.id} AND seq > ${lastSeenSeq} AND sender_kind != 'user'
           `.pipe(Effect.orElseSucceed(() => []));
           let unreadCount = 0;
           let mentionCount = 0;
@@ -875,19 +1034,19 @@ export const layer = Layer.effect(
           .filter((entry) => entry.inactive)
           .map((entry) => entry.botId),
       );
+      const summaries = summaryChannels.map((channel, index) => ({
+        channel,
+        botIds: (members[index] ?? [])
+          .filter((member) => member.memberKind === "agent" && !inactiveBotIds.has(member.memberId))
+          .map((member) => member.memberId),
+        thinkingBotIds: [...(thinking.get(channel.id) ?? [])],
+        unreadCount: roomCounts[index]?.unreadCount ?? 0,
+        mentionCount: roomCounts[index]?.mentionCount ?? 0,
+      }));
       return {
         bots,
-        rooms: rooms.map((channel, index) => ({
-          channel,
-          botIds: (members[index] ?? [])
-            .filter(
-              (member) => member.memberKind === "agent" && !inactiveBotIds.has(member.memberId),
-            )
-            .map((member) => member.memberId),
-          thinkingBotIds: [...(thinking.get(channel.id) ?? [])],
-          unreadCount: roomCounts[index]?.unreadCount ?? 0,
-          mentionCount: roomCounts[index]?.mentionCount ?? 0,
-        })),
+        rooms: summaries.filter((summary) => summary.channel.kind === "group"),
+        subagentRooms: summaries.filter((summary) => summary.channel.kind === "subagent"),
         policies: all.flatMap((channel) =>
           channel.t3ThreadId && channel.delegationPolicyJson
             ? [{ threadId: channel.t3ThreadId, policyJson: channel.delegationPolicyJson }]
@@ -896,6 +1055,8 @@ export const layer = Layer.effect(
         inbox: unread,
         activity,
         userHandle,
+        defaultPermissions: defaultConfig.permissions,
+        defaultDelegationPolicy: defaultConfig.delegation,
         dmBufferCounts: dmCountRows.map((row) => ({
           threadId: row.thread_id,
           count: Number(row.cnt),
@@ -903,14 +1064,7 @@ export const layer = Layer.effect(
       };
     });
 
-    const threadIds = yield* sql<{ readonly id: string }>`
-      SELECT id FROM j3_agents
-      UNION SELECT t3_thread_id AS id FROM j3_channels WHERE delegation_policy_json IS NOT NULL
-        AND t3_thread_id IS NOT NULL
-    `.pipe(Effect.orElseSucceed(() => []));
-    yield* Effect.forEach(threadIds, ({ id }) => refreshContext(id), { discard: true }).pipe(
-      Effect.ignore({ log: true }),
-    );
+    yield* refreshAllContexts().pipe(Effect.ignore({ log: true }));
 
     const CROSS_DM_PING_RE = /(?:^|[\s([{'"])@([a-z0-9][a-z0-9_-]*)/gi;
     const LEGACY_THREAD_LINK_RE =
@@ -995,6 +1149,8 @@ export const layer = Layer.effect(
 
     return {
       snapshot,
+      getDefaultAgentConfig,
+      setDefaultAgentConfig,
       makeBot,
       removeBot,
       deleteRoom,

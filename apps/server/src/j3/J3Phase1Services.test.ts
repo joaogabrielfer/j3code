@@ -7,7 +7,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { layer as agentLayer } from "./AgentRegistryService.ts";
+import { AgentRegistryService, layer as agentLayer } from "./AgentRegistryService.ts";
 import { ChannelOrchestratorService, layer as channelLayer } from "./ChannelOrchestratorService.ts";
 import { layer as inboxLayer } from "./InboxActivityService.ts";
 import { layerMemory } from "./persistence/J3Database.ts";
@@ -138,6 +138,65 @@ describe("ChannelOrchestratorService", () => {
 
       expect(group.memoryTreeId).toBe(`mem_${group.id}`);
       expect(group.memoryTreeId).not.toBe(`mem_chan_${group.id}`);
+    }).pipe(Effect.provide(channelTestLayer)),
+  );
+
+  it.effect(
+    "spawns subagent channels with creator and agent members while user stays unjoined",
+    () =>
+      Effect.gen(function* () {
+        const agents = yield* AgentRegistryService;
+        const channels = yield* ChannelOrchestratorService;
+        const creator = yield* agents.createAgent({ name: "lead", systemPrompt: "Lead" });
+        const helper = yield* agents.createAgent({ name: "helper", systemPrompt: "Helper" });
+        const parent = yield* channels.createChannel({ kind: "group", title: "parent-room" });
+
+        const sub = yield* channels.spawnSubchat({
+          parentChannelId: parent.id,
+          title: "investigate-flake",
+          agentIds: [helper.id],
+          creatorAgentId: creator.id,
+        });
+
+        expect(sub.kind).toBe("subagent");
+        expect(sub.parentChannelId).toBe(parent.id);
+        expect(sub.userJoined).toBe(false);
+        expect(sub.pingByDefault).toBe(false);
+        expect(sub.memoryTreeId).toBe(`mem_${sub.id}`);
+
+        const members = yield* channels.listMembers(sub.id);
+        expect(members.some((m) => m.memberKind === "user")).toBe(false);
+        expect(
+          members
+            .filter((m) => m.memberKind === "agent")
+            .map((m) => m.memberId)
+            .sort(),
+        ).toEqual([creator.id, helper.id].sort());
+      }).pipe(Effect.provide(channelTestLayer)),
+  );
+
+  it.effect("joins a channel as the user and creates the user member row", () =>
+    Effect.gen(function* () {
+      const channels = yield* ChannelOrchestratorService;
+      const parent = yield* channels.createChannel({ kind: "group", title: "parent-room" });
+      const sub = yield* channels.spawnSubchat({
+        parentChannelId: parent.id,
+        title: "quiet-subchat",
+        agentIds: [],
+      });
+      expect(sub.userJoined).toBe(false);
+
+      const joined = yield* channels.joinChannelAsUser(sub.id);
+      expect(joined.userJoined).toBe(true);
+      expect((yield* channels.getChannel(sub.id))?.userJoined).toBe(true);
+
+      const members = yield* channels.listMembers(sub.id);
+      const userMember = members.find((m) => m.memberKind === "user" && m.memberId === "user");
+      expect(userMember).toBeDefined();
+      expect(userMember?.ambientMode).toBe("passive");
+
+      const missingExit = yield* Effect.exit(channels.joinChannelAsUser("chan_missing"));
+      expect(missingExit._tag).toBe("Failure");
     }).pipe(Effect.provide(channelTestLayer)),
   );
 

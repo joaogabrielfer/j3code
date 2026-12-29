@@ -311,11 +311,60 @@ const migration004UserProfileAndDmBuffer: J3Migration = {
     }),
 };
 
+const migration005UnifyMemoryTreeIds: J3Migration = {
+  id: 5,
+  name: "005_j3_unify_memory_tree_ids",
+  run: (sql) =>
+    Effect.gen(function* () {
+      const legacyChannels = yield* sql<{
+        readonly id: string;
+        readonly memory_tree_id: string;
+      }>`
+        SELECT id, memory_tree_id FROM j3_channels
+        WHERE memory_tree_id LIKE 'mem_chan_%'
+          AND memory_tree_id != ('mem_' || id)
+      `;
+
+      for (const channel of legacyChannels) {
+        const legacyTreeId = channel.memory_tree_id;
+        const targetTreeId = `mem_${channel.id}`;
+        yield* sql`
+          UPDATE OR IGNORE j3_optmem_entries
+          SET tree_id = ${targetTreeId}
+          WHERE tree_id = ${legacyTreeId}
+        `;
+        yield* sql`
+          UPDATE OR IGNORE j3_optmem_nodes
+          SET tree_id = ${targetTreeId}
+          WHERE tree_id = ${legacyTreeId}
+        `;
+        yield* sql`
+          DELETE FROM j3_optmem_fts
+          WHERE tree_id = ${legacyTreeId}
+            AND idx IN (SELECT idx FROM j3_optmem_fts WHERE tree_id = ${targetTreeId})
+        `;
+        yield* sql`
+          UPDATE j3_optmem_fts
+          SET tree_id = ${targetTreeId}
+          WHERE tree_id = ${legacyTreeId}
+        `;
+      }
+
+      yield* sql`
+        UPDATE j3_channels
+        SET memory_tree_id = 'mem_' || id
+        WHERE memory_tree_id LIKE 'mem_chan_%'
+          AND memory_tree_id != ('mem_' || id)
+      `;
+    }),
+};
+
 export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
   migration001Foundation,
   migration002PoliciesAndShelf,
   migration003RoomWorkersAndAsync,
   migration004UserProfileAndDmBuffer,
+  migration005UnifyMemoryTreeIds,
 ];
 
 export const J3_MIGRATION_HEAD = J3_MIGRATIONS[J3_MIGRATIONS.length - 1]?.id ?? 0;

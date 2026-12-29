@@ -33,6 +33,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import { getJ3EffectivePolicy } from "../../../j3/threadContext.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
@@ -329,9 +330,30 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           threads,
           projection: { thread },
         } = yield* readThread(input.threadId);
+        const callerContext = yield* readCaller();
+        if (callerContext.caller && callerContext.caller.id !== thread.id) {
+          const j3Policy = getJ3EffectivePolicy(callerContext.caller.id);
+          if (j3Policy) {
+            const perm = j3Policy.permissions.modifyOtherAgents;
+            if (perm === "deny") {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message:
+                  "Changing another agent's model is disabled by this agent's permissions (modifyOtherAgents: deny).",
+              });
+            }
+            if (perm === "ask") {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message:
+                  "Changing another agent's model requires user approval (modifyOtherAgents: ask). Ask the user first.",
+              });
+            }
+          }
+        }
         const providers = yield* (yield* ProviderRegistry.ProviderRegistry).getProviders;
         yield* refuseAgentModePick({
-          callerRuntimeMode: (yield* readCaller()).limits.runtimeMode,
+          callerRuntimeMode: callerContext.limits.runtimeMode,
           picked: modelSelection.options,
           descriptors: providerOptionDescriptors(
             providers.find((provider) => provider.instanceId === modelSelection.instanceId),

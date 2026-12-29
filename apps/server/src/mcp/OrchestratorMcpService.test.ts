@@ -1,14 +1,17 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { assert, describe, it } from "@effect/vitest";
+import { afterEach, assert, describe, it } from "@effect/vitest";
 import {
   CommandId,
   ContextTransferId,
+  DEFAULT_J3_AGENT_PERMISSIONS,
+  DEFAULT_J3_DELEGATION_POLICY,
   EnvironmentId,
   EventId,
   type ExecutionEnvironmentDescriptor,
   GitCommandError,
   isLiveSubagentShell,
+  type J3DelegationPolicy,
   MessageId,
   type ModelSelection,
   NodeId,
@@ -95,6 +98,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
+import { resetJ3PolicyCacheForTests, setJ3ThreadPolicyCache } from "../j3/threadContext.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
@@ -5014,5 +5018,344 @@ describe("OrchestratorMcpService thread stop", () => {
           assert.isFalse(Orchestrator.threadHasUnfinishedWork(childAfter));
         }).pipe(Effect.provide(layerTest));
       }),
+  );
+});
+
+it.layer(layerMcpSupportBase)("OrchestratorMcpService J3 policy enforcement", (it) => {
+  afterEach(() => {
+    resetJ3PolicyCacheForTests();
+  });
+
+  const parentThreadId = ThreadId.make("thread:j3-policy-parent");
+  const childThreadId = ThreadId.make("thread:j3-policy-child");
+  const parentRunId = RunId.make("run:j3-policy-parent");
+  const parentNodeId = NodeId.make("node:j3-policy-root");
+  const taskId = NodeId.make("node:j3-policy-task");
+  const projectId = ProjectId.make("project:j3-policy");
+  const opencodeInstanceId = ProviderInstanceId.make("opencode");
+  const claudeInstanceId = ProviderInstanceId.make("claudeAgent");
+  const opencodeDriver = ProviderDriverKind.make("opencode");
+  const claudeDriver = ProviderDriverKind.make("claudeAgent");
+  const opencodeModel = "deepseek-v4.1-flash";
+
+  const scope: McpInvocationScope = {
+    environmentId: EnvironmentId.make("environment:j3-policy"),
+    requestNamespace: "provider-session:j3-policy",
+    thread: {
+      threadId: parentThreadId,
+      providerSessionId: "provider-session:j3-policy",
+      providerInstanceId: opencodeInstanceId,
+    },
+    client: undefined,
+    capabilities: new Set(["orchestration"]),
+    issuedAt: 1,
+  };
+
+  const policy = (overrides: Partial<J3DelegationPolicy> = {}): J3DelegationPolicy => ({
+    ...DEFAULT_J3_DELEGATION_POLICY,
+    ...overrides,
+  });
+
+  const providerSnapshot = (input: {
+    readonly instanceId: ProviderInstanceId;
+    readonly driver: ProviderDriverKind;
+    readonly model: string;
+  }): ServerProvider => ({
+    instanceId: input.instanceId,
+    driver: input.driver,
+    enabled: true,
+    installed: true,
+    version: "test",
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-09-13T00:00:00.000Z",
+    models: [{ slug: input.model, name: input.model, isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  });
+
+  const parentProjection = (
+    subagents: ReadonlyArray<OrchestrationV2Subagent> = [],
+  ): OrchestrationV2ThreadProjection =>
+    makeThreadProjection(parentThreadId, {
+      thread: {
+        projectId,
+        title: "J3 policy parent",
+        createdBy: "user",
+        creationSource: "web",
+        modelSelection: { instanceId: opencodeInstanceId, model: opencodeModel },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      },
+      runs: [
+        makeRun({
+          id: parentRunId,
+          threadId: parentThreadId,
+          ordinal: 1,
+          status: "running",
+          rootNodeId: parentNodeId,
+          providerInstanceId: opencodeInstanceId,
+          modelSelection: { instanceId: opencodeInstanceId, model: opencodeModel },
+        }),
+      ],
+      subagents,
+    });
+
+  const childProjection = makeThreadProjection(childThreadId, {
+    thread: {
+      title: "J3 policy child",
+      modelSelection: { instanceId: opencodeInstanceId, model: opencodeModel },
+    },
+  });
+
+  const delegatedTask = (
+    overrides: Partial<OrchestrationV2Subagent> = {},
+  ): OrchestrationV2Subagent =>
+    makeSubagent({
+      id: taskId,
+      threadId: parentThreadId,
+      runId: parentRunId,
+      parentNodeId,
+      providerInstanceId: opencodeInstanceId,
+      driver: opencodeDriver,
+      childThreadId,
+      prompt: "Do the task.",
+      model: opencodeModel,
+      status: "running",
+      ...overrides,
+    });
+
+  const policyLayer = (
+    options: {
+      readonly providers?: ReadonlyArray<ServerProvider>;
+      readonly adapterInstanceIds?: ReadonlyArray<ProviderInstanceId>;
+      readonly afterDispatchTask?: OrchestrationV2Subagent;
+    } = {},
+  ) => {
+    let subagents: ReadonlyArray<OrchestrationV2Subagent> = [];
+    return layerOrchestratorMcp({
+      providers: options.providers ?? [
+        providerSnapshot({
+          instanceId: opencodeInstanceId,
+          driver: opencodeDriver,
+          model: opencodeModel,
+        }),
+      ],
+      adapterInstanceIds: options.adapterInstanceIds ?? [opencodeInstanceId],
+      wrapThreads: (real) =>
+        ThreadManagementService.ThreadManagementService.of({
+          ...real,
+          hasReceipt: () => Effect.succeed(false),
+          assertProviderInstanceEnabled: () => Effect.void,
+          isProviderInstanceEnabledForProject: () => Effect.succeed(true),
+          getThreadRecords: (threadId) =>
+            Effect.succeed(
+              threadId === parentThreadId ? parentProjection(subagents) : childProjection,
+            ),
+          dispatch: () =>
+            Effect.sync(() => {
+              if (options.afterDispatchTask !== undefined) {
+                subagents = [options.afterDispatchTask];
+              }
+              return {
+                sequence: 1,
+                storedEvents:
+                  options.afterDispatchTask === undefined
+                    ? []
+                    : [subagentUpdatedEvent(1, options.afterDispatchTask)],
+              };
+            }),
+        }),
+    });
+  };
+
+  it.effect("rejects delegate_task when delegation is off or spawnSubagents is deny or ask", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      yield* Effect.sync(() => setJ3ThreadPolicyCache(parentThreadId, policy({ mode: "off" })));
+      const off = yield* service
+        .delegateTask(scope, {
+          task: "Do the task.",
+          mode: "async",
+          clientRequestId: "j3-policy-off",
+        })
+        .pipe(Effect.flip);
+      assert.equal(off.code, "capability_denied");
+      assert.equal(
+        off.message,
+        "Subagent delegation is disabled by this agent's permissions (spawnSubagents: deny).",
+      );
+
+      yield* Effect.sync(() =>
+        setJ3ThreadPolicyCache(
+          parentThreadId,
+          policy({
+            mode: "subchats_and_siblings",
+            permissions: { ...DEFAULT_J3_AGENT_PERMISSIONS, spawnSubagents: "deny" },
+          }),
+        ),
+      );
+      const deny = yield* service
+        .delegateTask(scope, {
+          task: "Do the task.",
+          mode: "async",
+          clientRequestId: "j3-policy-deny",
+        })
+        .pipe(Effect.flip);
+      assert.equal(deny.code, "capability_denied");
+      assert.equal(
+        deny.message,
+        "Subagent delegation is disabled by this agent's permissions (spawnSubagents: deny).",
+      );
+
+      yield* Effect.sync(() =>
+        setJ3ThreadPolicyCache(
+          parentThreadId,
+          policy({
+            mode: "subchats_and_siblings",
+            permissions: { ...DEFAULT_J3_AGENT_PERMISSIONS, spawnSubagents: "ask" },
+          }),
+        ),
+      );
+      const ask = yield* service
+        .delegateTask(scope, {
+          task: "Do the task.",
+          mode: "async",
+          clientRequestId: "j3-policy-ask",
+        })
+        .pipe(Effect.flip);
+      assert.equal(ask.code, "capability_denied");
+      assert.equal(
+        ask.message,
+        "Spawning subagents requires user approval for this agent (spawnSubagents: ask). Ask the user before delegating.",
+      );
+    }).pipe(Effect.provide(policyLayer())),
+  );
+
+  it.effect("enforces allowed worker models on explicit and inherited delegation", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      yield* Effect.sync(() =>
+        setJ3ThreadPolicyCache(
+          parentThreadId,
+          policy({ allowedWorkers: ["opencode/deepseek-v4.1-flash"] }),
+        ),
+      );
+      const disallowed = yield* service
+        .delegateTask(scope, {
+          task: "Do the task.",
+          target: { providerInstanceId: claudeInstanceId, model: "claude-haiku" },
+          mode: "async",
+          clientRequestId: "j3-policy-disallowed-model",
+        })
+        .pipe(Effect.flip);
+      assert.equal(disallowed.code, "capability_denied");
+      assert.equal(
+        disallowed.message,
+        "Model claudeAgent/claude-haiku is not permitted by this agent's delegation policy. Allowed models: opencode/deepseek-v4.1-flash.",
+      );
+
+      const inherited = yield* service.delegateTask(scope, {
+        task: "Do the task.",
+        mode: "async",
+        clientRequestId: "j3-policy-inherited-model",
+      });
+      assert.equal(inherited.status, "running");
+      assert.equal(inherited.providerInstanceId, opencodeInstanceId);
+      assert.equal(inherited.model, opencodeModel);
+    }).pipe(
+      Effect.provide(
+        policyLayer({
+          providers: [
+            providerSnapshot({
+              instanceId: opencodeInstanceId,
+              driver: opencodeDriver,
+              model: opencodeModel,
+            }),
+            providerSnapshot({
+              instanceId: claudeInstanceId,
+              driver: claudeDriver,
+              model: "claude-haiku",
+            }),
+          ],
+          adapterInstanceIds: [opencodeInstanceId, claudeInstanceId],
+          afterDispatchTask: delegatedTask(),
+        }),
+      ),
+    ),
+  );
+
+  it.effect("rejects a second concurrent delegate_task at maxParallel", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      yield* Effect.sync(() =>
+        setJ3ThreadPolicyCache(parentThreadId, policy({ maxParallel: 1, allowedWorkers: [] })),
+      );
+      const first = yield* service.delegateTask(scope, {
+        task: "First task.",
+        mode: "async",
+        clientRequestId: "j3-parallel-1",
+      });
+      assert.equal(first.status, "running");
+      const second = yield* service
+        .delegateTask(scope, {
+          task: "Second task.",
+          mode: "async",
+          clientRequestId: "j3-parallel-2",
+        })
+        .pipe(Effect.flip);
+      assert.equal(second.code, "capability_denied");
+      assert.equal(
+        second.message,
+        "Max parallel subagents reached (1/1). Wait for a running subagent to finish before spawning another.",
+      );
+    }).pipe(Effect.provide(policyLayer({ afterDispatchTask: delegatedTask() }))),
+  );
+
+  it.effect("rejects sibling thread spawning when denied or needing confirmation", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      yield* Effect.sync(() =>
+        setJ3ThreadPolicyCache(
+          parentThreadId,
+          policy({
+            mode: "subchats_and_siblings",
+            permissions: { ...DEFAULT_J3_AGENT_PERMISSIONS, siblingThreads: "deny" },
+          }),
+        ),
+      );
+      const denied = yield* service
+        .createThreads(scope, {
+          threads: [{ prompt: "Start a sibling." }],
+          clientRequestId: "j3-sibling-deny",
+        })
+        .pipe(Effect.flip);
+      assert.equal(denied.code, "capability_denied");
+      assert.equal(
+        denied.message,
+        "Spawning sibling threads is disabled by this agent's permissions (siblingThreads: deny).",
+      );
+
+      yield* Effect.sync(() =>
+        setJ3ThreadPolicyCache(
+          parentThreadId,
+          policy({
+            mode: "subchats_and_siblings",
+            permissions: { ...DEFAULT_J3_AGENT_PERMISSIONS, siblingThreads: "ask" },
+          }),
+        ),
+      );
+      const asked = yield* service
+        .createThreads(scope, {
+          threads: [{ prompt: "Start a sibling." }],
+          clientRequestId: "j3-sibling-ask",
+        })
+        .pipe(Effect.flip);
+      assert.equal(asked.code, "capability_denied");
+      assert.equal(
+        asked.message,
+        "Spawning sibling threads requires user confirmation (siblingThreads: ask). Ask the user first.",
+      );
+    }).pipe(Effect.provide(policyLayer())),
   );
 });

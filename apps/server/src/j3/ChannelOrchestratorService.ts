@@ -105,6 +105,7 @@ export interface ChannelOrchestratorServiceShape {
     input: J3AddChannelMemberInput,
   ) => Effect.Effect<J3ChannelMember, J3OperationError>;
   readonly joinChannel: (channelId: string) => Effect.Effect<J3Channel, J3OperationError>;
+  readonly joinChannelAsUser: (channelId: string) => Effect.Effect<J3Channel, J3OperationError>;
   readonly listMessages: (
     channelId: string,
     viewerId?: string,
@@ -364,7 +365,7 @@ export const layer = Layer.effect(
         };
       });
 
-    const joinChannel: ChannelOrchestratorServiceShape["joinChannel"] = (channelId) =>
+    const joinChannelAsUser: ChannelOrchestratorServiceShape["joinChannelAsUser"] = (channelId) =>
       Effect.gen(function* () {
         const existing = yield* getChannel(channelId);
         if (!existing) {
@@ -374,9 +375,16 @@ export const layer = Layer.effect(
         yield* sql`
           UPDATE j3_channels SET user_joined = 1, updated_at = ${now} WHERE id = ${channelId}
         `.pipe(Effect.mapError(toOpError("Failed to join channel")));
-        yield* addMember({ channelId, memberKind: "user", memberId: "user" });
+        yield* sql`
+          INSERT INTO j3_channel_members (
+            channel_id, member_kind, member_id, ambient_mode, last_seen_message_id
+          ) VALUES (${channelId}, 'user', 'user', 'passive', NULL)
+          ON CONFLICT(channel_id, member_kind, member_id) DO NOTHING
+        `.pipe(Effect.mapError(toOpError("Failed to add user channel member")));
         return { ...existing, userJoined: true, updatedAt: now };
       });
+
+    const joinChannel: ChannelOrchestratorServiceShape["joinChannel"] = joinChannelAsUser;
 
     const listMessages: ChannelOrchestratorServiceShape["listMessages"] = (channelId, viewerId) =>
       sql<MessageRow>`
@@ -585,6 +593,14 @@ export const layer = Layer.effect(
           agentIds: [...input.agentIds],
         });
 
+        if (input.creatorAgentId) {
+          yield* addMember({
+            channelId: channel.id,
+            memberKind: "agent",
+            memberId: input.creatorAgentId,
+          });
+        }
+
         if (input.initialPrompt) {
           yield* postMessage({
             channelId: channel.id,
@@ -766,6 +782,7 @@ export const layer = Layer.effect(
       listMembers,
       addMember,
       joinChannel,
+      joinChannelAsUser,
       listMessages,
       postMessage,
       broadcastWhisper,

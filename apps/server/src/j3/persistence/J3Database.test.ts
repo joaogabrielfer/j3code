@@ -51,6 +51,52 @@ describe("J3Database", () => {
     }).pipe(Effect.provide(layerMemory)),
   );
 
+  it.effect("migrates legacy channel memory tree ids and their OptMem rows", () =>
+    Effect.gen(function* () {
+      const { sql } = yield* J3Database;
+
+      yield* sql`
+        INSERT INTO j3_channels (id, kind, title, memory_tree_id, created_at, updated_at)
+        VALUES ('chan_abc', 'group', 'Legacy Room', 'mem_chan_chan_abc', '2026-01-01', '2026-01-01')
+      `;
+      yield* sql`
+        INSERT INTO j3_optmem_entries (tree_id, idx, author, content, created_at)
+        VALUES ('mem_chan_chan_abc', 0, 'user', 'Legacy fact', '2026-01-01')
+      `;
+      yield* sql`
+        INSERT INTO j3_optmem_nodes (tree_id, lo, hi, summary, stale, updated_at)
+        VALUES ('mem_chan_chan_abc', 0, 0, 'Legacy summary', 0, '2026-01-01')
+      `;
+      yield* sql`
+        INSERT INTO j3_optmem_fts (tree_id, idx, content)
+        VALUES ('mem_chan_chan_abc', 0, 'Legacy fact')
+      `;
+
+      yield* sql`DELETE FROM j3_schema_migrations WHERE id = 5`;
+      yield* runJ3Migrations(sql);
+
+      const channels = yield* sql<{ readonly memory_tree_id: string }>`
+        SELECT memory_tree_id FROM j3_channels WHERE id = 'chan_abc'
+      `;
+      expect(channels[0]?.memory_tree_id).toBe("mem_chan_abc");
+
+      const entries = yield* sql<{ readonly tree_id: string }>`
+        SELECT tree_id FROM j3_optmem_entries WHERE content = 'Legacy fact'
+      `;
+      expect(entries.map((row) => row.tree_id)).toEqual(["mem_chan_abc"]);
+
+      const nodes = yield* sql<{ readonly tree_id: string }>`
+        SELECT tree_id FROM j3_optmem_nodes WHERE summary = 'Legacy summary'
+      `;
+      expect(nodes.map((row) => row.tree_id)).toEqual(["mem_chan_abc"]);
+
+      const ftsRows = yield* sql<{ readonly tree_id: string }>`
+        SELECT tree_id FROM j3_optmem_fts WHERE content = 'Legacy fact'
+      `;
+      expect(ftsRows.map((row) => row.tree_id)).toEqual(["mem_chan_abc"]);
+    }).pipe(Effect.provide(layerMemory)),
+  );
+
   it.effect(
     "rolls back a failing migration without persisting partial schema or migration row",
     () =>

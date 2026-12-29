@@ -84,6 +84,7 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import { getJ3EffectivePolicy } from "../j3/threadContext.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -292,6 +293,65 @@ export const isThreadManagementError = Schema.is(ThreadManagementService.ThreadM
 
 function failure(code: OrchestratorMcpFailure["code"], message: string): OrchestratorMcpFailure {
   return new OrchestratorMcpFailure({ code, message });
+}
+
+type J3EffectivePolicy = NonNullable<ReturnType<typeof getJ3EffectivePolicy>>;
+
+const J3_ACTIVE_SUBAGENT_STATUSES: ReadonlySet<OrchestrationV2Subagent["status"]> = new Set([
+  "idle",
+  "pending",
+  "running",
+  "waiting",
+]);
+
+function j3DelegationDenial(effective: J3EffectivePolicy): OrchestratorMcpFailure | null {
+  const { policy, permissions } = effective;
+  if (policy.mode === "off" || permissions.spawnSubagents === "deny") {
+    return failure(
+      "capability_denied",
+      "Subagent delegation is disabled by this agent's permissions (spawnSubagents: deny).",
+    );
+  }
+  if (permissions.spawnSubagents === "ask") {
+    return failure(
+      "capability_denied",
+      "Spawning subagents requires user approval for this agent (spawnSubagents: ask). Ask the user before delegating.",
+    );
+  }
+  return null;
+}
+
+function j3SiblingThreadDenial(effective: J3EffectivePolicy): OrchestratorMcpFailure | null {
+  const { policy, permissions } = effective;
+  if (permissions.siblingThreads === "deny" || policy.siblingPolicy === "off") {
+    return failure(
+      "capability_denied",
+      "Spawning sibling threads is disabled by this agent's permissions (siblingThreads: deny).",
+    );
+  }
+  if (
+    permissions.siblingThreads === "ask" ||
+    (policy.siblingPolicy === "propose" && permissions.siblingThreads !== "allow")
+  ) {
+    return failure(
+      "capability_denied",
+      "Spawning sibling threads requires user confirmation (siblingThreads: ask). Ask the user first.",
+    );
+  }
+  return null;
+}
+
+function j3WorkerModelAllowed(
+  allowedWorkers: ReadonlyArray<string>,
+  selection: { readonly instanceId: string; readonly model: string },
+): boolean {
+  if (allowedWorkers.length === 0) return true;
+  const full = `${selection.instanceId}/${selection.model}`.toLowerCase();
+  const bare = selection.model.toLowerCase();
+  return allowedWorkers.some((entry) => {
+    const normalized = entry.trim().toLowerCase();
+    return normalized === full || normalized === bare;
+  });
 }
 
 export function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
@@ -1652,6 +1712,30 @@ const make = Effect.gen(function* () {
     const parent = yield* loadCallerRecords(threadScope.thread.threadId, ["runs"]);
     return { scope: threadScope, parent } as const;
   });
+
+  const assertJ3DelegationAllowed = Effect.fn("OrchestratorMcpService.assertJ3DelegationAllowed")(
+    function* (
+      threadId: ThreadId,
+    ): Effect.fn.Return<J3EffectivePolicy | null, OrchestratorMcpFailure> {
+      const effective = getJ3EffectivePolicy(threadId);
+      if (effective === null) return null;
+      const denial = j3DelegationDenial(effective);
+      if (denial !== null) return yield* denial;
+      const { subagents } = yield* loadThreadRecords(threadId, ["subagents"], {
+        omitSettledSubagents: true,
+      });
+      const activeCount = subagents.filter((task) =>
+        J3_ACTIVE_SUBAGENT_STATUSES.has(task.status),
+      ).length;
+      if (activeCount >= effective.policy.maxParallel) {
+        return yield* failure(
+          "capability_denied",
+          `Max parallel subagents reached (${activeCount}/${effective.policy.maxParallel}). Wait for a running subagent to finish before spawning another.`,
+        );
+      }
+      return effective;
+    },
+  );
 
   const resolveProjectTarget = (
     parent: Pick<OrchestrationV2ThreadProjection, "thread"> | undefined,
@@ -3280,6 +3364,21 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        const effectiveJ3 = yield* assertJ3DelegationAllowed(scope.thread.threadId);
+        if (effectiveJ3 !== null && effectiveJ3.policy.allowedWorkers.length > 0) {
+          const parentThread = yield* loadThreadRecords(scope.thread.threadId, []);
+          const selection = {
+            instanceId:
+              input.target.providerInstanceId ?? parentThread.thread.modelSelection.instanceId,
+            model: input.target.model ?? parentThread.thread.modelSelection.model,
+          };
+          if (!j3WorkerModelAllowed(effectiveJ3.policy.allowedWorkers, selection)) {
+            return yield* failure(
+              "capability_denied",
+              `Model ${selection.instanceId}/${selection.model} is not permitted by this agent's delegation policy. Allowed models: ${effectiveJ3.policy.allowedWorkers.join(", ")}.`,
+            );
+          }
+        }
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3291,6 +3390,7 @@ const make = Effect.gen(function* () {
           : readTask(scope, taskId, false, true);
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+      const effectiveJ3 = yield* assertJ3DelegationAllowed(scope.thread.threadId);
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -3329,6 +3429,15 @@ const make = Effect.gen(function* () {
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
       });
+      if (
+        effectiveJ3 !== null &&
+        !j3WorkerModelAllowed(effectiveJ3.policy.allowedWorkers, target.modelSelection)
+      ) {
+        return yield* failure(
+          "capability_denied",
+          `Model ${target.modelSelection.instanceId}/${target.modelSelection.model} is not permitted by this agent's delegation policy. Allowed models: ${effectiveJ3.policy.allowedWorkers.join(", ")}.`,
+        );
+      }
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,
         input.runtimeMode,
@@ -3707,6 +3816,11 @@ const make = Effect.gen(function* () {
     createThreads: Effect.fn("OrchestratorMcpService.createThreads")(
       function* (callerScope, input) {
         const { scope, parent } = yield* loadThreadCaller(callerScope, "create_threads");
+        const effectiveJ3 = getJ3EffectivePolicy(scope.thread.threadId);
+        if (effectiveJ3 !== null) {
+          const denial = j3SiblingThreadDenial(effectiveJ3);
+          if (denial !== null) return yield* denial;
+        }
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (
           parentRun === undefined ||

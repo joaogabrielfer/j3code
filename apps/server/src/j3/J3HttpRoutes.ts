@@ -13,6 +13,7 @@ import {
   AuthOrchestrationReadScope,
   J3_CLIENT_CAPABILITY,
   J3AddChannelMemberInput,
+  J3AgentPermissions,
   J3ArtifactKind,
   J3BoardAddNodeInput,
   J3BoardConnectInput,
@@ -264,6 +265,40 @@ export const routesLayer = Layer.unwrap(
             yield* authenticate(AuthOrchestrationOperateScope);
             const input = yield* readJsonBody(Schema.Struct({ handle: Schema.String }));
             return jsonResponse({ handle: yield* rooms.setUserHandle(input.handle) });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "GET",
+        "/api/j3/defaults/permissions",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const config = yield* rooms.getDefaultAgentConfig();
+            return jsonResponse({
+              permissions: config.permissions,
+              delegation: config.delegation,
+            });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "PATCH",
+        "/api/j3/defaults/permissions",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const input = yield* readJsonBody(
+              Schema.Struct({
+                permissions: Schema.optionalKey(J3AgentPermissions),
+                delegation: Schema.optionalKey(J3DelegationPolicy),
+              }),
+            );
+            const config = yield* rooms.setDefaultAgentConfig(input);
+            return jsonResponse({
+              permissions: config.permissions,
+              delegation: config.delegation,
+            });
           }),
         ),
       ),
@@ -690,7 +725,7 @@ export const routesLayer = Layer.unwrap(
             const url = new URL(request.url, "http://localhost");
             const channelId = parsePathSegment(url.pathname, "/api/j3/channels/", "/join");
             if (!channelId) return jsonResponse({ error: "Invalid channelId" }, 400);
-            const channel = yield* channels.joinChannel(channelId);
+            const channel = yield* channels.joinChannelAsUser(channelId);
             return jsonResponse({ channel });
           }),
         ),
