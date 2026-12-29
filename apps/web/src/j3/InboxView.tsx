@@ -1,21 +1,24 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import { ThreadId, type J3Graph, type J3GraphRun } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 
 import {
   CheckIcon,
+  ChevronDownIcon,
   ExternalLinkIcon,
   GitBranchIcon,
   HistoryIcon,
   InboxIcon,
   MessageSquareIcon,
+  RobotIcon,
   ShieldQuestionIcon,
   XIcon,
 } from "~/classicIcons";
 import { RelativeTime } from "../components/RelativeTime";
-import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import { Button } from "../components/ui/button";
 import { SidebarInset } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
@@ -51,15 +54,25 @@ interface PendingApprovalEntry {
   readonly prompt: string;
 }
 
+interface ActiveFleetGroup {
+  readonly root: EnvironmentThreadShell;
+  readonly rootStatus: string;
+  readonly children: ReadonlyArray<{
+    readonly thread: EnvironmentThreadShell;
+    readonly status: string;
+  }>;
+}
+
 const ATTENTION_STATUSES = new Set(["approval", "input", "request", "failed", "limited"]);
+const WORKING_STATUSES = new Set(["working", "preparing", "waiting"]);
 
 export function InboxView() {
-  const { inbox, activity, rooms } = useJ3Workspace((state) => state.workspace);
+  const { inbox, activity, rooms, bots } = useJ3Workspace((state) => state.workspace);
   const threads = useQuietThreadShells();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const botName = useBotName();
   const navigate = useNavigate();
-  const [tab, setTab] = useState<"dashboard" | "activity">("dashboard");
+  const [activityOpen, setActivityOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
   const approvalsQuery = useJ3Query(
@@ -105,29 +118,82 @@ export function InboxView() {
     pendingApprovals.map((entry) => `${entry.run.id}:${entry.nodeId}`),
   );
 
+  const liveThreads = threads.filter(
+    (thread) => thread.archivedAt === null && thread.deletedAt === null,
+  );
+  const threadById = new Map(liveThreads.map((thread) => [String(thread.id), thread]));
+  const botById = new Map(bots.map((bot) => [bot.id, bot]));
+
   // Agents/chats currently waiting on user input, tool approval, plan review, or errors.
-  const agentsNeedingYou = threads
-    .filter((thread) => thread.archivedAt === null && thread.deletedAt === null)
-    .flatMap((thread) => {
-      const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt: undefined });
-      const planReady =
-        status === "ready" && thread.interactionMode === "plan" && thread.hasActionableProposedPlan;
-      if (!ATTENTION_STATUSES.has(status) && !planReady) return [];
-      const reason =
-        status === "approval"
-          ? "Tool approval requested"
-          : status === "input" || status === "request"
-            ? "Waiting for your answer"
-            : status === "failed"
-              ? "Turn failed"
-              : status === "limited"
-                ? "Usage limited"
-                : "Plan ready for review";
-      return [{ thread, status, reason }];
+  const agentsNeedingYou = liveThreads.flatMap((thread) => {
+    const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt: undefined });
+    const planReady =
+      status === "ready" && thread.interactionMode === "plan" && thread.hasActionableProposedPlan;
+    if (!ATTENTION_STATUSES.has(status) && !planReady) return [];
+    const reason =
+      status === "approval"
+        ? "Tool approval requested"
+        : status === "input" || status === "request"
+          ? "Waiting for your answer"
+          : status === "failed"
+            ? "Turn failed"
+            : status === "limited"
+              ? "Usage limited"
+              : "Plan ready for review";
+    return [{ thread, status, reason }];
+  });
+
+  // Build live parent -> active subagent topology graph for the Live Fleet pane.
+  const workingEntries = liveThreads.flatMap((thread) => {
+    const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt: undefined });
+    return WORKING_STATUSES.has(status) ? [{ thread, status }] : [];
+  });
+  const activeChildrenByRoot = new Map<
+    string,
+    Array<{ readonly thread: EnvironmentThreadShell; readonly status: string }>
+  >();
+  const activeRootIds = new Set<string>();
+
+  for (const entry of workingEntries) {
+    const parentId =
+      entry.thread.forkedFrom?.type === "run"
+        ? String(entry.thread.forkedFrom.threadId)
+        : entry.thread.lineage.parentThreadId
+          ? String(entry.thread.lineage.parentThreadId)
+          : null;
+    if (parentId && threadById.has(parentId)) {
+      activeRootIds.add(parentId);
+      const bucket = activeChildrenByRoot.get(parentId);
+      if (bucket) bucket.push(entry);
+      else activeChildrenByRoot.set(parentId, [entry]);
+    } else {
+      activeRootIds.add(String(entry.thread.id));
+    }
+  }
+
+  const fleetGroups: ActiveFleetGroup[] = [];
+  for (const rootId of activeRootIds) {
+    const root = threadById.get(rootId);
+    if (!root) continue;
+    const rootStatus = resolveThreadListRowStatus({ ...root, lastVisitedAt: undefined });
+    fleetGroups.push({
+      root,
+      rootStatus,
+      children: activeChildrenByRoot.get(rootId) ?? [],
     });
+  }
+  const activeRooms = rooms.filter((room) => room.thinkingBotIds.length > 0);
+  const totalWorkingCount = workingEntries.length + activeRooms.length;
 
   // Rooms that explicitly mentioned the user.
   const mentionedRooms = rooms.filter((room) => (room.mentionCount ?? 0) > 0);
+
+  const openThread = (thread: EnvironmentThreadShell) => {
+    void navigate({
+      to: "/$environmentId/$threadId",
+      params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.id)),
+    });
+  };
 
   const openTarget = (channelId: string | null, openGraphs = false) => {
     if (channelId === null) return;
@@ -215,107 +281,60 @@ export function InboxView() {
           <InboxIcon className="size-4 shrink-0 text-muted-foreground" />
           <h1 className="min-w-0 truncate text-sm font-medium">Inbox</h1>
           {totalActionable > 0 ? (
-            <span className="rounded-full bg-warning/15 px-2 py-0.5 text-2xs font-medium text-warning-foreground tabular-nums">
+            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-semibold text-primary-foreground tabular-nums">
               {totalActionable}
             </span>
           ) : null}
+          {totalWorkingCount > 0 ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-info/15 px-2 py-0.5 text-2xs font-medium text-info-foreground tabular-nums">
+              <span aria-hidden className="size-1.5 rounded-full bg-info-foreground" />
+              {totalWorkingCount} working
+            </span>
+          ) : null}
 
-          {/* Dashboard vs Activity log switcher */}
-          <div className="ms-auto flex items-center gap-2 [-webkit-app-region:no-drag]">
-            <div
-              role="tablist"
-              aria-label="Inbox views"
-              className="grid grid-cols-2 items-center rounded-lg bg-foreground/[0.06] p-0.5 ring-1 ring-inset ring-foreground/[0.07]"
-            >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "dashboard"}
-                onClick={() => setTab("dashboard")}
-                className={cn(
-                  "flex h-6 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-                  tab === "dashboard"
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <InboxIcon className="size-3.5" />
-                Dashboard
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={tab === "activity"}
-                onClick={() => setTab("activity")}
-                className={cn(
-                  "flex h-6 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-                  tab === "activity"
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <HistoryIcon className="size-3.5" />
-                Activity
-                {activity.length > 0 ? (
-                  <span className="text-2xs opacity-70 tabular-nums">{activity.length}</span>
-                ) : null}
-              </button>
-            </div>
-            {tab === "dashboard" && regularInbox.length > 1 ? (
+          {/* Right header controls: clear pings + collapsible Activity side drawer */}
+          <div className="ms-auto flex items-center gap-1.5 [-webkit-app-region:no-drag]">
+            {regularInbox.length > 1 ? (
               <Button size="xs" variant="ghost-muted" onClick={resolveAll}>
                 Clear pings
               </Button>
             ) : null}
+            <Button
+              size="xs"
+              variant={activityOpen ? "secondary" : "outline"}
+              aria-expanded={activityOpen}
+              aria-controls="j3-inbox-activity-drawer"
+              onClick={() => setActivityOpen((prev) => !prev)}
+            >
+              <HistoryIcon className="size-3.5" />
+              Activity
+              {activity.length > 0 ? (
+                <span className="text-2xs opacity-70 tabular-nums">{activity.length}</span>
+              ) : null}
+              <ChevronDownIcon
+                className={cn(
+                  "size-3 transition-transform duration-150",
+                  activityOpen && "rotate-180",
+                )}
+              />
+            </Button>
           </div>
         </WorkspacePageHeader>
 
-        <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-6">
-            {tab === "activity" ? (
-              activity.length === 0 ? (
-                <div className="flex flex-col items-center justify-center py-20 text-center">
-                  <HistoryIcon className="mb-3 size-8 text-muted-foreground/40" />
-                  <p className="text-sm font-medium text-foreground">No recent activity</p>
-                  <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                    Background workspace events (artifacts, board edits, completed routines) are
-                    logged here out of your main Inbox.
-                  </p>
-                </div>
-              ) : (
-                <section className="flex flex-col gap-2">
-                  <h2 className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
-                    Workspace activity log
-                  </h2>
-                  <ul className="divide-y divide-border/40 rounded-xl border border-border/50 bg-card/30">
-                    {activity.map((event) => (
-                      <li key={event.id}>
-                        <button
-                          type="button"
-                          disabled={event.channelId === null}
-                          onClick={() => openTarget(event.channelId)}
-                          className="flex w-full cursor-pointer items-baseline gap-3 px-3.5 py-2.5 text-left text-xs transition-colors hover:bg-fill-hover disabled:cursor-default disabled:hover:bg-transparent"
-                        >
-                          <span className="min-w-0 flex-1 break-words text-foreground/85">
-                            {event.summary}
-                          </span>
-                          <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
-                            <RelativeTime timestamp={event.createdAt} />
-                          </span>
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              )
-            ) : (
-              <>
+        {/* Multi-pane body: Action Queue | Live Fleet Graph | Collapsible Activity Drawer */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          {/* Primary split workspace */}
+          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border/50 overflow-hidden lg:grid-cols-[minmax(0,1.35fr)_minmax(290px,0.9fr)] lg:divide-x lg:divide-y-0">
+            {/* Pane 1: Action Queue (Needs You) */}
+            <div className="scrollbar-gutter-both min-h-0 overflow-y-auto px-5 py-5">
+              <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">
                 {totalActionable === 0 ? (
-                  <div className="flex flex-col items-center justify-center py-20 text-center">
+                  <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border/60 bg-card/20 py-16 text-center">
                     <InboxIcon className="mb-3 size-8 text-muted-foreground/40" />
-                    <p className="text-sm font-medium text-foreground">Nothing needs you</p>
-                    <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                      Routine approvals, agents waiting on your input, direct pings, and
-                      notification nodes appear here.
+                    <p className="text-sm font-medium text-foreground">All caught up</p>
+                    <p className="mt-1 max-w-xs text-xs text-muted-foreground">
+                      Routine approvals, agents waiting on your input, room mentions, and alerts
+                      surface here.
                     </p>
                   </div>
                 ) : null}
@@ -422,14 +441,7 @@ export function InboxView() {
                         <li key={`${thread.environmentId}:${thread.id}`}>
                           <button
                             type="button"
-                            onClick={() =>
-                              void navigate({
-                                to: "/$environmentId/$threadId",
-                                params: buildThreadRouteParams(
-                                  scopeThreadRef(thread.environmentId, thread.id),
-                                ),
-                              })
-                            }
+                            onClick={() => openThread(thread)}
                             className="flex w-full cursor-pointer items-start gap-2.5 rounded-xl border border-border/65 bg-card/55 p-3 text-left transition-colors hover:border-border hover:bg-card/85"
                           >
                             <span
@@ -441,7 +453,7 @@ export function InboxView() {
                             <div className="min-w-0 flex-1">
                               <div className="flex items-baseline justify-between gap-2">
                                 <span className="truncate text-sm font-medium text-foreground">
-                                  {thread.title}
+                                  {botById.get(String(thread.id))?.name ?? thread.title}
                                 </span>
                                 <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
                                   <RelativeTime timestamp={thread.updatedAt} />
@@ -479,8 +491,8 @@ export function InboxView() {
                             <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                               #{room.channel.title}
                             </span>
-                            <span className="rounded-full bg-warning/20 px-2 py-0.5 text-2xs font-semibold text-warning-foreground tabular-nums">
-                              {room.mentionCount} ping{room.mentionCount === 1 ? "" : "s"}
+                            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-semibold text-primary-foreground tabular-nums">
+                              {room.mentionCount}
                             </span>
                           </button>
                         </li>
@@ -584,9 +596,196 @@ export function InboxView() {
                     </ul>
                   </section>
                 ) : null}
-              </>
-            )}
+              </div>
+            </div>
+
+            {/* Pane 2: Live Fleet Graph (Working Agents & Subagents) */}
+            <aside className="scrollbar-gutter-both flex min-h-0 flex-col gap-4 overflow-y-auto bg-card/20 px-5 py-5">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="flex items-center gap-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+                  <RobotIcon className="size-3.5" />
+                  Live fleet
+                </h2>
+                <span className="text-2xs text-muted-foreground tabular-nums">
+                  {totalWorkingCount > 0
+                    ? `${totalWorkingCount} active`
+                    : `${bots.length} bots idle`}
+                </span>
+              </div>
+
+              {fleetGroups.length === 0 && activeRooms.length === 0 ? (
+                <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-border/45 bg-background/40 px-4 py-12 text-center">
+                  <RobotIcon className="mb-2.5 size-7 text-muted-foreground/35" />
+                  <p className="text-xs font-medium text-foreground/85">All agents are idle</p>
+                  <p className="mt-1 max-w-xs text-2xs text-muted-foreground">
+                    Running agents, active subagent trees, and thinking room bots appear here live.
+                  </p>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-3">
+                  {fleetGroups.map((group) => {
+                    const rootLabel = botById.get(String(group.root.id))?.name ?? group.root.title;
+                    const rootWorking = WORKING_STATUSES.has(group.rootStatus);
+                    return (
+                      <div
+                        key={`${group.root.environmentId}:${group.root.id}`}
+                        className="rounded-xl border border-border/65 bg-card/65 p-3 shadow-xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openThread(group.root)}
+                          className="flex w-full cursor-pointer items-center gap-2.5 text-left outline-none"
+                        >
+                          <span
+                            className={cn(
+                              "flex size-7 shrink-0 items-center justify-center rounded-lg border",
+                              rootWorking
+                                ? "border-info/45 bg-info/15 text-info-foreground"
+                                : "border-border/70 bg-foreground/[0.05] text-muted-foreground",
+                            )}
+                          >
+                            <RobotIcon className="size-3.5" />
+                          </span>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-xs font-semibold text-foreground">
+                                {rootLabel}
+                              </span>
+                              <span
+                                className={cn(
+                                  "rounded-full px-1.5 py-px text-2xs font-medium",
+                                  rootWorking
+                                    ? "bg-info/15 text-info-foreground"
+                                    : "bg-foreground/[0.06] text-muted-foreground",
+                                )}
+                              >
+                                {group.rootStatus}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-2xs text-muted-foreground tabular-nums">
+                              Updated <RelativeTime timestamp={group.root.updatedAt} />
+                            </p>
+                          </div>
+                        </button>
+
+                        {group.children.length > 0 ? (
+                          <div className="mt-2.5 ms-3.5 border-s border-border/80 ps-3">
+                            <ul className="flex flex-col gap-1.5">
+                              {group.children.map(({ thread: child, status: childStatus }) => (
+                                <li key={`${child.environmentId}:${child.id}`} className="relative">
+                                  <span
+                                    aria-hidden
+                                    className="absolute top-3.5 -left-3 h-px w-2.5 bg-border/80"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => openThread(child)}
+                                    className="flex w-full cursor-pointer items-center gap-2 rounded-lg border border-border/55 bg-background/75 px-2.5 py-1.5 text-left transition-colors hover:border-border hover:bg-background"
+                                  >
+                                    <span
+                                      aria-hidden
+                                      className="size-2 shrink-0 rounded-full bg-info-foreground"
+                                    />
+                                    <span className="min-w-0 flex-1 truncate text-xs text-foreground/90">
+                                      {child.title}
+                                    </span>
+                                    <span className="shrink-0 text-2xs text-info-foreground">
+                                      {childStatus}
+                                    </span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+
+                  {activeRooms.map((room) => (
+                    <button
+                      key={room.channel.id}
+                      type="button"
+                      onClick={() =>
+                        void navigate({
+                          to: "/rooms/$channelId",
+                          params: { channelId: room.channel.id },
+                        })
+                      }
+                      className="flex w-full cursor-pointer flex-col gap-1.5 rounded-xl border border-info/35 bg-card/65 p-3 text-left transition-colors hover:bg-card"
+                    >
+                      <div className="flex items-center gap-2">
+                        <MessageSquareIcon className="size-3.5 text-info-foreground" />
+                        <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">
+                          #{room.channel.title}
+                        </span>
+                        <span className="rounded-full bg-info/15 px-1.5 py-px text-2xs text-info-foreground">
+                          {room.thinkingBotIds.length} thinking
+                        </span>
+                      </div>
+                      <p className="truncate text-2xs text-muted-foreground">
+                        {room.thinkingBotIds.map((id) => `@${botName(id)}`).join(", ")}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </aside>
           </div>
+
+          {/* Collapsible Side Activity Dropdown/Drawer */}
+          <aside
+            id="j3-inbox-activity-drawer"
+            aria-label="Workspace activity log"
+            className={cn(
+              "flex shrink-0 flex-col overflow-hidden border-l border-border/60 bg-card/35 transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none",
+              activityOpen ? "w-80 opacity-100 xl:w-96" : "w-0 border-l-0 opacity-0",
+            )}
+          >
+            {activityOpen ? (
+              <>
+                <div className="flex shrink-0 items-center justify-between border-b border-border/50 px-3.5 py-2.5">
+                  <span className="flex items-center gap-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+                    <HistoryIcon className="size-3.5" />
+                    Activity log · {activity.length}
+                  </span>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label="Close activity log"
+                    onClick={() => setActivityOpen(false)}
+                  >
+                    <XIcon className="size-3.5" />
+                  </Button>
+                </div>
+                <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto p-2.5">
+                  {activity.length === 0 ? (
+                    <p className="px-2 py-8 text-center text-xs text-muted-foreground">
+                      Background workspace events appear here.
+                    </p>
+                  ) : (
+                    <ul className="flex flex-col gap-1">
+                      {activity.map((event) => (
+                        <li key={event.id}>
+                          <button
+                            type="button"
+                            disabled={event.channelId === null}
+                            onClick={() => openTarget(event.channelId)}
+                            className="flex w-full cursor-pointer flex-col gap-0.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors hover:bg-fill-hover disabled:cursor-default disabled:hover:bg-transparent"
+                          >
+                            <span className="break-words text-foreground/85">{event.summary}</span>
+                            <span className="text-2xs text-muted-foreground tabular-nums">
+                              <RelativeTime timestamp={event.createdAt} />
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            ) : null}
+          </aside>
         </div>
       </div>
     </SidebarInset>

@@ -121,22 +121,22 @@ export function SidebarInboxRow(props?: { readonly attentionCount?: number }) {
         aria-current={isOpen ? "page" : undefined}
         className={cn(
           J3_ROW_CLASS,
-          hasAlert && !isOpen && "bg-warning/[0.08] font-medium text-sidebar-foreground",
+          hasAlert && !isOpen && "bg-primary/[0.08] font-medium text-sidebar-foreground",
         )}
       >
         <InboxIcon
           className={cn(
             "size-4 shrink-0",
-            hasAlert && !isOpen ? "text-warning-foreground" : "text-sidebar-muted-foreground",
+            hasAlert && !isOpen ? "text-primary" : "text-sidebar-muted-foreground",
           )}
         />
         <span className="min-w-0 flex-1 truncate">Inbox</span>
         {hasAlert ? (
           <span
             aria-label={`${totalCount} waiting`}
-            className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-warning px-1.5 text-2xs font-semibold text-warning-foreground tabular-nums"
+            className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-semibold text-primary-foreground tabular-nums"
           >
-            {totalCount}
+            {totalCount > 99 ? "99+" : totalCount}
           </span>
         ) : null}
       </Link>

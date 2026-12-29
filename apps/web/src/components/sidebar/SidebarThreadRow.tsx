@@ -1087,6 +1087,8 @@ type SidebarThreadRowProps = {
   onToggleSubagents?: ((threadKey: string) => void) | undefined;
   /** Whether DM notifications are muted for this agent thread. */
   isMuted?: boolean | undefined;
+  /** Timestamp of the latest quiet `dm_send_silent` update for this thread, if any. */
+  silentUpdateAt?: string | undefined;
   /** The name a bot is called by with `@`. */
   botHandle?: string | undefined;
   /** Read by the list motion, which fades a row that moves into or out of Working. */
@@ -1599,10 +1601,32 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (["top", "middle", "bottom"] as const).some((line) =>
       props.layout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
-  const unreadIndicator =
-    isUnread && !props.isMuted && !props.isActive && topStatus === null ? (
-      <span aria-label={gt`Unread message`} className="size-1.5 shrink-0 rounded-full bg-primary" />
-    ) : null;
+  const silentUpdateMs = props.silentUpdateAt ? Date.parse(props.silentUpdateAt) : Number.NaN;
+  const visitedMs = lastVisitedAt ? Date.parse(lastVisitedAt) : Number.NaN;
+  const hasSilentUpdate =
+    thread.lineage.relationshipToParent !== "subagent" &&
+    !props.isActive &&
+    Number.isFinite(silentUpdateMs) &&
+    (!Number.isFinite(visitedMs) || silentUpdateMs > visitedMs);
+  const isDmPing = isUnread && !props.isMuted && !props.isActive && topStatus === null;
+  const isDmQuiet =
+    !isDmPing &&
+    !props.isActive &&
+    topStatus === null &&
+    ((isUnread && props.isMuted) || hasSilentUpdate);
+  const unreadIndicator = isDmPing ? (
+    <span
+      aria-label={gt`Unread reply`}
+      className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-2xs font-semibold text-primary-foreground tabular-nums"
+    >
+      1
+    </span>
+  ) : isDmQuiet ? (
+    <span
+      aria-label={gt`Quiet update`}
+      className="size-1.5 shrink-0 rounded-full bg-sidebar-foreground/55"
+    />
+  ) : null;
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
@@ -1623,17 +1647,27 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
         "min-w-0 text-start transition-opacity motion-reduce:transition-none",
         sidebarRowUsesInboxStyle(props.layout) ? "text-inbox-title" : "text-sm",
         sidebarRowItemFlexClassName({ id: "title", form: null, key: "title" }, titleStretches),
-        shouldRecede ? "font-normal" : "font-medium",
+        isDmPing
+          ? "font-semibold"
+          : isDmQuiet
+            ? "font-medium"
+            : shouldRecede
+              ? "font-normal"
+              : "font-medium",
         isRegeneratingTitle
           ? "relative truncate text-muted-foreground"
           : variant !== "slim"
             ? cn(
                 titleWraps ? "line-clamp-2 break-words whitespace-normal" : "truncate",
-                shouldRecede
-                  ? "text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
-                  : status === "failed" && !isUnread && !isWoke
+                isDmPing
+                  ? "text-sidebar-foreground"
+                  : isDmQuiet
                     ? "text-sidebar-foreground/95"
-                    : "text-sidebar-foreground",
+                    : shouldRecede
+                      ? "text-sidebar-foreground/75 group-hover/sidebar-row:text-sidebar-foreground group-focus-visible/sidebar-row:text-sidebar-foreground"
+                      : status === "failed" && !isUnread && !isWoke
+                        ? "text-sidebar-foreground/95"
+                        : "text-sidebar-foreground",
               )
             : cn(
                 "truncate group-focus-within/sidebar-row:text-foreground group-hover/sidebar-row:text-foreground",

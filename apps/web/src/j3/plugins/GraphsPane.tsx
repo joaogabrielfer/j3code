@@ -269,7 +269,10 @@ function statusDotClass(status: J3GraphNodeRunState["status"] | undefined): stri
   }
 }
 
-function summarizeNodeConfig(node: J3GraphNode): string {
+function summarizeNodeConfig(
+  node: J3GraphNode,
+  bots: ReadonlyArray<{ readonly id: string; readonly name: string }>,
+): string {
   const cfg = node.config;
   if (node.kind === "trigger") {
     const cron = typeof cfg.cron === "string" ? cfg.cron : null;
@@ -310,7 +313,11 @@ function summarizeNodeConfig(node: J3GraphNode): string {
     return `if (${expr})`;
   }
   if (node.kind === "agent") {
-    const target = typeof cfg.agentId === "string" ? `@${cfg.agentId} · ` : "";
+    const rawTarget = typeof cfg.agentId === "string" ? cfg.agentId : "";
+    const resolvedName = rawTarget
+      ? (bots.find((bot) => bot.id === rawTarget)?.name ?? rawTarget)
+      : "";
+    const target = resolvedName ? `@${resolvedName} · ` : "";
     const prompt = typeof cfg.promptTemplate === "string" ? cfg.promptTemplate : "Wake agent";
     return `${target}${prompt}`;
   }
@@ -516,8 +523,18 @@ export function GraphsPane(props: J3PaneProps) {
   const browserProfiles = useBrowserDefaults().profiles;
 
   const graphsQuery = useJ3Query("graphs:all", () => j3Api.listGraphs(), { visible });
-  const graphs = graphsQuery.data ?? [];
+  const allGraphs = graphsQuery.data ?? [];
+  const [scopeMode, setScopeMode] = useState<"agent" | "all">("agent");
+  const agentScopedGraphs = agentId
+    ? allGraphs.filter(
+        (g) =>
+          g.agentId === agentId ||
+          g.nodes.some((n) => n.kind === "agent" && n.config.agentId === agentId),
+      )
+    : allGraphs;
+  const graphs = agentId !== null && scopeMode === "agent" ? agentScopedGraphs : allGraphs;
   const [viewMode, setViewMode] = useState<"single" | "unified">("single");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -1054,46 +1071,95 @@ export function GraphsPane(props: J3PaneProps) {
       </span>
 
       <PaneHeader>
-        <div
-          role="radiogroup"
-          aria-label="Graph view mode"
-          className="relative grid shrink-0 grid-cols-2 items-center rounded-md bg-foreground/[0.06] p-0.5 ring-1 ring-inset ring-foreground/[0.07]"
-        >
-          <span
-            aria-hidden
-            className={cn(
-              "pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-sm bg-background/95 shadow-xs ring-1 ring-foreground/[0.08] transition-transform duration-150 ease-out motion-reduce:transition-none",
-              viewMode === "unified" && "translate-x-full",
-            )}
-          />
-          <button
-            type="button"
-            role="radio"
-            aria-checked={viewMode === "single"}
-            onClick={() => setViewMode("single")}
-            className={cn(
-              "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
-              viewMode === "single"
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
+        <div className="flex items-center gap-1.5">
+          {agentId !== null ? (
+            <div
+              role="radiogroup"
+              aria-label="Graph agent scope"
+              className="flex shrink-0 items-center rounded-md bg-foreground/[0.06] p-0.5 ring-1 ring-inset ring-foreground/[0.07]"
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={scopeMode === "agent"}
+                onClick={() => {
+                  setScopeMode("agent");
+                  setSelectedId(null);
+                  setSelectedNodeKey(null);
+                  setConfirmDeleteId(null);
+                }}
+                className={cn(
+                  "flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
+                  scopeMode === "agent"
+                    ? "bg-background/95 text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                This agent ({agentScopedGraphs.length})
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={scopeMode === "all"}
+                onClick={() => {
+                  setScopeMode("all");
+                  setSelectedId(null);
+                  setSelectedNodeKey(null);
+                  setConfirmDeleteId(null);
+                }}
+                className={cn(
+                  "flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
+                  scopeMode === "all"
+                    ? "bg-background/95 text-foreground shadow-xs"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                All ({allGraphs.length})
+              </button>
+            </div>
+          ) : null}
+
+          <div
+            role="radiogroup"
+            aria-label="Graph view mode"
+            className="relative grid shrink-0 grid-cols-2 items-center rounded-md bg-foreground/[0.06] p-0.5 ring-1 ring-inset ring-foreground/[0.07]"
           >
-            Routine
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={viewMode === "unified"}
-            onClick={() => setViewMode("unified")}
-            className={cn(
-              "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
-              viewMode === "unified"
-                ? "text-foreground"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            All ({graphs.length})
-          </button>
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-sm bg-background/95 shadow-xs ring-1 ring-foreground/[0.08] transition-transform duration-150 ease-out motion-reduce:transition-none",
+                viewMode === "unified" && "translate-x-full",
+              )}
+            />
+            <button
+              type="button"
+              role="radio"
+              aria-checked={viewMode === "single"}
+              onClick={() => setViewMode("single")}
+              className={cn(
+                "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
+                viewMode === "single"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Single
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={viewMode === "unified"}
+              onClick={() => setViewMode("unified")}
+              className={cn(
+                "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
+                viewMode === "unified"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              Hub ({graphs.length})
+            </button>
+          </div>
         </div>
 
         <div className="ms-auto flex items-center gap-1">
@@ -1154,7 +1220,12 @@ export function GraphsPane(props: J3PaneProps) {
             scripts, if-conditions, MCP tools, Playwright browser profiles, Inbox notifications, and
             JSON-output agent hubs.
           </p>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {agentId !== null && scopeMode === "agent" && allGraphs.length > 0 ? (
+              <Button size="sm" variant="outline" onClick={() => setScopeMode("all")}>
+                Show all workspace graphs ({allGraphs.length})
+              </Button>
+            ) : null}
             <Button size="sm" disabled={busy} onClick={() => void mirrorOpenBot()}>
               Mirror OpenBot setup
             </Button>
@@ -1220,14 +1291,36 @@ export function GraphsPane(props: J3PaneProps) {
                   <PlayIcon className="size-3" />
                   Run
                 </Button>
-                <Button
-                  size="icon-xs"
-                  variant="ghost-muted"
-                  aria-label={`Delete ${activeGraph.name}`}
-                  onClick={() => void removeGraph(activeGraph)}
-                >
-                  <Trash2Icon className="size-3.5" />
-                </Button>
+                {confirmDeleteId === activeGraph.id ? (
+                  <div className="flex items-center gap-1">
+                    <Button
+                      size="xs"
+                      variant="destructive"
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        void removeGraph(activeGraph);
+                      }}
+                    >
+                      Delete?
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="ghost-muted"
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                ) : (
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    aria-label={`Delete ${activeGraph.name}`}
+                    onClick={() => setConfirmDeleteId(activeGraph.id)}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                )}
               </div>
             ) : null}
           </div>
@@ -1258,7 +1351,7 @@ export function GraphsPane(props: J3PaneProps) {
             }
           >
             {(camera) => {
-              const compactLod = camera.zoom < 0.55;
+              const compactLod = camera.zoom < 0.65;
               return (
                 <>
                   {/* Cubic Bezier noodle wires */}
@@ -1347,7 +1440,7 @@ export function GraphsPane(props: J3PaneProps) {
                     const isBranch = node.kind === "condition" || node.kind === "gate";
                     const inputType = node.inputType ?? meta.defaultIn;
                     const outputType = node.outputType ?? meta.defaultOut;
-                    const summary = summarizeNodeConfig(node);
+                    const summary = summarizeNodeConfig(node, bots);
                     const hasJsonSchema =
                       node.outputType === "json" &&
                       (node.kind === "agent" || node.outputSchema !== undefined);
@@ -1504,18 +1597,35 @@ export function GraphsPane(props: J3PaneProps) {
                         )}
 
                         <div className="flex items-center gap-1.5">
-                          <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.06]">
-                            <Icon className={cn("size-3", meta.tone)} aria-hidden />
-                          </span>
-                          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                            {node.label}
+                          <span
+                            className={cn(
+                              "flex shrink-0 items-center justify-center rounded-md bg-foreground/[0.06]",
+                              compactLod ? "size-7" : "size-5",
+                            )}
+                          >
+                            <Icon
+                              className={cn(compactLod ? "size-4" : "size-3", meta.tone)}
+                              aria-hidden
+                            />
                           </span>
                           <span
                             className={cn(
-                              "size-2 shrink-0 rounded-full",
+                              "min-w-0 flex-1 font-medium text-foreground",
+                              compactLod
+                                ? "line-clamp-2 text-base leading-tight font-semibold"
+                                : "truncate text-xs",
+                            )}
+                          >
+                            {node.label}
+                          </span>
+                          <span
+                            role="img"
+                            aria-label={`Status: ${runState?.status ?? "idle"}`}
+                            className={cn(
+                              "shrink-0 rounded-full",
+                              compactLod ? "size-3" : "size-2",
                               statusDotClass(runState?.status),
                             )}
-                            aria-label={runState?.status ?? "idle"}
                           />
                         </div>
 
@@ -1525,18 +1635,20 @@ export function GraphsPane(props: J3PaneProps) {
                           </p>
                         ) : null}
 
-                        <div className="mt-1.5 flex items-center justify-between gap-1 text-2xs text-muted-foreground/85">
-                          <span className="truncate">{meta.label}</span>
-                          {hasJsonSchema ? (
-                            <span className="rounded bg-info/15 px-1 font-mono text-2xs text-info-foreground">
-                              JSON
-                            </span>
-                          ) : (
-                            <span className="rounded bg-foreground/[0.06] px-1 font-mono text-2xs">
-                              {outputType}
-                            </span>
-                          )}
-                        </div>
+                        {!compactLod ? (
+                          <div className="mt-1.5 flex items-center justify-between gap-1 text-2xs text-muted-foreground/85">
+                            <span className="truncate">{meta.label}</span>
+                            {hasJsonSchema ? (
+                              <span className="rounded bg-info/15 px-1 font-mono text-2xs text-info-foreground">
+                                JSON
+                              </span>
+                            ) : (
+                              <span className="rounded bg-foreground/[0.06] px-1 font-mono text-2xs">
+                                {outputType}
+                              </span>
+                            )}
+                          </div>
+                        ) : null}
 
                         {isWaiting && item.activeRunId ? (
                           <div
@@ -1596,9 +1708,15 @@ export function GraphsPane(props: J3PaneProps) {
             style={{ height: drawerHeight }}
           >
             <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3.5 py-1.5">
-              <div className="flex items-center gap-1">
+              <div
+                role="tablist"
+                aria-label="Graph drawer views"
+                className="flex items-center gap-1"
+              >
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={drawerTab === "inspector"}
                   onClick={() => setDrawerTab("inspector")}
                   className={cn(
                     "flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors",
@@ -1612,6 +1730,8 @@ export function GraphsPane(props: J3PaneProps) {
                 </button>
                 <button
                   type="button"
+                  role="tab"
+                  aria-selected={drawerTab === "runs"}
                   onClick={() => setDrawerTab("runs")}
                   className={cn(
                     "flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors",
@@ -1966,40 +2086,72 @@ export function GraphsPane(props: J3PaneProps) {
                   ) : null}
 
                   {selectedCanvasNode.node.kind === "browser" ? (
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="flex flex-col gap-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                          <span>URL</span>
+                          <Input
+                            size="compact"
+                            spellCheck={false}
+                            placeholder="https://www.tiktok.com/tiktokstudio/upload"
+                            value={String(currentDraft.config.url ?? "")}
+                            onChange={(e) =>
+                              patchDraft((prev) => ({
+                                ...prev,
+                                config: { ...prev.config, url: e.target.value },
+                              }))
+                            }
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                          <span>Action</span>
+                          <select
+                            aria-label="Browser action"
+                            value={String(currentDraft.config.action ?? "open")}
+                            onChange={(e) =>
+                              patchDraft((prev) => ({
+                                ...prev,
+                                config: { ...prev.config, action: e.target.value },
+                              }))
+                            }
+                            className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            <option value="open">Open</option>
+                            <option value="snapshot">Snapshot</option>
+                            <option value="extract">Extract</option>
+                            <option value="upload">Upload</option>
+                            <option value="script">Script</option>
+                          </select>
+                        </label>
+                      </div>
                       <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>URL</span>
-                        <Input
-                          size="compact"
+                        <span>Script or CLI command (optional, required for Script action)</span>
+                        <textarea
+                          rows={2}
                           spellCheck={false}
-                          placeholder="https://www.tiktok.com/tiktokstudio/upload"
-                          value={String(currentDraft.config.url ?? "")}
-                          onChange={(e) =>
+                          placeholder="python3 scripts/browser_task.py --url {{url}}"
+                          value={
+                            typeof currentDraft.config.script === "string"
+                              ? currentDraft.config.script
+                              : Array.isArray(currentDraft.config.command)
+                                ? formatShellArgv(currentDraft.config.command)
+                                : String(currentDraft.config.command ?? "")
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
                             patchDraft((prev) => ({
                               ...prev,
-                              config: { ...prev.config, url: e.target.value },
-                            }))
-                          }
+                              config:
+                                String(prev.config.action ?? "") === "script"
+                                  ? { ...prev.config, script: val || undefined }
+                                  : {
+                                      ...prev.config,
+                                      command: val.trim() ? parseShellArgv(val) : undefined,
+                                    },
+                            }));
+                          }}
+                          className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
                         />
-                      </label>
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Action</span>
-                        <select
-                          aria-label="Browser action"
-                          value={String(currentDraft.config.action ?? "open")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, action: e.target.value },
-                            }))
-                          }
-                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        >
-                          <option value="open">Open</option>
-                          <option value="snapshot">Snapshot</option>
-                          <option value="upload">Upload</option>
-                          <option value="script">Script</option>
-                        </select>
                       </label>
                     </div>
                   ) : null}

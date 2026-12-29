@@ -67,7 +67,10 @@ export function InfiniteCanvas(props: {
     startClientY: number;
     origX: number;
     origY: number;
+    isMiddle: boolean;
   } | null>(null);
+  const middlePanningRef = useRef(false);
+  const suppressPasteUntilRef = useRef(0);
 
   const fitToBounds = (bounds: InfiniteCanvasBounds, padding = 48) => {
     const el = containerRef.current;
@@ -131,10 +134,52 @@ export function InfiniteCanvas(props: {
     return () => window.removeEventListener("keyup", onKeyUp);
   }, []);
 
+  // Block Linux X11/Wayland middle-click primary-selection paste across the entire window
+  // while middle-dragging (even if the pointer releases over ChatView's editor).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers window capture guards against X11 middle-click paste during canvas pan
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => {
+      if (middlePanningRef.current || Date.now() < suppressPasteUntilRef.current) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    const onAuxClick = (event: MouseEvent) => {
+      if (
+        event.button === 1 &&
+        (middlePanningRef.current || Date.now() < suppressPasteUntilRef.current)
+      ) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      if (event.button === 1 && middlePanningRef.current) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        middlePanningRef.current = false;
+        suppressPasteUntilRef.current = Date.now() + 400;
+      }
+    };
+    window.addEventListener("paste", onPaste, true);
+    window.addEventListener("auxclick", onAuxClick, true);
+    window.addEventListener("mouseup", onMouseUp, true);
+    return () => {
+      window.removeEventListener("paste", onPaste, true);
+      window.removeEventListener("auxclick", onAuxClick, true);
+      window.removeEventListener("mouseup", onMouseUp, true);
+    };
+  }, []);
+
   const suppressMiddleMouse = (event: React.MouseEvent<HTMLDivElement>) => {
     if (event.button === 1) {
       event.preventDefault();
       event.stopPropagation();
+      middlePanningRef.current = true;
+      suppressPasteUntilRef.current = Date.now() + 800;
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
     }
   };
 
@@ -149,8 +194,12 @@ export function InfiniteCanvas(props: {
     event.preventDefault();
     event.stopPropagation();
     // Blurring any focused input/textarea prevents X11/Wayland middle-click paste on Linux.
-    if (isMiddle && document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
+    if (isMiddle) {
+      middlePanningRef.current = true;
+      suppressPasteUntilRef.current = Date.now() + 800;
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
     }
     event.currentTarget.setPointerCapture(event.pointerId);
     panState.current = {
@@ -159,6 +208,7 @@ export function InfiniteCanvas(props: {
       startClientY: event.clientY,
       origX: camera.x,
       origY: camera.y,
+      isMiddle,
     };
     setPanning(true);
   };
@@ -166,6 +216,9 @@ export function InfiniteCanvas(props: {
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const active = panState.current;
     if (!active || active.pointerId !== event.pointerId) return;
+    if (active.isMiddle) {
+      suppressPasteUntilRef.current = Date.now() + 800;
+    }
     setCamera((prev) => ({
       ...prev,
       x: active.origX + (event.clientX - active.startClientX),
@@ -174,7 +227,12 @@ export function InfiniteCanvas(props: {
   };
 
   const endPan = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (panState.current?.pointerId !== event.pointerId) return;
+    const active = panState.current;
+    if (active?.pointerId !== event.pointerId) return;
+    if (active.isMiddle) {
+      middlePanningRef.current = false;
+      suppressPasteUntilRef.current = Date.now() + 400;
+    }
     panState.current = null;
     setPanning(false);
   };
@@ -238,15 +296,23 @@ export function InfiniteCanvas(props: {
         }
       }}
     >
-      {/* Endless transformed world layer */}
+      {/* Endless transformed world layer: CSS zoom re-rasterizes vector text crisply at 25%-200% without GPU bitmap blur */}
       <div
         data-infinite-canvas-bg=""
-        className="absolute top-0 left-0 origin-top-left will-change-transform"
+        className="absolute top-0 left-0"
         style={{
-          transform: `translate3d(${camera.x}px, ${camera.y}px, 0) scale(${camera.zoom})`,
+          transform: `translate(${Math.round(camera.x)}px, ${Math.round(camera.y)}px)`,
         }}
       >
-        {props.children(camera)}
+        <div
+          data-infinite-canvas-bg=""
+          className="relative"
+          style={{
+            zoom: camera.zoom,
+          }}
+        >
+          {props.children(camera)}
+        </div>
       </div>
 
       {overlay}

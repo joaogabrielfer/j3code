@@ -143,6 +143,31 @@
 [data-usage-extra-pill]:hover {
   color: var(--foreground);
 }
+/* Popovers portal to document.body outside [data-usage-pane], so define meter tokens and
+   explicit column tracks here instead of relying on subgrid. */
+[data-usage-extra-popover] {
+  --usage-line: color-mix(in srgb, var(--foreground) 8%, transparent);
+  --usage-track: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --usage-fill: color-mix(in srgb, var(--foreground) 34%, transparent);
+  display: flex;
+  min-width: 288px;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 2px;
+  font-size: 12px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+[data-usage-extra-popover] [data-usage-window-line] {
+  display: grid;
+  grid-template-columns: minmax(112px, 1.15fr) minmax(92px, 1fr) auto;
+  column-gap: 10px;
+  align-items: center;
+  min-height: 24px;
+}
+[data-usage-extra-popover] [data-usage-window-meter] {
+  height: 10px;
+}
 [data-usage-meter-head] {
   flex-direction: column;
   align-items: flex-start;

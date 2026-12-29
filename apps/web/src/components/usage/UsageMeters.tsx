@@ -346,7 +346,7 @@ function MeterRowView({
               +{hiddenExtraWindows.length}
             </PopoverTrigger>
             <PopoverPopup align="end" side="bottom" sideOffset={6} width="lg" padding="compact">
-              <div className="flex min-w-64 flex-col gap-2 py-0.5">
+              <div data-usage-extra-popover="">
                 {hiddenExtraWindows.map((window) => (
                   <WindowLine
                     key={`extra:${window.kind}:${window.id}`}

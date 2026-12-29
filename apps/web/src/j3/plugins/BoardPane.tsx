@@ -421,11 +421,20 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
                   >
                     <meta.icon
                       aria-label={meta.label}
-                      className={cn("mt-px size-4 shrink-0", meta.tone)}
+                      className={cn(
+                        "mt-px shrink-0",
+                        camera.zoom < 0.65 ? "size-5" : "size-4",
+                        meta.tone,
+                      )}
                     />
-                    <span className="min-w-0 flex-1 text-sm leading-snug break-words">
+                    <span
+                      className={cn(
+                        "min-w-0 flex-1 leading-snug break-words",
+                        camera.zoom < 0.65 ? "text-base font-semibold" : "text-sm",
+                      )}
+                    >
                       {node.label}
-                      {node.status ? (
+                      {node.status && camera.zoom >= 0.65 ? (
                         <span className="block text-2xs text-muted-foreground">{node.status}</span>
                       ) : null}
                     </span>

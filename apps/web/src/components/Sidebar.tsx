@@ -1445,6 +1445,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const rawBots = useJ3Workspace((state) => state.workspace.bots);
   const rawPolicies = useJ3Workspace((state) => state.workspace.policies);
   const rawRooms = useJ3Workspace((state) => state.workspace.rooms);
+  const rawActivity = useJ3Workspace((state) => state.workspace.activity);
+  const silentUpdateAtByThreadId = new Map<string, string>();
+  for (const event of rawActivity) {
+    if (event.eventType !== "silent_update") continue;
+    const prev = silentUpdateAtByThreadId.get(event.actor);
+    if (!prev || event.createdAt > prev) {
+      silentUpdateAtByThreadId.set(event.actor, event.createdAt);
+    }
+  }
   // The snapshot trails a bot's first message, so the chat just opened as one counts already.
   const botIdSet = new Set<string>([
     ...rawBots.map((bot) => bot.id),
@@ -4605,6 +4614,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             totalChildCount > 0 ? toggleSidebarSubagentParent : undefined
                           }
                           isMuted={mutedThreadIds.has(thread.id)}
+                          silentUpdateAt={silentUpdateAtByThreadId.get(thread.id)}
                           botHandle={isBot ? (botHandles.get(thread.id) ?? undefined) : undefined}
                           variant={rowVariant}
                           lastInGroup={
