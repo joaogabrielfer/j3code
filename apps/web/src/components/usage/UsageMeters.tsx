@@ -55,6 +55,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { ResetCreditDialog, useResetCredit } from "./UsageLimits";
 import {
   accountTag,
+  isSecondaryUsageWindow,
   meterRows,
   meterSegments,
   paceTickPercent,
@@ -257,9 +258,15 @@ function MeterRowView({
     ShownLimits,
   );
   const limitKey = (window: LimitPoolWindow) => `${pool.driver}:${window.kind}:${window.id}`;
-  const lines = open
-    ? otherWindows
-    : otherWindows.filter((window) => shownLimits.includes(limitKey(window)));
+  const isDefaultWindow = (window: LimitPoolWindow) => {
+    if (isSecondaryUsageWindow(pool.driver, window)) return false;
+    return window.kind === "weekly" || (binding.kind === "weekly" && window.kind === "session");
+  };
+  const primaryOtherWindows = otherWindows.filter(
+    (window) => isDefaultWindow(window) || shownLimits.includes(limitKey(window)),
+  );
+  const hiddenExtraWindows = otherWindows.filter((window) => !primaryOtherWindows.includes(window));
+  const lines = open ? otherWindows : primaryOtherWindows;
   const [menuPoint, setMenuPoint] = useState<{ x: number; y: number } | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const onContextMenu = (event: MouseEvent<HTMLDivElement>) => {
@@ -322,6 +329,36 @@ function MeterRowView({
           </span>
         ) : null}
         <span data-usage-muted="">{bindingLabel}</span>
+        {!open && hiddenExtraWindows.length > 0 ? (
+          <Popover>
+            <PopoverTrigger
+              openOnHover
+              delay={140}
+              closeDelay={120}
+              render={
+                <button
+                  type="button"
+                  data-usage-extra-pill=""
+                  aria-label={gt`${{ count: hiddenExtraWindows.length }} more quotas`}
+                />
+              }
+            >
+              +{hiddenExtraWindows.length}
+            </PopoverTrigger>
+            <PopoverPopup align="end" side="bottom" sideOffset={6} width="lg" padding="compact">
+              <div className="flex min-w-64 flex-col gap-2 py-0.5">
+                {hiddenExtraWindows.map((window) => (
+                  <WindowLine
+                    key={`extra:${window.kind}:${window.id}`}
+                    pool={pool}
+                    window={window}
+                    now={now}
+                  />
+                ))}
+              </div>
+            </PopoverPopup>
+          </Popover>
+        ) : null}
       </div>
       {open || lines.length > 0 ? (
         <div id={detailId} data-usage-meter-detail="">
@@ -359,10 +396,12 @@ function MeterRowView({
             </MenuGroupLabel>
             {otherWindows.map((window) => {
               const key = limitKey(window);
+              const isDefault = isDefaultWindow(window);
               return (
                 <MenuCheckboxItem
                   key={key}
-                  checked={shownLimits.includes(key)}
+                  checked={isDefault || shownLimits.includes(key)}
+                  disabled={isDefault}
                   onCheckedChange={(checked) =>
                     setShownLimits((current) => [
                       ...current.filter((entry) => entry !== key),

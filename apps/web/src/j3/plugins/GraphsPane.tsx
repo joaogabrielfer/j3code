@@ -10,6 +10,7 @@ import type {
 } from "@t3tools/contracts";
 import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
+import { useBrowserDefaults } from "~/browser/browserDefaults";
 import {
   CalendarClockIcon,
   CheckIcon,
@@ -18,14 +19,16 @@ import {
   GitBranchIcon,
   GitForkIcon,
   Globe2,
+  HistoryIcon,
+  InboxIcon,
   Link2OffIcon,
-  Maximize2Icon,
   PlayIcon,
   Plug2Icon,
   PlusIcon,
   RefreshCwIcon,
   RobotIcon,
   ShieldCheckIcon,
+  SlidersHorizontal,
   TerminalIcon,
   Trash2Icon,
   WrenchIcon,
@@ -39,9 +42,10 @@ import { Switch } from "~/components/ui/switch";
 import { toastManager } from "~/components/ui/toast";
 import { cn } from "~/lib/utils";
 import { j3Api } from "../j3Api";
-import { runJ3 } from "../j3Store";
+import { runJ3, useJ3Workspace } from "../j3Store";
 import { buildOpenBotMirrorGraphs } from "../openbotGraphPresets";
 import { useJ3Query } from "../useJ3Query";
+import { InfiniteCanvas, type InfiniteCanvasBounds } from "./InfiniteCanvas";
 import type { J3PaneProps } from "./J3PluginSurface";
 import { PaneHeader } from "./PaneParts";
 
@@ -49,13 +53,76 @@ const NODE_WIDTH = 228;
 const NODE_HEIGHT = 86;
 const COL_STEP = 286;
 const ROW_STEP = 122;
-const CANVAS_PAD = 64;
 const DRAG_THRESHOLD = 3;
+const DRAWER_HEIGHT_KEY = "j3:graphs:drawer-height";
+const DEFAULT_DRAWER_HEIGHT = 232;
+const MIN_DRAWER_HEIGHT = 124;
+const MAX_DRAWER_HEIGHT = 540;
 
 let localIdSeq = 0;
 function nextLocalId(prefix: string): string {
   localIdSeq += 1;
   return `${prefix}_${localIdSeq}_${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/** Parses a shell command line into argv tokens while respecting single and double quotes. */
+function parseShellArgv(raw: string): string[] {
+  const args: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let escape = false;
+  for (const ch of raw.trim()) {
+    if (escape) {
+      current += ch;
+      escape = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      escape = true;
+      continue;
+    }
+    if (quote !== null) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        args.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current.length > 0) args.push(current);
+  return args;
+}
+
+function formatShellArgv(argv: ReadonlyArray<unknown>): string {
+  return argv
+    .map((part) => {
+      const s = String(part);
+      return /\s|["']/.test(s) ? JSON.stringify(s) : s;
+    })
+    .join(" ");
+}
+
+function readStoredDrawerHeight(): number {
+  try {
+    const raw = window.localStorage.getItem(DRAWER_HEIGHT_KEY);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed)) {
+      return Math.min(MAX_DRAWER_HEIGHT, Math.max(MIN_DRAWER_HEIGHT, parsed));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_DRAWER_HEIGHT;
 }
 
 const PORT_TONE: Record<J3GraphPortType, { readonly dot: string; readonly stroke: string }> = {
@@ -148,6 +215,13 @@ const NODE_KIND_META: Record<
     defaultIn: "json",
     defaultOut: "boolean",
   },
+  inbox_notify: {
+    label: "Notify Inbox",
+    icon: InboxIcon,
+    tone: "text-warning-foreground",
+    defaultIn: "json",
+    defaultOut: "signal",
+  },
   artifact_publish: {
     label: "Artifact",
     icon: FileTextIcon,
@@ -166,8 +240,17 @@ const ADDABLE_KINDS: ReadonlyArray<J3GraphNodeKind> = [
   "gpu_lease",
   "agent",
   "human_approval",
+  "inbox_notify",
   "artifact_publish",
 ];
+
+const SUPPORTED_MCP_TOOLS = [
+  "inbox_ping_user",
+  "memo_note",
+  "queue_add",
+  "artifact_create",
+  "channel_post",
+] as const;
 
 function statusDotClass(status: J3GraphNodeRunState["status"] | undefined): string {
   switch (status) {
@@ -195,11 +278,11 @@ function summarizeNodeConfig(node: J3GraphNode): string {
     return cron ? `${cron}${tz ? ` · ${tz}` : ""}` : kind;
   }
   if (node.kind === "shell") {
-    if (Array.isArray(cfg.argv)) return cfg.argv.map(String).join(" ");
+    if (Array.isArray(cfg.argv)) return formatShellArgv(cfg.argv);
     if (typeof cfg.command === "string") return cfg.command;
   }
   if (node.kind === "tool") {
-    if (Array.isArray(cfg.command)) return cfg.command.map(String).join(" ");
+    if (Array.isArray(cfg.command)) return formatShellArgv(cfg.command);
     if (typeof cfg.tool === "string") return cfg.tool;
   }
   if (node.kind === "mcp_tool") {
@@ -232,8 +315,14 @@ function summarizeNodeConfig(node: J3GraphNode): string {
     return `${target}${prompt}`;
   }
   if (node.kind === "human_approval") {
-    if (typeof cfg.prompt === "string") return cfg.prompt;
-    if (typeof cfg.title === "string") return cfg.title;
+    if (typeof cfg.prompt === "string" && cfg.prompt) return cfg.prompt;
+    if (typeof cfg.title === "string" && cfg.title) return cfg.title;
+  }
+  if (node.kind === "inbox_notify") {
+    const title = typeof cfg.title === "string" ? cfg.title : "";
+    const body =
+      typeof cfg.body === "string" ? cfg.body : ((cfg.summary as string | undefined) ?? "");
+    return title || body || "Ping Inbox";
   }
   if (node.kind === "artifact_publish") {
     if (typeof cfg.slug === "string") return `/art:${cfg.slug}`;
@@ -260,10 +349,6 @@ interface CanvasEdge {
   readonly toKey: string;
 }
 
-/**
- * Computes DaVinci-style left-to-right topological positions for a single graph when nodes do not
- * have explicit persisted 2D coordinates.
- */
 function layoutSingleGraph(
   graph: J3Graph,
   run: J3GraphRun | null,
@@ -336,10 +421,6 @@ function layoutSingleGraph(
   return { nodes, edges };
 }
 
-/**
- * Merges multiple routines/graphs onto one DaVinci-style unified canvas, coalescing matching
- * central `agent` hub nodes so all triggers & scripts visibly converge into the same agent node.
- */
 function layoutUnifiedGraphs(
   graphs: ReadonlyArray<J3Graph>,
   localPositions: Record<string, { readonly x: number; readonly y: number }>,
@@ -365,9 +446,7 @@ function layoutUnifiedGraphs(
         remap.set(item.key, sharedAgentHub.get(targetAgent)!);
         continue;
       }
-      if (targetAgent) {
-        sharedAgentHub.set(targetAgent, item.key);
-      }
+      if (targetAgent) sharedAgentHub.set(targetAgent, item.key);
       nodes.push(item);
       if (item.y + NODE_HEIGHT > maxY) maxY = item.y + NODE_HEIGHT;
     }
@@ -382,7 +461,6 @@ function layoutUnifiedGraphs(
     cursorY = maxY + 64;
   }
 
-  // Vertically center each shared agent hub between its incoming feeders.
   for (const hubKey of sharedAgentHub.values()) {
     const idx = nodes.findIndex((n) => n.key === hubKey);
     if (idx === -1) continue;
@@ -415,38 +493,55 @@ function portYOffset(kind: J3GraphNodeKind, port: string | undefined): number {
   return Math.round(NODE_HEIGHT * 0.5);
 }
 
+interface NodeDraft {
+  readonly label: string;
+  readonly config: Record<string, unknown>;
+  readonly outputType: J3GraphPortType | undefined;
+  readonly outputSchemaText: string;
+}
+
+function createNodeDraft(node: J3GraphNode): NodeDraft {
+  return {
+    label: node.label,
+    config: { ...node.config },
+    outputType: node.outputType,
+    outputSchemaText: node.outputSchema ? JSON.stringify(node.outputSchema, null, 2) : "",
+  };
+}
+
 export function GraphsPane(props: J3PaneProps) {
   const { channelId, visible } = props;
   const agentId = channelId.startsWith("thread_") ? channelId.slice("thread_".length) : null;
+  const bots = useJ3Workspace((state) => state.workspace.bots);
+  const browserProfiles = useBrowserDefaults().profiles;
 
   const graphsQuery = useJ3Query("graphs:all", () => j3Api.listGraphs(), { visible });
   const graphs = graphsQuery.data ?? [];
   const [viewMode, setViewMode] = useState<"single" | "unified">("single");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [drawerTab, setDrawerTab] = useState<"inspector" | "runs">("inspector");
+  const [drawerHeight, setDrawerHeight] = useState<number>(readStoredDrawerHeight);
   const [connectingFrom, setConnectingFrom] = useState<{
     readonly graphId: string;
     readonly nodeId: string;
     readonly port: string;
+    readonly portType: J3GraphPortType;
   } | null>(null);
-  const [zoom, setZoom] = useState(0.92);
   const [localPositions, setLocalPositions] = useState<
     Record<string, { readonly x: number; readonly y: number }>
   >({});
   const [busy, setBusy] = useState(false);
-  const [panning, setPanning] = useState(false);
-  const [editingLabel, setEditingLabel] = useState<string | null>(null);
-  const [editingDetail, setEditingDetail] = useState<string | null>(null);
-  const [editingJsonOutput, setEditingJsonOutput] = useState<boolean | null>(null);
-
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const pan = useRef<{
-    pointerId: number;
-    startX: number;
-    startY: number;
-    scrollLeft: number;
-    scrollTop: number;
+  const [liveStatus, setLiveStatus] = useState("");
+  const [draftForKey, setDraftForKey] = useState<{
+    readonly key: string;
+    readonly draft: NodeDraft;
   } | null>(null);
+
+  const splitterRef = useRef<{ pointerId: number; startY: number; startHeight: number } | null>(
+    null,
+  );
   const dragNode = useRef<{
     key: string;
     graphId: string;
@@ -455,6 +550,7 @@ export function GraphsPane(props: J3PaneProps) {
     startY: number;
     origX: number;
     origY: number;
+    zoom: number;
     moved: boolean;
   } | null>(null);
 
@@ -462,17 +558,18 @@ export function GraphsPane(props: J3PaneProps) {
 
   const runsQuery = useJ3Query(
     `graph-runs:${activeGraph?.id ?? "none"}`,
-    () => (activeGraph ? j3Api.listGraphRuns(activeGraph.id, 6) : Promise.resolve([])),
+    () => (activeGraph ? j3Api.listGraphRuns(activeGraph.id, 12) : Promise.resolve([])),
     { visible: visible && activeGraph !== null && viewMode === "single", everyMs: 3_000 },
   );
   const runs = runsQuery.data ?? [];
-  const latestRun: J3GraphRun | null = runs[0] ?? null;
+  const activeRun: J3GraphRun | null =
+    (selectedRunId ? runs.find((r) => r.id === selectedRunId) : null) ?? runs[0] ?? null;
 
   const canvasData =
     viewMode === "unified"
       ? layoutUnifiedGraphs(graphs, localPositions)
       : activeGraph
-        ? layoutSingleGraph(activeGraph, latestRun, localPositions)
+        ? layoutSingleGraph(activeGraph, activeRun, localPositions)
         : { nodes: [], edges: [] };
 
   const nodeByKey = new Map(canvasData.nodes.map((item) => [item.key, item]));
@@ -482,12 +579,35 @@ export function GraphsPane(props: J3PaneProps) {
     ? (graphs.find((g) => g.id === selectedCanvasNode.graphId) ?? activeGraph)
     : activeGraph;
 
-  const minX = Math.min(0, ...canvasData.nodes.map((n) => n.x)) - CANVAS_PAD;
-  const minY = Math.min(0, ...canvasData.nodes.map((n) => n.y)) - CANVAS_PAD;
-  const maxX = Math.max(640, ...canvasData.nodes.map((n) => n.x + NODE_WIDTH)) + CANVAS_PAD;
-  const maxY = Math.max(360, ...canvasData.nodes.map((n) => n.y + NODE_HEIGHT)) + CANVAS_PAD;
-  const canvasWidth = maxX - minX;
-  const canvasHeight = maxY - minY;
+  const currentDraft: NodeDraft | null = selectedCanvasNode
+    ? draftForKey?.key === selectedCanvasNode.key
+      ? draftForKey.draft
+      : createNodeDraft(selectedCanvasNode.node)
+    : null;
+  const draftDirty =
+    selectedCanvasNode !== null &&
+    draftForKey !== null &&
+    draftForKey.key === selectedCanvasNode.key;
+
+  const patchDraft = (updater: (prev: NodeDraft) => NodeDraft) => {
+    if (!selectedCanvasNode || !currentDraft) return;
+    setDraftForKey({ key: selectedCanvasNode.key, draft: updater(currentDraft) });
+  };
+
+  const contentBounds: InfiniteCanvasBounds | null =
+    canvasData.nodes.length === 0
+      ? null
+      : {
+          minX: Math.min(...canvasData.nodes.map((n) => n.x)),
+          minY: Math.min(...canvasData.nodes.map((n) => n.y)),
+          maxX: Math.max(...canvasData.nodes.map((n) => n.x + NODE_WIDTH)),
+          maxY: Math.max(...canvasData.nodes.map((n) => n.y + NODE_HEIGHT)),
+        };
+
+  const svgMinX = (contentBounds?.minX ?? 0) - 260;
+  const svgMinY = (contentBounds?.minY ?? 0) - 260;
+  const svgWidth = Math.max(960, (contentBounds?.maxX ?? 600) - svgMinX + 260);
+  const svgHeight = Math.max(640, (contentBounds?.maxY ?? 400) - svgMinY + 260);
 
   const mirrorOpenBot = async () => {
     setBusy(true);
@@ -509,7 +629,7 @@ export function GraphsPane(props: J3PaneProps) {
       toastManager.add({
         type: "success",
         title: `Mirrored ${presets.length} OpenBot pipelines`,
-        description: "Switch to Unified view to see triggers & scripts converge into agent hubs.",
+        description: "Switch to All (Unified) view to see triggers & scripts converge.",
       });
     } catch (error) {
       toastManager.add({
@@ -528,7 +648,7 @@ export function GraphsPane(props: J3PaneProps) {
       const created = await j3Api.createGraph({
         agentId,
         name: "New routine graph",
-        description: "Cron trigger -> Python script -> Condition -> Agent (JSON output)",
+        description: "Cron trigger -> Python script -> Condition -> Notify Inbox",
         kind: "graph",
         enabled: true,
         nodes: [
@@ -556,15 +676,15 @@ export function GraphsPane(props: J3PaneProps) {
             config: { expr: "collect.json.items > 0" },
           },
           {
-            id: "agent_hub",
-            kind: "agent",
-            label: "Analyze & summarize",
-            inputType: "json",
-            outputType: "json",
-            outputSchema: { summary: "string", action: "string" },
+            id: "notify",
+            kind: "inbox_notify",
+            label: "Ping Inbox",
+            inputType: "boolean",
+            outputType: "signal",
             config: {
-              agentId: agentId ?? undefined,
-              promptTemplate: "Analyze collected metrics: {{collect.stdout}}",
+              title: "Daily metrics update",
+              body: "Collected {{collect.json.items}} items.",
+              severity: "info",
             },
           },
         ],
@@ -588,7 +708,7 @@ export function GraphsPane(props: J3PaneProps) {
           {
             id: "e3",
             from: "check",
-            to: "agent_hub",
+            to: "notify",
             fromPort: "true",
             toPort: "in",
             branch: "true",
@@ -621,18 +741,34 @@ export function GraphsPane(props: J3PaneProps) {
         kind === "trigger"
           ? { triggerKind: "cron", cron: "0 12 * * *", timezone: "America/Recife" }
           : kind === "shell"
-            ? { argv: ["python3", "script.py"] }
+            ? { argv: ["python3", "script.py"], cwd: "" }
             : kind === "condition"
               ? { expr: "ok == true" }
               : kind === "mcp_tool"
-                ? { toolName: "memo_note", args: { content: "{{prev.stdout}}" } }
+                ? { toolName: "inbox_ping_user", args: { summary: "Routine alert" } }
                 : kind === "browser"
-                  ? { profileId: "default", action: "open", url: "https://www.tiktok.com" }
+                  ? {
+                      profileId: browserProfiles[0]?.id ?? "default",
+                      action: "open",
+                      url: "https://www.tiktok.com",
+                    }
                   : kind === "agent"
                     ? { agentId: agentId ?? undefined, promptTemplate: "Handle routine input" }
                     : kind === "human_approval"
-                      ? { prompt: "Approve next step?" }
-                      : {},
+                      ? {
+                          prompt: "Approve next step?",
+                          title: "Approve next step?",
+                          description: "",
+                        }
+                      : kind === "inbox_notify"
+                        ? {
+                            title: "Routine notification",
+                            body: "Step completed cleanly.",
+                            severity: "info",
+                          }
+                        : kind === "artifact_publish"
+                          ? { slug: "routine-output", title: "Routine Output" }
+                          : {},
     };
     const prevNode =
       selectedCanvasNode?.graphId === targetGraph.id ? selectedCanvasNode.node : null;
@@ -645,6 +781,7 @@ export function GraphsPane(props: J3PaneProps) {
             to: id,
             fromPort: prevNode.kind === "condition" ? "true" : "out",
             toPort: "in",
+            ...(prevNode.kind === "condition" ? { branch: "true" } : {}),
             portType: prevNode.outputType ?? NODE_KIND_META[prevNode.kind].defaultOut,
           },
         ]
@@ -658,6 +795,7 @@ export function GraphsPane(props: J3PaneProps) {
     );
     await graphsQuery.reload();
     setSelectedNodeKey(`${targetGraph.id}:${id}`);
+    setDraftForKey(null);
   };
 
   const persistNodePosition = async (graphId: string, nodeId: string, x: number, y: number) => {
@@ -721,38 +859,52 @@ export function GraphsPane(props: J3PaneProps) {
       }),
     );
     setSelectedNodeKey(null);
+    setDraftForKey(null);
     await graphsQuery.reload();
   };
 
   const saveInspectedNode = async () => {
-    if (!selectedCanvasNode || !inspectedGraph) return;
+    if (!selectedCanvasNode || !inspectedGraph || !currentDraft) return;
     const node = selectedCanvasNode.node;
-    const nextLabel = (editingLabel ?? node.label).trim() || node.label;
-    const detailText = editingDetail;
-    const nextConfig: Record<string, unknown> = { ...node.config };
-    if (detailText !== null) {
-      if (node.kind === "trigger") nextConfig.cron = detailText.trim();
-      else if (node.kind === "shell") nextConfig.argv = detailText.trim().split(/\s+/);
-      else if (node.kind === "condition" || node.kind === "gate")
-        nextConfig.expr = detailText.trim();
-      else if (node.kind === "mcp_tool") nextConfig.toolName = detailText.trim();
-      else if (node.kind === "browser") nextConfig.profileId = detailText.trim();
-      else if (node.kind === "agent") nextConfig.promptTemplate = detailText;
-      else if (node.kind === "human_approval") nextConfig.prompt = detailText;
-      else if (node.kind === "artifact_publish") nextConfig.slug = detailText.trim();
+    let parsedOutputSchema: Record<string, string> | undefined = node.outputSchema;
+    if (node.kind === "agent") {
+      const trimmed = currentDraft.outputSchemaText.trim();
+      if (!trimmed) {
+        parsedOutputSchema = undefined;
+      } else {
+        try {
+          const parsed = JSON.parse(trimmed) as unknown;
+          if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+            throw new Error("Schema must be a JSON object of field -> type.");
+          }
+          parsedOutputSchema = Object.fromEntries(
+            Object.entries(parsed as Record<string, unknown>).map(([k, v]) => [k, String(v)]),
+          );
+        } catch (error) {
+          toastManager.add({
+            type: "error",
+            title: "Invalid JSON output schema",
+            description: error instanceof Error ? error.message : String(error),
+          });
+          return;
+        }
+      }
     }
-    const wantJson = editingJsonOutput ?? node.outputType === "json";
+
+    const nextConfig: Record<string, unknown> = { ...currentDraft.config };
+    if (node.kind === "human_approval") {
+      const prompt = String(nextConfig.prompt ?? nextConfig.title ?? node.label);
+      nextConfig.prompt = prompt;
+      nextConfig.title = prompt;
+    }
+
     const nextNodes = inspectedGraph.nodes.map((candidate) =>
       candidate.id === node.id
         ? {
             ...candidate,
-            label: nextLabel,
-            outputType:
-              node.kind === "agent"
-                ? wantJson
-                  ? ("json" as const)
-                  : ("text" as const)
-                : candidate.outputType,
+            label: currentDraft.label.trim() || candidate.label,
+            ...(currentDraft.outputType ? { outputType: currentDraft.outputType } : {}),
+            ...(parsedOutputSchema !== undefined ? { outputSchema: parsedOutputSchema } : {}),
             config: nextConfig,
           }
         : candidate,
@@ -760,16 +912,21 @@ export function GraphsPane(props: J3PaneProps) {
     await runJ3("Could not save node", () =>
       j3Api.updateGraph({ id: inspectedGraph.id, nodes: nextNodes }),
     );
-    setEditingLabel(null);
-    setEditingDetail(null);
-    setEditingJsonOutput(null);
+    setDraftForKey(null);
     await graphsQuery.reload();
   };
 
   const triggerRun = async (graph: J3Graph) => {
     setBusy(true);
+    setLiveStatus(`Running ${graph.name}...`);
     try {
-      await runJ3("Graph run failed", () => j3Api.runGraph(graph.id, { triggerKind: "manual" }));
+      const run = await runJ3("Graph run failed", () =>
+        j3Api.runGraph(graph.id, { triggerKind: "manual" }),
+      );
+      if (run) {
+        setSelectedRunId(run.id);
+        setLiveStatus(`${graph.name} finished with status ${run.status}.`);
+      }
       await runsQuery.reload();
     } finally {
       setBusy(false);
@@ -790,16 +947,21 @@ export function GraphsPane(props: J3PaneProps) {
   const resolveApproval = async (runId: string, nodeId: string, decision: "approve" | "reject") => {
     setBusy(true);
     try {
-      await runJ3("Could not resolve approval", () =>
+      const run = await runJ3("Could not resolve approval", () =>
         j3Api.resolveGraphApproval(runId, { nodeId, decision }),
       );
+      if (run) setLiveStatus(`Approval ${decision}d; run status is ${run.status}.`);
       await runsQuery.reload();
     } finally {
       setBusy(false);
     }
   };
 
-  const startNodeDrag = (event: ReactPointerEvent<HTMLDivElement>, item: CanvasNode) => {
+  const startNodeDrag = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    item: CanvasNode,
+    zoom: number,
+  ) => {
     if (event.button !== 0) return;
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -811,6 +973,7 @@ export function GraphsPane(props: J3PaneProps) {
       startY: event.clientY,
       origX: item.x,
       origY: item.y,
+      zoom,
       moved: false,
     };
   };
@@ -818,12 +981,12 @@ export function GraphsPane(props: J3PaneProps) {
   const moveNodeDrag = (event: ReactPointerEvent<HTMLDivElement>, item: CanvasNode) => {
     const active = dragNode.current;
     if (!active || active.key !== item.key) return;
-    const dx = (event.clientX - active.startX) / zoom;
-    const dy = (event.clientY - active.startY) / zoom;
+    const dx = (event.clientX - active.startX) / active.zoom;
+    const dy = (event.clientY - active.startY) / active.zoom;
     if (!active.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
     active.moved = true;
-    const nextX = Math.max(0, Math.round(active.origX + dx));
-    const nextY = Math.max(0, Math.round(active.origY + dy));
+    const nextX = Math.round(active.origX + dx);
+    const nextY = Math.round(active.origY + dy);
     setLocalPositions((prev) => ({ ...prev, [item.key]: { x: nextX, y: nextY } }));
   };
 
@@ -833,9 +996,7 @@ export function GraphsPane(props: J3PaneProps) {
     if (!active || active.key !== item.key) return;
     if (!active.moved) {
       setSelectedNodeKey(item.key);
-      setEditingLabel(null);
-      setEditingDetail(null);
-      setEditingJsonOutput(null);
+      setDraftForKey(null);
       return;
     }
     const finalPos = localPositions[item.key];
@@ -850,28 +1011,36 @@ export function GraphsPane(props: J3PaneProps) {
     }
   };
 
-  const currentDetailValue = (node: J3GraphNode): string => {
-    const cfg = node.config;
-    if (node.kind === "trigger") return typeof cfg.cron === "string" ? cfg.cron : "";
-    if (node.kind === "shell") return Array.isArray(cfg.argv) ? cfg.argv.map(String).join(" ") : "";
-    if (node.kind === "condition" || node.kind === "gate")
-      return typeof cfg.expr === "string"
-        ? cfg.expr
-        : typeof cfg.expression === "string"
-          ? cfg.expression
-          : "";
-    if (node.kind === "mcp_tool") return typeof cfg.toolName === "string" ? cfg.toolName : "";
-    if (node.kind === "browser") return typeof cfg.profileId === "string" ? cfg.profileId : "";
-    if (node.kind === "agent")
-      return typeof cfg.promptTemplate === "string" ? cfg.promptTemplate : "";
-    if (node.kind === "human_approval")
-      return typeof cfg.prompt === "string"
-        ? cfg.prompt
-        : typeof cfg.title === "string"
-          ? cfg.title
-          : "";
-    if (node.kind === "artifact_publish") return typeof cfg.slug === "string" ? cfg.slug : "";
-    return "";
+  const startSplitterDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    splitterRef.current = {
+      pointerId: event.pointerId,
+      startY: event.clientY,
+      startHeight: drawerHeight,
+    };
+  };
+
+  const moveSplitterDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const active = splitterRef.current;
+    if (!active || active.pointerId !== event.pointerId) return;
+    const delta = active.startY - event.clientY;
+    const next = Math.min(
+      MAX_DRAWER_HEIGHT,
+      Math.max(MIN_DRAWER_HEIGHT, active.startHeight + delta),
+    );
+    setDrawerHeight(next);
+  };
+
+  const endSplitterDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (splitterRef.current?.pointerId !== event.pointerId) return;
+    splitterRef.current = null;
+    try {
+      window.localStorage.setItem(DRAWER_HEIGHT_KEY, String(drawerHeight));
+    } catch {
+      // ignore
+    }
   };
 
   const outgoingFromSelected = selectedCanvasNode
@@ -880,6 +1049,10 @@ export function GraphsPane(props: J3PaneProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
+      <span role="status" aria-live="polite" className="sr-only">
+        {liveStatus}
+      </span>
+
       <PaneHeader>
         <div
           role="radiogroup"
@@ -977,8 +1150,9 @@ export function GraphsPane(props: J3PaneProps) {
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <GitBranchIcon className="size-8 text-muted-foreground/40" />
           <p className="max-w-xs text-sm text-muted-foreground">
-            Build DaVinci-style typed node graphs for your routines: cron triggers, Python scripts,
-            if-conditions, MCP tools, Playwright browser profiles, and JSON-output agent hubs.
+            Build endless DaVinci-style typed node graphs for your routines: cron triggers, Python
+            scripts, if-conditions, MCP tools, Playwright browser profiles, Inbox notifications, and
+            JSON-output agent hubs.
           </p>
           <div className="flex items-center gap-2">
             <Button size="sm" disabled={busy} onClick={() => void mirrorOpenBot()}>
@@ -997,7 +1171,7 @@ export function GraphsPane(props: J3PaneProps) {
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-          {/* Top toolbar: routine filter strip + active controls */}
+          {/* Top toolbar: routine selector strip + active controls */}
           <div className="flex shrink-0 items-center gap-1.5 border-b border-border/60 px-3 py-1.5">
             <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
               {graphs.map((graph) => {
@@ -1006,10 +1180,13 @@ export function GraphsPane(props: J3PaneProps) {
                   <button
                     key={graph.id}
                     type="button"
+                    aria-pressed={selected}
                     onClick={() => {
                       setViewMode("single");
                       setSelectedId(graph.id);
+                      setSelectedRunId(null);
                       setSelectedNodeKey(null);
+                      setDraftForKey(null);
                       setConnectingFrom(null);
                     }}
                     className={cn(
@@ -1035,6 +1212,7 @@ export function GraphsPane(props: J3PaneProps) {
               <div className="flex shrink-0 items-center gap-1.5">
                 <Switch
                   size="sm"
+                  aria-label={`Enable schedule for ${activeGraph.name}`}
                   checked={activeGraph.enabled}
                   onCheckedChange={(checked) => void toggleEnabled(activeGraph, checked)}
                 />
@@ -1054,132 +1232,49 @@ export function GraphsPane(props: J3PaneProps) {
             ) : null}
           </div>
 
-          {/* 2D Node Graph Canvas (middle-mouse pan, wheel zoom, draggable nodes, typed ports) */}
-          <div className="relative min-h-0 flex-1 overflow-hidden">
-            {connectingFrom ? (
-              <div className="absolute top-2.5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card/95 px-3 py-1 text-2xs shadow-md backdrop-blur-xs">
-                <span>
-                  Click an input pin to wire{" "}
-                  <strong className="font-mono text-foreground">{connectingFrom.port}</strong>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setConnectingFrom(null)}
-                  className="cursor-pointer text-muted-foreground hover:text-foreground"
-                >
-                  Cancel
-                </button>
-              </div>
-            ) : null}
-
-            {/* Floating zoom bar */}
-            <div className="absolute right-3 bottom-3 z-20 flex items-center gap-0.5 rounded-lg border border-border/70 bg-card/90 p-0.5 text-2xs shadow-sm backdrop-blur-xs">
-              <button
-                type="button"
-                aria-label="Zoom out"
-                onClick={() => setZoom((z) => Math.max(0.45, Math.round((z - 0.1) * 100) / 100))}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-fill-hover hover:text-foreground"
-              >
-                -
-              </button>
-              <span className="min-w-10 text-center tabular-nums text-muted-foreground">
-                {Math.round(zoom * 100)}%
-              </span>
-              <button
-                type="button"
-                aria-label="Zoom in"
-                onClick={() => setZoom((z) => Math.min(1.5, Math.round((z + 0.1) * 100) / 100))}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-fill-hover hover:text-foreground"
-              >
-                +
-              </button>
-              <button
-                type="button"
-                aria-label="Reset zoom"
-                onClick={() => setZoom(0.92)}
-                className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-fill-hover hover:text-foreground"
-              >
-                <Maximize2Icon className="size-3" />
-              </button>
-            </div>
-
-            <div
-              ref={viewportRef}
-              className={cn(
-                "scrollbar-gutter-both size-full overflow-auto",
-                panning && "cursor-grabbing select-none",
-              )}
-              style={{
-                backgroundImage:
-                  "radial-gradient(circle, color-mix(in srgb, var(--border) 55%, transparent) 1px, transparent 1px)",
-                backgroundSize: "20px 20px",
-              }}
-              onWheel={(event) => {
-                if (!event.ctrlKey && !event.metaKey) return;
-                event.preventDefault();
-                const delta = event.deltaY > 0 ? -0.08 : 0.08;
-                setZoom((z) => Math.min(1.5, Math.max(0.45, Math.round((z + delta) * 100) / 100)));
-              }}
-              onMouseDown={(event) => {
-                if (event.button === 1) event.preventDefault();
-              }}
-              onAuxClick={(event) => {
-                if (event.button === 1) event.preventDefault();
-              }}
-              onPointerDown={(event) => {
-                if (event.button !== 1) return;
-                event.preventDefault();
-                event.currentTarget.setPointerCapture(event.pointerId);
-                pan.current = {
-                  pointerId: event.pointerId,
-                  startX: event.clientX,
-                  startY: event.clientY,
-                  scrollLeft: event.currentTarget.scrollLeft,
-                  scrollTop: event.currentTarget.scrollTop,
-                };
-                setPanning(true);
-              }}
-              onPointerMove={(event) => {
-                const active = pan.current;
-                if (!active || active.pointerId !== event.pointerId) return;
-                event.currentTarget.scrollLeft =
-                  active.scrollLeft - (event.clientX - active.startX);
-                event.currentTarget.scrollTop = active.scrollTop - (event.clientY - active.startY);
-              }}
-              onPointerUp={(event) => {
-                if (pan.current?.pointerId !== event.pointerId) return;
-                pan.current = null;
-                setPanning(false);
-              }}
-              onPointerCancel={() => {
-                pan.current = null;
-                setPanning(false);
-              }}
-            >
-              <div
-                style={{
-                  width: Math.round(canvasWidth * zoom),
-                  height: Math.round(canvasHeight * zoom),
-                }}
-              >
-                <div
-                  className="relative origin-top-left"
-                  style={{
-                    width: canvasWidth,
-                    height: canvasHeight,
-                    transform: `scale(${zoom})`,
-                  }}
-                >
+          {/* Endless 2D Infinite Canvas */}
+          <InfiniteCanvas
+            contentBounds={contentBounds}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setConnectingFrom(null);
+            }}
+            overlay={
+              connectingFrom ? (
+                <div className="absolute top-2.5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card/95 px-3 py-1 text-2xs shadow-md backdrop-blur-xs">
+                  <span>
+                    Wiring{" "}
+                    <strong className="font-mono text-foreground">{connectingFrom.port}</strong> (
+                    {connectingFrom.portType}): click an input pin
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setConnectingFrom(null)}
+                    className="cursor-pointer text-muted-foreground hover:text-foreground"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              ) : null
+            }
+          >
+            {(camera) => {
+              const compactLod = camera.zoom < 0.55;
+              return (
+                <>
                   {/* Cubic Bezier noodle wires */}
-                  <svg aria-hidden className="pointer-events-none absolute inset-0 size-full">
+                  <svg
+                    aria-hidden
+                    className="pointer-events-none absolute"
+                    style={{ left: svgMinX, top: svgMinY, width: svgWidth, height: svgHeight }}
+                  >
                     {canvasData.edges.map((item) => {
                       const from = nodeByKey.get(item.fromKey);
                       const to = nodeByKey.get(item.toKey);
                       if (!from || !to) return null;
-                      const x1 = from.x - minX + NODE_WIDTH;
-                      const y1 = from.y - minY + portYOffset(from.node.kind, item.edge.fromPort);
-                      const x2 = to.x - minX;
-                      const y2 = to.y - minY + Math.round(NODE_HEIGHT * 0.5);
+                      const x1 = from.x - svgMinX + NODE_WIDTH;
+                      const y1 = from.y - svgMinY + portYOffset(from.node.kind, item.edge.fromPort);
+                      const x2 = to.x - svgMinX;
+                      const y2 = to.y - svgMinY + Math.round(NODE_HEIGHT * 0.5);
                       const dx = Math.max(54, Math.abs(x2 - x1) * 0.48);
                       const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
                       const portType: J3GraphPortType =
@@ -1194,52 +1289,54 @@ export function GraphsPane(props: J3PaneProps) {
                         : PORT_TONE[portType].stroke;
                       const targetSkipped = to.runState?.status === "skipped";
                       return (
-                        <g key={item.key} opacity={targetSkipped ? 0.3 : 0.85}>
+                        <g key={item.key} opacity={targetSkipped ? 0.3 : 0.88}>
                           <path
                             d={d}
                             fill="none"
                             stroke={stroke}
-                            strokeWidth={2}
-                            strokeDasharray={isFalseBranch ? "5 4" : undefined}
+                            strokeWidth={Math.max(2, 2 / Math.max(0.45, camera.zoom))}
+                            strokeDasharray={isFalseBranch ? "6 4" : undefined}
                           />
                         </g>
                       );
                     })}
                   </svg>
 
-                  {/* Edge branch pills (true / false / typed label) */}
-                  {canvasData.edges.map((item) => {
-                    const label =
-                      item.edge.fromPort === "true" || item.edge.branch === "true"
-                        ? "true"
-                        : item.edge.fromPort === "false" || item.edge.branch === "false"
-                          ? "false"
-                          : null;
-                    if (!label) return null;
-                    const from = nodeByKey.get(item.fromKey);
-                    const to = nodeByKey.get(item.toKey);
-                    if (!from || !to) return null;
-                    const x1 = from.x - minX + NODE_WIDTH;
-                    const y1 = from.y - minY + portYOffset(from.node.kind, item.edge.fromPort);
-                    const x2 = to.x - minX;
-                    const y2 = to.y - minY + Math.round(NODE_HEIGHT * 0.5);
-                    return (
-                      <span
-                        key={`pill:${item.key}`}
-                        className={cn(
-                          "pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border px-1.5 py-px font-mono text-2xs font-medium",
-                          label === "true"
-                            ? "border-success/40 bg-background/95 text-success-foreground"
-                            : "border-border bg-background/95 text-muted-foreground",
-                        )}
-                        style={{ left: (x1 + x2) / 2, top: (y1 + y2) / 2 }}
-                      >
-                        {label}
-                      </span>
-                    );
-                  })}
+                  {/* Edge branch pills */}
+                  {!compactLod
+                    ? canvasData.edges.map((item) => {
+                        const label =
+                          item.edge.fromPort === "true" || item.edge.branch === "true"
+                            ? "true"
+                            : item.edge.fromPort === "false" || item.edge.branch === "false"
+                              ? "false"
+                              : null;
+                        if (!label) return null;
+                        const from = nodeByKey.get(item.fromKey);
+                        const to = nodeByKey.get(item.toKey);
+                        if (!from || !to) return null;
+                        const x1 = from.x + NODE_WIDTH;
+                        const y1 = from.y + portYOffset(from.node.kind, item.edge.fromPort);
+                        const x2 = to.x;
+                        const y2 = to.y + Math.round(NODE_HEIGHT * 0.5);
+                        return (
+                          <span
+                            key={`pill:${item.key}`}
+                            className={cn(
+                              "pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border px-1.5 py-px font-mono text-2xs font-medium",
+                              label === "true"
+                                ? "border-success/40 bg-background/95 text-success-foreground"
+                                : "border-border bg-background/95 text-muted-foreground",
+                            )}
+                            style={{ left: (x1 + x2) / 2, top: (y1 + y2) / 2 }}
+                          >
+                            {label}
+                          </span>
+                        );
+                      })
+                    : null}
 
-                  {/* Draggable DaVinci-style nodes with typed input/output pins */}
+                  {/* Draggable DaVinci-style nodes */}
                   {canvasData.nodes.map((item) => {
                     const { node, runState } = item;
                     const meta = NODE_KIND_META[node.kind];
@@ -1254,15 +1351,61 @@ export function GraphsPane(props: J3PaneProps) {
                     const hasJsonSchema =
                       node.outputType === "json" &&
                       (node.kind === "agent" || node.outputSchema !== undefined);
+                    const canConnectTarget =
+                      connectingFrom !== null &&
+                      connectingFrom.graphId === item.graphId &&
+                      connectingFrom.nodeId !== node.id;
 
                     return (
                       <div
                         key={item.key}
-                        onPointerDown={(event) => startNodeDrag(event, item)}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={`${meta.label}: ${node.label}${runState ? ` (${runState.status})` : ""}`}
+                        onPointerDown={(event) => startNodeDrag(event, item, camera.zoom)}
                         onPointerMove={(event) => moveNodeDrag(event, item)}
                         onPointerUp={(event) => endNodeDrag(event, item)}
+                        onKeyDown={(event) => {
+                          if (event.target !== event.currentTarget) return;
+                          if (event.key === "Enter" || event.key === " ") {
+                            event.preventDefault();
+                            setSelectedNodeKey(item.key);
+                            setDraftForKey(null);
+                            return;
+                          }
+                          const step = event.shiftKey ? 40 : 16;
+                          let nx: number | null = null;
+                          let ny: number | null = null;
+                          if (event.key === "ArrowLeft") {
+                            nx = item.x - step;
+                            ny = item.y;
+                          } else if (event.key === "ArrowRight") {
+                            nx = item.x + step;
+                            ny = item.y;
+                          } else if (event.key === "ArrowUp") {
+                            nx = item.x;
+                            ny = item.y - step;
+                          } else if (event.key === "ArrowDown") {
+                            nx = item.x;
+                            ny = item.y + step;
+                          }
+                          if (nx !== null && ny !== null) {
+                            event.preventDefault();
+                            setLocalPositions((prev) => ({
+                              ...prev,
+                              [item.key]: { x: nx, y: ny },
+                            }));
+                            void persistNodePosition(item.graphId, node.id, nx, ny).finally(() =>
+                              setLocalPositions((prev) => {
+                                const next = { ...prev };
+                                delete next[item.key];
+                                return next;
+                              }),
+                            );
+                          }
+                        }}
                         className={cn(
-                          "group/gnode absolute flex touch-none cursor-grab flex-col justify-between rounded-xl border bg-card/95 px-3 py-2 shadow-sm transition-shadow select-none active:cursor-grabbing",
+                          "group/gnode absolute flex touch-none cursor-grab flex-col justify-between rounded-xl border bg-card/95 px-3 py-2 shadow-sm transition-shadow select-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing",
                           isSelected
                             ? "z-20 border-primary/70 ring-1 ring-primary/40"
                             : isAgentHub
@@ -1275,8 +1418,8 @@ export function GraphsPane(props: J3PaneProps) {
                           runState?.status === "skipped" && "opacity-45",
                         )}
                         style={{
-                          left: item.x - minX,
-                          top: item.y - minY,
+                          left: item.x,
+                          top: item.y,
                           width: NODE_WIDTH,
                           minHeight: NODE_HEIGHT,
                         }}
@@ -1289,11 +1432,7 @@ export function GraphsPane(props: J3PaneProps) {
                             onPointerDown={(e) => e.stopPropagation()}
                             onClick={(e) => {
                               e.stopPropagation();
-                              if (
-                                connectingFrom &&
-                                connectingFrom.graphId === item.graphId &&
-                                connectingFrom.nodeId !== node.id
-                              ) {
+                              if (canConnectTarget && connectingFrom) {
                                 const src = connectingFrom;
                                 setConnectingFrom(null);
                                 void connectPorts(item.graphId, src.nodeId, src.port, node.id);
@@ -1302,14 +1441,12 @@ export function GraphsPane(props: J3PaneProps) {
                             className={cn(
                               "absolute top-1/2 -left-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background transition-transform hover:scale-125",
                               PORT_TONE[inputType].dot,
-                              connectingFrom?.graphId === item.graphId &&
-                                connectingFrom.nodeId !== node.id &&
-                                "scale-125 ring-2 ring-primary",
+                              canConnectTarget && "scale-125 ring-2 ring-primary",
                             )}
                           />
                         ) : null}
 
-                        {/* Output pin(s): condition has true + false pins */}
+                        {/* Output pin(s) */}
                         {isBranch ? (
                           <>
                             <button
@@ -1322,6 +1459,7 @@ export function GraphsPane(props: J3PaneProps) {
                                   graphId: item.graphId,
                                   nodeId: node.id,
                                   port: "true",
+                                  portType: "boolean",
                                 });
                               }}
                               className="absolute -right-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-success transition-transform hover:scale-125"
@@ -1337,6 +1475,7 @@ export function GraphsPane(props: J3PaneProps) {
                                   graphId: item.graphId,
                                   nodeId: node.id,
                                   port: "false",
+                                  portType: "boolean",
                                 });
                               }}
                               className="absolute -right-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-muted-foreground transition-transform hover:scale-125"
@@ -1354,6 +1493,7 @@ export function GraphsPane(props: J3PaneProps) {
                                 graphId: item.graphId,
                                 nodeId: node.id,
                                 port: "out",
+                                portType: outputType,
                               });
                             }}
                             className={cn(
@@ -1363,7 +1503,6 @@ export function GraphsPane(props: J3PaneProps) {
                           />
                         )}
 
-                        {/* Node header */}
                         <div className="flex items-center gap-1.5">
                           <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground/[0.06]">
                             <Icon className={cn("size-3", meta.tone)} aria-hidden />
@@ -1380,30 +1519,25 @@ export function GraphsPane(props: J3PaneProps) {
                           />
                         </div>
 
-                        {/* Node summary */}
-                        {summary ? (
+                        {!compactLod && summary ? (
                           <p className="mt-1 line-clamp-2 font-mono text-2xs leading-tight text-muted-foreground">
                             {summary}
                           </p>
                         ) : null}
 
-                        {/* Node type badges */}
                         <div className="mt-1.5 flex items-center justify-between gap-1 text-2xs text-muted-foreground/85">
                           <span className="truncate">{meta.label}</span>
-                          <div className="flex shrink-0 items-center gap-1">
-                            {hasJsonSchema ? (
-                              <span className="rounded bg-info/15 px-1 font-mono text-2xs text-info-foreground">
-                                JSON
-                              </span>
-                            ) : (
-                              <span className="rounded bg-foreground/[0.06] px-1 font-mono text-2xs">
-                                {outputType}
-                              </span>
-                            )}
-                          </div>
+                          {hasJsonSchema ? (
+                            <span className="rounded bg-info/15 px-1 font-mono text-2xs text-info-foreground">
+                              JSON
+                            </span>
+                          ) : (
+                            <span className="rounded bg-foreground/[0.06] px-1 font-mono text-2xs">
+                              {outputType}
+                            </span>
+                          )}
                         </div>
 
-                        {/* Inline Approval buttons directly on waiting nodes */}
                         {isWaiting && item.activeRunId ? (
                           <div
                             className="mt-2 flex items-center gap-1 border-t border-warning/30 pt-1.5"
@@ -1437,120 +1571,627 @@ export function GraphsPane(props: J3PaneProps) {
                       </div>
                     );
                   })}
-                </div>
-              </div>
-            </div>
+                </>
+              );
+            }}
+          </InfiniteCanvas>
+
+          {/* Draggable DaVinci-style horizontal divider */}
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            aria-label="Resize node inspector"
+            onPointerDown={startSplitterDrag}
+            onPointerMove={moveSplitterDrag}
+            onPointerUp={endSplitterDrag}
+            onDoubleClick={() => setDrawerHeight(DEFAULT_DRAWER_HEIGHT)}
+            className="group relative flex h-2 shrink-0 cursor-row-resize items-center justify-center border-t border-border/70 bg-card/60 transition-colors hover:bg-accent/50"
+          >
+            <span className="h-0.5 w-8 rounded-full bg-border group-hover:bg-muted-foreground/60" />
           </div>
 
-          {/* Bottom Node Inspector Drawer */}
-          {selectedCanvasNode && inspectedGraph ? (
-            <div className="shrink-0 border-t border-border/70 bg-card/45 px-3.5 py-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-2">
+          {/* Resizable Bottom Drawer: Node Inspector | Run History */}
+          <div
+            className="flex shrink-0 flex-col overflow-hidden bg-card/45"
+            style={{ height: drawerHeight }}
+          >
+            <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3.5 py-1.5">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab("inspector")}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors",
+                    drawerTab === "inspector"
+                      ? "bg-foreground/[0.08] text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <SlidersHorizontal className="size-3" />
+                  Inspector
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDrawerTab("runs")}
+                  className={cn(
+                    "flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors",
+                    drawerTab === "runs"
+                      ? "bg-foreground/[0.08] text-foreground"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  <HistoryIcon className="size-3" />
+                  Runs
+                  {runs.length > 0 ? (
+                    <span className="tabular-nums opacity-70">{runs.length}</span>
+                  ) : null}
+                </button>
+              </div>
+
+              {drawerTab === "inspector" && selectedCanvasNode ? (
+                <>
                   <span className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
                     {NODE_KIND_META[selectedCanvasNode.node.kind].label}
                   </span>
-                  <span className="truncate text-xs font-medium text-foreground">
+                  <span className="min-w-0 truncate text-xs font-medium text-foreground">
                     {selectedCanvasNode.node.label}
                   </span>
-                  {viewMode === "unified" ? (
-                    <span className="truncate text-2xs text-muted-foreground">
-                      · {selectedCanvasNode.graphName}
-                    </span>
-                  ) : null}
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  {editingLabel !== null || editingDetail !== null || editingJsonOutput !== null ? (
-                    <Button size="xs" onClick={() => void saveInspectedNode()}>
-                      Save
-                    </Button>
-                  ) : null}
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    aria-label="Delete node"
-                    onClick={() => void deleteSelectedNode()}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </div>
-              </div>
-
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <Input
-                  size="compact"
-                  aria-label="Node label"
-                  value={editingLabel ?? selectedCanvasNode.node.label}
-                  onChange={(e) => setEditingLabel(e.target.value)}
-                />
-                <Input
-                  size="compact"
-                  aria-label="Node configuration"
-                  placeholder={
-                    selectedCanvasNode.node.kind === "trigger"
-                      ? "Cron (e.g. 0 12 * * *)"
-                      : selectedCanvasNode.node.kind === "shell"
-                        ? "python3 scripts/..."
-                        : selectedCanvasNode.node.kind === "condition"
-                          ? "collect.json.items > 0"
-                          : selectedCanvasNode.node.kind === "mcp_tool"
-                            ? "Tool name (e.g. memo_note)"
-                            : selectedCanvasNode.node.kind === "browser"
-                              ? "Browser profileId (e.g. canal2)"
-                              : "Prompt / config"
-                  }
-                  value={editingDetail ?? currentDetailValue(selectedCanvasNode.node)}
-                  onChange={(e) => setEditingDetail(e.target.value)}
-                />
-              </div>
-
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
-                {selectedCanvasNode.node.kind === "agent" ? (
-                  <label className="flex cursor-pointer items-center gap-1.5">
-                    <Switch
-                      size="sm"
-                      checked={editingJsonOutput ?? selectedCanvasNode.node.outputType === "json"}
-                      onCheckedChange={(checked) => setEditingJsonOutput(checked)}
-                    />
-                    <span>Structured JSON output</span>
-                  </label>
-                ) : null}
-                {outgoingFromSelected.map((edge) => {
-                  const target = nodeByKey.get(edge.toKey);
-                  return (
-                    <span
-                      key={edge.key}
-                      className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/80 px-1.5 py-0.5 font-mono text-2xs"
+                  <div className="ms-auto flex shrink-0 items-center gap-1">
+                    {draftDirty ? (
+                      <Button size="xs" onClick={() => void saveInspectedNode()}>
+                        Save
+                      </Button>
+                    ) : null}
+                    <Button
+                      size="icon-xs"
+                      variant="ghost-muted"
+                      aria-label="Delete selected node"
+                      onClick={() => void deleteSelectedNode()}
                     >
-                      <span>
-                        {edge.edge.fromPort ?? "out"} → {target?.node.label ?? edge.edge.to}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label="Disconnect wire"
-                        onClick={() => void removeEdge(edge.graphId, edge.edge.id)}
-                        className="cursor-pointer text-muted-foreground hover:text-destructive"
-                      >
-                        <Link2OffIcon className="size-3" />
-                      </button>
-                    </span>
-                  );
-                })}
-                {runs.length > 0 && viewMode === "single" ? (
-                  <span className="ms-auto tabular-nums">
-                    Last run: {runs[0]?.status} ·{" "}
-                    {runs[0] ? <RelativeTime timestamp={runs[0].startedAt} /> : null}
-                  </span>
-                ) : null}
-              </div>
-
-              {selectedCanvasNode.runState?.output !== undefined ? (
-                <pre className="mt-2 max-h-24 overflow-auto rounded-lg border border-border/60 bg-background/90 p-2 font-mono text-2xs text-foreground/85">
-                  {JSON.stringify(selectedCanvasNode.runState.output, null, 2)}
-                </pre>
+                      <Trash2Icon className="size-3.5" />
+                    </Button>
+                  </div>
+                </>
               ) : null}
             </div>
-          ) : null}
+
+            <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-3.5 py-2.5">
+              {drawerTab === "runs" ? (
+                runs.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    No runs yet. Click Run to execute this graph and inspect per-node outputs here.
+                  </p>
+                ) : (
+                  <ul className="flex flex-col gap-1.5">
+                    {runs.map((run) => {
+                      const isPicked = activeRun?.id === run.id;
+                      return (
+                        <li key={run.id}>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedRunId(run.id)}
+                            className={cn(
+                              "flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
+                              isPicked
+                                ? "border-border bg-card text-foreground"
+                                : "border-transparent bg-background/50 text-muted-foreground hover:bg-card/70 hover:text-foreground",
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                "size-2 shrink-0 rounded-full",
+                                statusDotClass(
+                                  run.status === "waiting_approval"
+                                    ? "waiting_approval"
+                                    : run.status === "failed"
+                                      ? "failed"
+                                      : run.status === "succeeded"
+                                        ? "succeeded"
+                                        : "running",
+                                ),
+                              )}
+                            />
+                            <span className="font-medium">{run.status}</span>
+                            <span className="text-2xs text-muted-foreground">
+                              · {run.triggerKind}
+                            </span>
+                            <span className="ms-auto text-2xs text-muted-foreground tabular-nums">
+                              <RelativeTime timestamp={run.startedAt} />
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )
+              ) : selectedCanvasNode && currentDraft ? (
+                <div className="flex flex-col gap-2.5">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                      <span>Label</span>
+                      <Input
+                        size="compact"
+                        value={currentDraft.label}
+                        onChange={(e) => patchDraft((prev) => ({ ...prev, label: e.target.value }))}
+                      />
+                    </label>
+
+                    {selectedCanvasNode.node.kind === "trigger" ? (
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Trigger type</span>
+                        <select
+                          aria-label="Trigger type"
+                          value={String(currentDraft.config.triggerKind ?? "cron")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, triggerKind: e.target.value },
+                            }))
+                          }
+                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <option value="cron">Cron schedule</option>
+                          <option value="manual">Manual</option>
+                          <option value="webhook">Webhook</option>
+                        </select>
+                      </label>
+                    ) : null}
+
+                    {selectedCanvasNode.node.kind === "agent" ? (
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Target agent</span>
+                        <select
+                          aria-label="Target agent"
+                          value={String(currentDraft.config.agentId ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, agentId: e.target.value || undefined },
+                            }))
+                          }
+                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <option value="">Graph default agent</option>
+                          {bots.map((bot) => (
+                            <option key={bot.id} value={bot.id}>
+                              @{bot.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+
+                    {selectedCanvasNode.node.kind === "browser" ? (
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Browser profile</span>
+                        <select
+                          aria-label="Browser profile"
+                          value={String(currentDraft.config.profileId ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, profileId: e.target.value || undefined },
+                            }))
+                          }
+                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <option value="">Agent default</option>
+                          {browserProfiles.map((profile) => (
+                            <option key={profile.id} value={profile.id}>
+                              {profile.name} ({profile.id})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+
+                    {selectedCanvasNode.node.kind === "mcp_tool" ? (
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>MCP tool</span>
+                        <select
+                          aria-label="MCP tool"
+                          value={String(currentDraft.config.toolName ?? "inbox_ping_user")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, toolName: e.target.value },
+                            }))
+                          }
+                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          {SUPPORTED_MCP_TOOLS.map((toolName) => (
+                            <option key={toolName} value={toolName}>
+                              {toolName}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    ) : null}
+
+                    {selectedCanvasNode.node.kind === "inbox_notify" ? (
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Severity</span>
+                        <select
+                          aria-label="Notification severity"
+                          value={String(currentDraft.config.severity ?? "info")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, severity: e.target.value },
+                            }))
+                          }
+                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <option value="info">Info</option>
+                          <option value="attention">Attention</option>
+                        </select>
+                      </label>
+                    ) : null}
+                  </div>
+
+                  {/* Per-kind detailed multi-line config editors */}
+                  {selectedCanvasNode.node.kind === "trigger" ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Cron (5-field)</span>
+                        <Input
+                          size="compact"
+                          spellCheck={false}
+                          placeholder="0 12 * * *"
+                          value={String(currentDraft.config.cron ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, cron: e.target.value },
+                            }))
+                          }
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Timezone</span>
+                        <Input
+                          size="compact"
+                          spellCheck={false}
+                          placeholder="America/Recife"
+                          value={String(currentDraft.config.timezone ?? "America/Recife")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, timezone: e.target.value },
+                            }))
+                          }
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+
+                  {selectedCanvasNode.node.kind === "shell" ||
+                  selectedCanvasNode.node.kind === "tool" ? (
+                    <div className="flex flex-col gap-2">
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>
+                          Command &amp; args (supports quotes &amp; {"{{node.json.field}}"})
+                        </span>
+                        <textarea
+                          rows={2}
+                          spellCheck={false}
+                          value={
+                            Array.isArray(currentDraft.config.argv)
+                              ? formatShellArgv(currentDraft.config.argv)
+                              : Array.isArray(currentDraft.config.command)
+                                ? formatShellArgv(currentDraft.config.command)
+                                : String(currentDraft.config.command ?? "")
+                          }
+                          onChange={(e) => {
+                            const parsed = parseShellArgv(e.target.value);
+                            const key =
+                              selectedCanvasNode.node.kind === "tool" ? "command" : "argv";
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, [key]: parsed },
+                            }));
+                          }}
+                          className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Working directory (optional)</span>
+                        <Input
+                          size="compact"
+                          spellCheck={false}
+                          placeholder="/path/to/project"
+                          value={String(currentDraft.config.cwd ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, cwd: e.target.value || undefined },
+                            }))
+                          }
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+
+                  {selectedCanvasNode.node.kind === "condition" ||
+                  selectedCanvasNode.node.kind === "gate" ? (
+                    <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                      <span>Condition expression (e.g. collect.json.items &gt; 0)</span>
+                      <textarea
+                        rows={2}
+                        spellCheck={false}
+                        value={String(
+                          currentDraft.config.expr ??
+                            currentDraft.config.predicate ??
+                            currentDraft.config.expression ??
+                            "",
+                        )}
+                        onChange={(e) =>
+                          patchDraft((prev) => ({
+                            ...prev,
+                            config: { ...prev.config, expr: e.target.value },
+                          }))
+                        }
+                        className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                      />
+                    </label>
+                  ) : null}
+
+                  {selectedCanvasNode.node.kind === "mcp_tool" ? (
+                    <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                      <span>Tool arguments (JSON, supports {"{{node.field}}"})</span>
+                      <textarea
+                        rows={3}
+                        spellCheck={false}
+                        value={
+                          typeof currentDraft.config.args === "string"
+                            ? currentDraft.config.args
+                            : JSON.stringify(currentDraft.config.args ?? {}, null, 2)
+                        }
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          let nextArgs: unknown = raw;
+                          try {
+                            nextArgs = JSON.parse(raw);
+                          } catch {
+                            // keep raw string until valid JSON
+                          }
+                          patchDraft((prev) => ({
+                            ...prev,
+                            config: { ...prev.config, args: nextArgs },
+                          }));
+                        }}
+                        className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                      />
+                    </label>
+                  ) : null}
+
+                  {selectedCanvasNode.node.kind === "browser" ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>URL</span>
+                        <Input
+                          size="compact"
+                          spellCheck={false}
+                          placeholder="https://www.tiktok.com/tiktokstudio/upload"
+                          value={String(currentDraft.config.url ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, url: e.target.value },
+                            }))
+                          }
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Action</span>
+                        <select
+                          aria-label="Browser action"
+                          value={String(currentDraft.config.action ?? "open")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, action: e.target.value },
+                            }))
+                          }
+                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        >
+                          <option value="open">Open</option>
+                          <option value="snapshot">Snapshot</option>
+                          <option value="upload">Upload</option>
+                          <option value="script">Script</option>
+                        </select>
+                      </label>
+                    </div>
+                  ) : null}
+
+                  {selectedCanvasNode.node.kind === "agent" ? (
+                    <div className="flex flex-col gap-2">
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Prompt template</span>
+                        <textarea
+                          rows={3}
+                          value={String(currentDraft.config.promptTemplate ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, promptTemplate: e.target.value },
+                            }))
+                          }
+                          className="w-full resize-y rounded-lg border border-border bg-background p-2 text-xs leading-relaxed text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        />
+                      </label>
+                      <div className="flex items-center gap-3">
+                        <label className="flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground">
+                          <Switch
+                            size="sm"
+                            aria-label="Structured JSON output"
+                            checked={currentDraft.outputType === "json"}
+                            onCheckedChange={(checked) =>
+                              patchDraft((prev) => ({
+                                ...prev,
+                                outputType: checked ? "json" : "text",
+                              }))
+                            }
+                          />
+                          <span>Structured JSON output</span>
+                        </label>
+                      </div>
+                      {currentDraft.outputType === "json" ? (
+                        <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                          <span>Output JSON schema (field → type)</span>
+                          <textarea
+                            rows={2}
+                            spellCheck={false}
+                            placeholder='{"summary": "string", "shouldAlert": "boolean"}'
+                            value={currentDraft.outputSchemaText}
+                            onChange={(e) =>
+                              patchDraft((prev) => ({ ...prev, outputSchemaText: e.target.value }))
+                            }
+                            className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                          />
+                        </label>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {selectedCanvasNode.node.kind === "human_approval" ? (
+                    <div className="flex flex-col gap-2">
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Approval prompt</span>
+                        <textarea
+                          rows={2}
+                          value={String(
+                            currentDraft.config.prompt ?? currentDraft.config.title ?? "",
+                          )}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: {
+                                ...prev.config,
+                                prompt: e.target.value,
+                                title: e.target.value,
+                              },
+                            }))
+                          }
+                          className="w-full resize-y rounded-lg border border-border bg-background p-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+
+                  {selectedCanvasNode.node.kind === "inbox_notify" ? (
+                    <div className="flex flex-col gap-2">
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Notification title</span>
+                        <Input
+                          size="compact"
+                          value={String(currentDraft.config.title ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, title: e.target.value },
+                            }))
+                          }
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Message body (supports {"{{node.json.field}}"})</span>
+                        <textarea
+                          rows={2}
+                          value={String(currentDraft.config.body ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, body: e.target.value },
+                            }))
+                          }
+                          className="w-full resize-y rounded-lg border border-border bg-background p-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+
+                  {selectedCanvasNode.node.kind === "artifact_publish" ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Artifact slug</span>
+                        <Input
+                          size="compact"
+                          spellCheck={false}
+                          value={String(currentDraft.config.slug ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, slug: e.target.value },
+                            }))
+                          }
+                        />
+                      </label>
+                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+                        <span>Artifact title</span>
+                        <Input
+                          size="compact"
+                          value={String(currentDraft.config.title ?? "")}
+                          onChange={(e) =>
+                            patchDraft((prev) => ({
+                              ...prev,
+                              config: { ...prev.config, title: e.target.value },
+                            }))
+                          }
+                        />
+                      </label>
+                    </div>
+                  ) : null}
+
+                  {/* Outgoing wires */}
+                  {outgoingFromSelected.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {outgoingFromSelected.map((edge) => {
+                        const target = nodeByKey.get(edge.toKey);
+                        return (
+                          <span
+                            key={edge.key}
+                            className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/80 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+                          >
+                            <span>
+                              {edge.edge.fromPort ?? "out"} → {target?.node.label ?? edge.edge.to}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label="Disconnect wire"
+                              onClick={() => void removeEdge(edge.graphId, edge.edge.id)}
+                              className="cursor-pointer hover:text-destructive"
+                            >
+                              <Link2OffIcon className="size-3" />
+                            </button>
+                          </span>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+
+                  {/* Run output / error for selected node */}
+                  {selectedCanvasNode.runState?.error ? (
+                    <p
+                      role="alert"
+                      className="rounded-lg bg-destructive/10 p-2 font-mono text-2xs text-destructive"
+                    >
+                      {selectedCanvasNode.runState.error}
+                    </p>
+                  ) : null}
+                  {selectedCanvasNode.runState?.output !== undefined ? (
+                    <pre className="max-h-36 overflow-auto rounded-lg border border-border/60 bg-background/90 p-2 font-mono text-2xs text-foreground/85">
+                      {JSON.stringify(selectedCanvasNode.runState.output, null, 2)}
+                    </pre>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  Select a node on the canvas to inspect or edit it.
+                </p>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

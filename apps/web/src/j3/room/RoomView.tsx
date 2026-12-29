@@ -7,6 +7,7 @@ import { memo, useEffect, useState } from "react";
 
 import { EyeOffIcon, HashIcon, PanelRightIcon, SquareMenuIcon } from "~/classicIcons";
 import { ChatRightPanel } from "../../components/chat/ChatRightPanel";
+import { RightPanelMaximizeControl } from "../../components/chat/PanelLayoutControls";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { RelativeTime } from "../../components/RelativeTime";
 import { InboxRowMark } from "../../components/sidebar/SidebarThreadRow";
@@ -179,6 +180,35 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
     await messages.reload();
   });
 
+  const panelToggleControls = (
+    <div className="flex items-center gap-1 [-webkit-app-region:no-drag]">
+      {showConfigButton ? (
+        <Toggle
+          size="sm"
+          variant="ghost"
+          pressed={effectiveConfigOpen}
+          aria-label="Toggle room details"
+          onPressedChange={() => setConfigOpen((open) => !open)}
+        >
+          <SquareMenuIcon className="size-4" />
+        </Toggle>
+      ) : null}
+      <Toggle
+        size="sm"
+        variant="ghost"
+        pressed={panel.isOpen}
+        aria-label="Toggle right panel"
+        onPressedChange={() =>
+          panel.isOpen
+            ? useRightPanelStore.getState().close(panelRef)
+            : useRightPanelStore.getState().show(panelRef)
+        }
+      >
+        <PanelRightIcon className="size-4" />
+      </Toggle>
+    </div>
+  );
+
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div ref={setLayoutElement} className="flex min-h-0 min-w-0 flex-1">
@@ -214,32 +244,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
             ) : (
               <h1 className="min-w-0 truncate text-sm font-medium">{roomName(channel.title)}</h1>
             )}
-            <div className="ms-auto flex items-center gap-1 [-webkit-app-region:no-drag]">
-              {showConfigButton ? (
-                <Toggle
-                  size="sm"
-                  variant="ghost"
-                  pressed={effectiveConfigOpen}
-                  aria-label="Toggle room details"
-                  onPressedChange={() => setConfigOpen((open) => !open)}
-                >
-                  <SquareMenuIcon className="size-4" />
-                </Toggle>
-              ) : null}
-              <Toggle
-                size="sm"
-                variant="ghost"
-                pressed={panel.isOpen}
-                aria-label="Toggle right panel"
-                onPressedChange={() =>
-                  panel.isOpen
-                    ? useRightPanelStore.getState().close(panelRef)
-                    : useRightPanelStore.getState().show(panelRef)
-                }
-              >
-                <PanelRightIcon className="size-4" />
-              </Toggle>
-            </div>
+            {!panel.isOpen ? <div className="ms-auto">{panelToggleControls}</div> : null}
           </WorkspacePageHeader>
           {configPresence.present ? (
             <RoomConfigCard
@@ -303,6 +308,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
             panelRef={panelRef}
             layoutElement={layoutElement}
             open={panel.isOpen}
+            panelToggleControls={panelToggleControls}
           />
         ) : null}
       </div>
@@ -453,8 +459,9 @@ function RoomPanel(props: {
   readonly panelRef: ScopedThreadRef;
   readonly layoutElement: HTMLElement | null;
   readonly open: boolean;
+  readonly panelToggleControls: React.ReactNode;
 }) {
-  const { panelRef, channelId, open } = props;
+  const { panelRef, channelId, open, panelToggleControls } = props;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, panelRef),
@@ -463,15 +470,28 @@ function RoomPanel(props: {
     selectActiveRightPanelSurface(state.byThreadKey, panelRef),
   );
   const store = useRightPanelStore.getState;
+  const maximized = panel.maximized ?? false;
   return (
     <ChatRightPanel
       sheet={false}
       open={open}
-      maximized={panel.maximized ?? false}
+      maximized={maximized}
       workspaceLayoutElement={props.layoutElement}
       widthStorageKey="t3code:room-panel-width"
       sheetAnimationDurationMs={0}
       onCloseSheet={() => store().close(panelRef)}
+      layoutControls={
+        open ? (
+          <div className="mr-px flex items-center gap-1">
+            <RightPanelMaximizeControl
+              maximized={maximized}
+              onToggle={() => store().setMaximized(panelRef, !maximized)}
+              shortcutLabel={null}
+            />
+            {panelToggleControls}
+          </div>
+        ) : null
+      }
       keybindings={keybindings}
       getShortcutContext={() => ({
         terminalFocus: false,

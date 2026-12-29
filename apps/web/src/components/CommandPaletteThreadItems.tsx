@@ -41,6 +41,7 @@ import type { SidebarThreadSummary } from "../types";
 import { buildThreadActionItems, ITEM_ICON_CLASS } from "./CommandPalette.logic";
 import { useEnvironmentLookups, useProjectLookups } from "./CommandPaletteLookups";
 import { ThreadCommandSubtitle } from "./ThreadCommandSubtitle";
+import { useJ3Workspace } from "../j3/j3Store";
 import {
   ThreadRowStatus,
   ThreadRowTrailingStatus,
@@ -125,13 +126,15 @@ function useThreadActionItems(input: {
   const messages = useMessages();
   const gt = useGT();
   const threads = useVisibleThreadShells();
+  const botIdSet = new Set(useJ3Workspace((state) => state.workspace.bots).map((bot) => bot.id));
+  const nonBotThreads = threads.filter((thread) => !botIdSet.has(thread.id));
   const { environments } = useEnvironments();
   const { projectEnvironmentLocationById } = useEnvironmentLookups();
   const providerEntryByEnvironmentAndInstanceId = useProviderEntryByEnvironmentAndInstanceId();
   const { projectByKey } = useProjectLookups();
   return buildThreadActionItems(
     {
-      threads,
+      threads: nonBotThreads,
       ...(environments.length > 1
         ? {
             environmentLabelOf: (thread: (typeof threads)[number]) =>
@@ -155,13 +158,18 @@ function useThreadActionItems(input: {
           providerEntryByEnvironmentAndInstanceId.get(
             `${thread.environmentId}:${modelInstanceId}`,
           ) ?? null;
+        const resolvedProject =
+          projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null;
+        const hideScratchProject = resolvedProject?.isScratch === true;
         return (
           <ThreadCommandSubtitle
-            project={projectByKey.get(`${thread.environmentId}:${thread.projectId}`) ?? null}
-            projectTitle={projectTitle ?? null}
+            project={hideScratchProject ? null : resolvedProject}
+            projectTitle={hideScratchProject ? null : (projectTitle ?? null)}
             environmentLabel={
-              projectEnvironmentLocationById.get(thread.environmentId)?.label ??
-              gt({ context: "machine location" })`Remote`
+              hideScratchProject
+                ? null
+                : (projectEnvironmentLocationById.get(thread.environmentId)?.label ??
+                  gt({ context: "machine location" })`Remote`)
             }
             branch={thread.branch}
             worktreePath={thread.worktreePath}

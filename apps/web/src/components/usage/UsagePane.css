@@ -121,6 +121,28 @@
   align-items: center;
   min-height: 56px;
 }
+[data-usage-meter-row] + [data-usage-meter-row] {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--usage-line);
+}
+[data-usage-extra-pill] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border: 1px solid var(--usage-line);
+  border-radius: 999px;
+  background: var(--usage-hover);
+  color: var(--muted-foreground);
+  font-size: 10px;
+  line-height: 14px;
+  cursor: pointer;
+}
+[data-usage-extra-pill]:hover {
+  color: var(--foreground);
+}
 [data-usage-meter-head] {
   flex-direction: column;
   align-items: flex-start;
@@ -162,7 +184,7 @@
   height: 30px;
 }
 [data-usage-window-meter] {
-  height: 10px;
+  height: 12px;
 }
 
 [data-usage-segment],

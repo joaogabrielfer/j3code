@@ -53,25 +53,38 @@ function isScoped(window: LimitPoolWindow) {
   return own?.modelIds !== undefined || own?.providerIds !== undefined;
 }
 
+/** Secondary provider windows (e.g. Antigravity's Claude/GPT pool or monthly caps) stay tucked in hover/detail. */
+export function isSecondaryUsageWindow(
+  driver: LimitPool["driver"],
+  window: LimitPoolWindow,
+): boolean {
+  if (isScoped(window)) return true;
+  if (window.kind === "monthly") return true;
+  if (driver === "antigravity") {
+    const text = `${window.id} ${window.label}`.toLowerCase();
+    if (text.includes("claude") || text.includes("gpt")) return true;
+  }
+  return false;
+}
+
 /**
- * The provider's binding window: the lowest reading among its windows, using the same reading
- * and thresholds as the model picker and the thread details panel. Windows scoped to some models
- * bind the provider only when it reports nothing else.
+ * Cohesive primary window for every provider: Session quota first (Gemini on Antigravity),
+ * falling back to primary Weekly, then any remaining window.
  */
 export function bindingWindow(
+  driver: LimitPool["driver"],
   windows: readonly LimitPoolWindow[],
   now: number,
   showUsed: boolean,
 ): { readonly window: LimitPoolWindow; readonly reading: LimitReading } | null {
-  const general = windows.filter((window) => !isScoped(window));
-  let best: { window: LimitPoolWindow; reading: LimitReading } | null = null;
-  for (const window of general.length > 0 ? general : windows) {
-    const reading = limitReading(window, now, showUsed);
-    // Windows come shortest first; on a tie the longer one binds, since a spent weekly window
-    // is what holds a session at zero.
-    if (best === null || reading.left <= best.reading.left) best = { window, reading };
-  }
-  return best;
+  const primary = windows.filter((window) => !isSecondaryUsageWindow(driver, window));
+  const pool = primary.length > 0 ? primary : windows;
+  const preferred =
+    pool.find((window) => window.kind === "session") ??
+    pool.find((window) => window.kind === "weekly") ??
+    pool[0];
+  if (!preferred) return null;
+  return { window: preferred, reading: limitReading(preferred, now, showUsed) };
 }
 
 export function meterSegments(window: LimitPoolWindow, showUsed: boolean): readonly MeterSegment[] {
@@ -115,7 +128,7 @@ export function meterRows(
 ): readonly MeterRow[] {
   return pools.flatMap((pool) => {
     const windows = displayLimitWindows(pool);
-    const binding = bindingWindow(windows, now, showUsed);
+    const binding = bindingWindow(pool.driver, windows, now, showUsed);
     if (binding === null) return [];
     return [
       {

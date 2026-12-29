@@ -4746,7 +4746,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     const items: ReactNode[] = [];
                     if (lens === "projects" || lens === "bots") {
                       items.push(
-                        <SidebarInboxRow key="j3:inbox" />,
+                        <SidebarInboxRow key="j3:inbox" attentionCount={lensCounts.asks} />,
                         <SidebarBots
                           key="j3:bots"
                           threads={botRows.flatMap((row) => (row.depth === 0 ? [row.thread] : []))}

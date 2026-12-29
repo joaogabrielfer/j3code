@@ -102,12 +102,16 @@ export function SidebarViewBar(props: {
   );
 }
 
-/** First-class Inbox chat entry above Bots: lights up when approvals or pings wait for you. */
-export function SidebarInboxRow() {
+/** First-class Inbox dashboard entry above Bots: lights up when approvals, pings, or room mentions wait for you. */
+export function SidebarInboxRow(props?: { readonly attentionCount?: number }) {
   const inboxCount = useJ3Workspace((state) => state.workspace.inbox.length);
+  const mentionCount = useJ3Workspace((state) =>
+    state.workspace.rooms.reduce((sum, room) => sum + (room.mentionCount ?? 0), 0),
+  );
+  const totalCount = inboxCount + mentionCount + (props?.attentionCount ?? 0);
   const { pathname } = useLocation();
   const isOpen = pathname === "/inbox" || pathname.startsWith("/inbox/");
-  const hasAlert = inboxCount > 0;
+  const hasAlert = totalCount > 0;
 
   return (
     <li className="mx-0.5 mb-1 list-none">
@@ -129,10 +133,10 @@ export function SidebarInboxRow() {
         <span className="min-w-0 flex-1 truncate">Inbox</span>
         {hasAlert ? (
           <span
-            aria-label={`${inboxCount} waiting`}
+            aria-label={`${totalCount} waiting`}
             className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-warning px-1.5 text-2xs font-semibold text-warning-foreground tabular-nums"
           >
-            {inboxCount}
+            {totalCount}
           </span>
         ) : null}
       </Link>
