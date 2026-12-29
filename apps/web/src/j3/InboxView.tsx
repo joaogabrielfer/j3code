@@ -1,7 +1,10 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
+import {
+  hasUnseenCompletion,
+  resolveThreadListRowStatus,
+} from "@t3tools/client-runtime/state/thread-status";
 import { ThreadId, type J3Graph, type J3GraphRun } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
@@ -25,11 +28,13 @@ import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { isElectron } from "../env";
 import { cn } from "../lib/utils";
 import { useRightPanelStore } from "../rightPanelStore";
+import { resolveThreadLastVisitedAt } from "../components/Sidebar.logic";
 import { useQuietThreadShells } from "../state/entities";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { buildThreadRouteParams } from "../threadRoutes";
+import { useUiStateStore } from "../uiStateStore";
 import { j3Api } from "./j3Api";
-import { runJ3, threadChannelId, useJ3Workspace } from "./j3Store";
+import { getMutedThreadIds, runJ3, threadChannelId, useJ3Workspace } from "./j3Store";
 import { BotAvatar } from "./room/BotAvatar";
 import { useBotName } from "./useBots";
 import { useJ3Query } from "./useJ3Query";
@@ -146,8 +151,10 @@ const ATTENTION_STATUSES = new Set(["approval", "input", "request", "failed", "l
 const WORKING_STATUSES = new Set(["working", "preparing", "waiting"]);
 
 export function InboxView() {
-  const { inbox, activity, rooms, bots } = useJ3Workspace((state) => state.workspace);
+  const { inbox, activity, rooms, bots, policies } = useJ3Workspace((state) => state.workspace);
   const threads = useQuietThreadShells();
+  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const mutedThreadIds = getMutedThreadIds(policies);
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const botName = useBotName();
   const navigate = useNavigate();
@@ -264,6 +271,20 @@ export function InboxView() {
   const activeRooms = rooms.filter((room) => room.thinkingBotIds.length > 0);
   const totalWorkingCount = workingEntries.length + activeRooms.length;
 
+  // Unread unmuted DM replies behave like pings in Inbox (excluding subagents & attention items already listed).
+  const attentionThreadIds = new Set(agentsNeedingYou.map((entry) => String(entry.thread.id)));
+  const unreadDmThreads = liveThreads.filter((thread) => {
+    if (thread.lineage.relationshipToParent === "subagent") return false;
+    if (mutedThreadIds.has(String(thread.id))) return false;
+    if (attentionThreadIds.has(String(thread.id))) return false;
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    const lastVisitedAt = resolveThreadLastVisitedAt(
+      thread.lastVisitedAt,
+      localLastVisitedAtById[key],
+    );
+    return hasUnseenCompletion({ ...thread, lastVisitedAt });
+  });
+
   // Rooms that explicitly mentioned the user.
   const mentionedRooms = rooms.filter((room) => (room.mentionCount ?? 0) > 0);
 
@@ -351,7 +372,11 @@ export function InboxView() {
   });
 
   const totalActionable =
-    pendingApprovals.length + agentsNeedingYou.length + regularInbox.length + mentionedRooms.length;
+    pendingApprovals.length +
+    agentsNeedingYou.length +
+    unreadDmThreads.length +
+    regularInbox.length +
+    mentionedRooms.length;
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
@@ -554,7 +579,49 @@ export function InboxView() {
                   </section>
                 ) : null}
 
-                {/* 3. Room Mentions */}
+                {/* 3. Unread DM replies */}
+                {unreadDmThreads.length > 0 ? (
+                  <section className="flex flex-col gap-2.5">
+                    <h2 className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+                      Unread DMs · {unreadDmThreads.length}
+                    </h2>
+                    <ul className="flex flex-col gap-1.5">
+                      {unreadDmThreads.map((thread) => {
+                        const bot = botById.get(String(thread.id));
+                        const displayName = bot ? `@${bot.name}` : thread.title;
+                        return (
+                          <li key={`${thread.environmentId}:${thread.id}`}>
+                            <button
+                              type="button"
+                              onClick={() => openThread(thread)}
+                              className="flex w-full cursor-pointer items-center gap-2.5 rounded-xl border border-border/75 bg-card/70 px-3.5 py-2.5 text-left transition-colors hover:border-border hover:bg-card"
+                            >
+                              <BotAvatar id={String(thread.id)} name={bot?.name ?? thread.title} />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-baseline justify-between gap-2">
+                                  <span className="truncate text-sm font-medium text-foreground">
+                                    {displayName}
+                                  </span>
+                                  <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                                    <RelativeTime timestamp={thread.updatedAt} />
+                                  </span>
+                                </div>
+                                <p className="mt-0.5 text-xs text-muted-foreground">
+                                  New reply waiting for you
+                                </p>
+                              </div>
+                              <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-semibold text-primary-foreground tabular-nums">
+                                1
+                              </span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                ) : null}
+
+                {/* 4. Room Mentions */}
                 {mentionedRooms.length > 0 ? (
                   <section className="flex flex-col gap-2.5">
                     <h2 className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">

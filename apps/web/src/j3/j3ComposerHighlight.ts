@@ -15,7 +15,7 @@ import { useJ3Workspace } from "./j3Store";
 const PLUGIN_KEY = new PluginKey("j3InlineTokenHighlight");
 
 const COMPOSER_TOKEN_RE =
-  /(^|[\s([{"'*_>|])((?:(?:art|adr|board|node|task|mem|xray):[a-zA-Z0-9][a-zA-Z0-9._/-]*|chan:[a-zA-Z0-9][a-zA-Z0-9._-]*|project:[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9_-]*|project:[a-zA-Z0-9][a-zA-Z0-9._-]*|agent:[a-zA-Z0-9][a-zA-Z0-9_-]*)|@(!?)([\p{L}\p{N}][\p{L}\p{N}_-]*))/giu;
+  /(^|[\s([{"'*_>|])((?:(?:art|adr|board|node|task|mem|xray):[a-zA-Z0-9][a-zA-Z0-9._/-]*|chan:[a-zA-Z0-9][a-zA-Z0-9._-]*|project:[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9._-]*|project:[a-zA-Z0-9][a-zA-Z0-9._-]*|agent:[a-zA-Z0-9][a-zA-Z0-9_-]*|user:[\p{L}\p{N}][\p{L}\p{N}_-]*)|@(!?)([\p{L}\p{N}][\p{L}\p{N}_-]*))/giu;
 
 function resolveBotProject(botId: string, envId: EnvironmentId | null): EnvironmentProject | null {
   if (!envId) return null;
@@ -113,6 +113,13 @@ export function collectJ3ComposerHighlightSpans(
         start,
         end: uriEnd,
         className: `${mediumClass}underline decoration-current/35 underline-offset-[0.2em] ${colorClass}`,
+        backgroundStyle: null,
+      });
+    } else if (trimmed.startsWith("user:")) {
+      spans.push({
+        start,
+        end: uriEnd,
+        className: `${mediumClass}underline decoration-current/35 underline-offset-[0.2em] text-warning`,
         backgroundStyle: null,
       });
     } else if (trimmed.startsWith("agent:")) {

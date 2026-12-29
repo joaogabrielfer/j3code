@@ -115,12 +115,14 @@ function ToolsSections({ environmentId }: { readonly environmentId: EnvironmentI
     useAtomValue(mcpFailuresByEnvironmentAtom)
       .find((entry) => entry.environmentId === environmentId)
       ?.failures.filter(
-        ({ projectId }) =>
-          !projectScoped ||
-          projectId === null ||
-          scope.members.some(
-            (member) => member.environmentId === environmentId && member.id === projectId,
-          ),
+        ({ name, definedBy, projectId }) =>
+          // Hide Claude CLI's unconfigured bundled `plugin:*` connectors unless explicitly added by the user.
+          !(definedBy !== "settings" && name.startsWith("plugin:")) &&
+          (!projectScoped ||
+            projectId === null ||
+            scope.members.some(
+              (member) => member.environmentId === environmentId && member.id === projectId,
+            )),
       ) ?? [];
   const rememberedApprovals =
     settings?.codexMcpToolApprovals.filter(

@@ -494,7 +494,10 @@ export function GraphsPane(props: J3PaneProps) {
   const browserProfiles = useBrowserDefaults().profiles;
 
   const graphsQuery = useJ3Query("graphs:all", () => j3Api.listGraphs(), { visible });
-  const allGraphs = graphsQuery.data ?? [];
+  // Deterministic createdAt/id order so saving a dragged node position never reorders Hub bands.
+  const allGraphs = [...(graphsQuery.data ?? [])].toSorted(
+    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
+  );
   const [scopeMode, setScopeMode] = useState<"agent" | "all">("agent");
   const agentScopedGraphs = agentId
     ? allGraphs.filter(

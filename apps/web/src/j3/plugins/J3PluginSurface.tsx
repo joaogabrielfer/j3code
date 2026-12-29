@@ -55,7 +55,7 @@ export function J3PluginSurface(props: {
       ) : pluginId === "graphs" ? (
         <GraphsPane {...pane} />
       ) : isCustomPluginId(pluginId) ? (
-        <ExternalPluginPane {...pane} customId={customPluginRawId(pluginId)} />
+        <ExternalPluginPane {...pane} panelRef={panelRef} customId={customPluginRawId(pluginId)} />
       ) : (
         <XRayPane {...pane} threadRef={panelRef} />
       )}

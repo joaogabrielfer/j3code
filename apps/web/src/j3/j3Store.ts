@@ -22,6 +22,19 @@ export const threadChannelId = (threadId: string) => `thread_${threadId}`;
 export const boardIdOf = (channelId: string) => `board_${channelId}`;
 export const memoryTreeOf = (channelId: string) => `mem_${channelId}`;
 
+export function getMutedThreadIds(policies: J3WorkspaceSnapshot["policies"]): ReadonlySet<string> {
+  const muted = new Set<string>();
+  for (const entry of policies) {
+    try {
+      const parsed = JSON.parse(entry.policyJson) as { readonly muted?: unknown };
+      if (parsed.muted === true) muted.add(entry.threadId);
+    } catch {
+      // ignore malformed policy JSON
+    }
+  }
+  return muted;
+}
+
 export type J3ThreadDetailsTab = "details" | "agent";
 
 interface J3UiState {

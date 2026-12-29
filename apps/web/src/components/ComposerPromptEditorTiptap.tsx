@@ -139,6 +139,7 @@ import { isRichTextFormattingShortcut } from "~/keybindings";
 import { cn, isMacPlatform } from "~/lib/utils";
 import { isThreadNavigationShortcut } from "~/keybindings";
 import { J3ComposerHighlightExtension, setActiveComposerEnvId } from "~/j3/j3ComposerHighlight";
+import { isCanvasMiddlePanning } from "~/j3/plugins/InfiniteCanvas";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { primaryServerKeybindingsAtom } from "~/state/server";
 import { hasCommandForKeyDown } from "~/shortcuts/dispatcher";
@@ -2168,10 +2169,21 @@ function ComposerPromptEditorTiptapInner(
           // Chromium shares one document undo stack across inputs, so undoing past another field's
           // edits can fire historyUndo/historyRedo on an unfocused composer.
           beforeinput: (view, event) => {
+            if (isCanvasMiddlePanning() && event.inputType.toLowerCase().includes("paste")) {
+              event.preventDefault();
+              return true;
+            }
             if (
               (event.inputType === "historyUndo" || event.inputType === "historyRedo") &&
               !view.hasFocus()
             ) {
+              event.preventDefault();
+              return true;
+            }
+            return false;
+          },
+          paste: (_view, event) => {
+            if (isCanvasMiddlePanning()) {
               event.preventDefault();
               return true;
             }

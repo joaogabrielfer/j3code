@@ -1,8 +1,10 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
-import type { J3InstalledPlugin } from "@t3tools/contracts";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import type { J3InstalledPlugin, ScopedThreadRef } from "@t3tools/contracts";
 import { useEffect, useRef, useState } from "react";
 
 import { Plug2Icon, RefreshCwIcon } from "~/classicIcons";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { Button } from "~/components/ui/button";
 import { toastManager } from "~/components/ui/toast";
 import { j3Api } from "../j3Api";
@@ -66,46 +68,104 @@ function readThemeVariables(): Record<string, string> {
 }
 
 export function ExternalPluginPane(
-  props: J3PaneProps & { readonly customId: string; readonly projectId?: string | null },
+  props: J3PaneProps & {
+    readonly customId: string;
+    readonly panelRef?: ScopedThreadRef;
+    readonly projectId?: string | null;
+  },
 ) {
-  const { customId, channelId, projectId, refUri, visible, onOpenRef } = props;
+  const { customId, channelId, panelRef, projectId, refUri, visible, onOpenRef } = props;
   const { plugins, loading, reload } = useInstalledJ3Plugins(projectId, visible);
   const plugin = plugins.find((candidate) => candidate.id === customId) ?? null;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const sendThemeToIframe = () => {
+    setLoadError(null);
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
-    win.postMessage({ type: "j3:theme", vars: readThemeVariables() }, "*");
+    try {
+      win.postMessage({ type: "j3:theme", vars: readThemeVariables() }, "*");
+    } catch {
+      // ignore cross-origin postMessage errors
+    }
   };
 
-  // Listen for window.j3 bridge messages from the plugin iframe.
+  // Listen for window.j3 bridge messages from the plugin iframe (openRef, sendToChat, storage).
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to postMessage events from the hosted plugin iframe
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (event.source !== iframeRef.current?.contentWindow) return;
+      const win = iframeRef.current?.contentWindow;
+      if (!win || event.source !== win) return;
       const data = event.data as {
         readonly type?: string;
         readonly pluginId?: string;
         readonly refUri?: string;
         readonly text?: string;
+        readonly requestId?: string;
+        readonly key?: string;
+        readonly value?: unknown;
       } | null;
       if (!data || typeof data !== "object") return;
       if (data.type === "j3:plugin:openRef" && typeof data.refUri === "string") {
         onOpenRef(data.refUri);
       } else if (data.type === "j3:plugin:sendToChat" && typeof data.text === "string") {
-        void navigator.clipboard.writeText(data.text).catch(() => undefined);
-        toastManager.add({
-          type: "info",
-          title: `${plugin?.name ?? customId} copied prompt to clipboard`,
-          description: data.text.slice(0, 120),
-        });
+        if (panelRef && !String(panelRef.threadId).startsWith("room:")) {
+          const store = useComposerDraftStore.getState();
+          const current = store.draftsByThreadKey[scopedThreadKey(panelRef)]?.prompt ?? "";
+          const next = current.trim().length > 0 ? `${current}\n\n${data.text}` : data.text;
+          store.setPrompt(panelRef, next);
+          toastManager.add({
+            type: "success",
+            title: `Inserted into chat from ${plugin?.name ?? customId}`,
+          });
+        } else {
+          void navigator.clipboard.writeText(data.text).catch(() => undefined);
+          toastManager.add({
+            type: "info",
+            title: `${plugin?.name ?? customId} copied note to clipboard`,
+            description: data.text.slice(0, 120),
+          });
+        }
+      } else if (
+        data.type === "j3:plugin:storage:get" &&
+        typeof data.requestId === "string" &&
+        typeof data.key === "string"
+      ) {
+        let value: unknown = null;
+        try {
+          const raw = window.localStorage.getItem(`j3:plugin-storage:${customId}:${data.key}`);
+          value = raw === null ? null : (JSON.parse(raw) as unknown);
+        } catch {
+          value = null;
+        }
+        win.postMessage(
+          { type: "j3:plugin:storage:result", requestId: data.requestId, value },
+          "*",
+        );
+      } else if (
+        data.type === "j3:plugin:storage:set" &&
+        typeof data.requestId === "string" &&
+        typeof data.key === "string"
+      ) {
+        try {
+          window.localStorage.setItem(
+            `j3:plugin-storage:${customId}:${data.key}`,
+            JSON.stringify(data.value ?? null),
+          );
+        } catch {
+          // ignore storage quota errors
+        }
+        win.postMessage(
+          { type: "j3:plugin:storage:result", requestId: data.requestId, ok: true },
+          "*",
+        );
       }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [customId, onOpenRef, plugin?.name]);
+  }, [customId, onOpenRef, panelRef, plugin?.name]);
 
   if (!plugin) {
     return (
@@ -158,7 +218,13 @@ export function ExternalPluginPane(
           Reload
         </Button>
       </PaneHeader>
-      {iframeSrc ? (
+      {loadError ? (
+        <PaneEmpty
+          icon={<Plug2Icon />}
+          title={`Could not load ${plugin.name}`}
+          description={loadError}
+        />
+      ) : iframeSrc ? (
         <iframe
           ref={iframeRef}
           key={`${plugin.id}:${reloadNonce}`}
@@ -166,6 +232,9 @@ export function ExternalPluginPane(
           src={iframeSrc}
           sandbox="allow-scripts allow-forms allow-downloads"
           onLoad={sendThemeToIframe}
+          onError={() =>
+            setLoadError("Plugin iframe failed to load. Check plugin.json and entry file.")
+          }
           className="min-h-0 flex-1 border-0 bg-background"
         />
       ) : (

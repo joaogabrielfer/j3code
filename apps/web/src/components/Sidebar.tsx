@@ -2575,10 +2575,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     const key = contextDragKeyRef.current;
     const thread = key === null ? undefined : threadByKeyRef.current.get(key);
     if (!thread || !threadRuntimeCanArchive(thread.runtime)) return null;
-    const zone = document
-      .elementFromPoint(point.x, point.y)
-      ?.closest<HTMLElement>("[data-j3-archive-drop]");
-    return zone ? { zone, thread } : null;
+    // Use elementsFromPoint so the dragged z-20 row itself doesn't shadow the Archive drop zone underneath.
+    const hits = document.elementsFromPoint(point.x, point.y);
+    for (const hit of hits) {
+      const zone = hit.closest<HTMLElement>("[data-j3-archive-drop]");
+      if (zone) return { zone, thread };
+    }
+    return null;
   };
   const resolveSiblingReorder = (point: { x: number; y: number }) => {
     const key = contextDragKeyRef.current;
@@ -2588,11 +2591,20 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       folder.rows.some((row) => row.depth === 0 && threadShellKey(row.thread) === key),
     );
     if (!sourceFolder) return null;
-    const targetLi = document
-      .elementFromPoint(point.x, point.y)
-      ?.closest<HTMLElement>("[data-thread-item]");
-    const targetKey = targetLi?.dataset.threadItem;
-    if (!targetLi || !targetKey || targetKey === key) return null;
+    // Skip the dragged row itself (z-20) by scanning elementsFromPoint top-down.
+    const hits = document.elementsFromPoint(point.x, point.y);
+    let targetLi: HTMLElement | null = null;
+    let targetKey: string | undefined;
+    for (const hit of hits) {
+      const candidate = hit.closest<HTMLElement>("[data-thread-item]");
+      const candidateKey = candidate?.dataset.threadItem;
+      if (candidate && candidateKey && candidateKey !== key) {
+        targetLi = candidate;
+        targetKey = candidateKey;
+        break;
+      }
+    }
+    if (!targetLi || !targetKey) return null;
     if (
       !sourceFolder.rows.some((row) => row.depth === 0 && threadShellKey(row.thread) === targetKey)
     )

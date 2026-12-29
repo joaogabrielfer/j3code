@@ -214,18 +214,6 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
 
   return (
     <SidebarInset className="relative h-dvh min-h-0 overflow-hidden overscroll-y-none">
-      <WorkspaceTitlebarControls
-        showMaximizeControl
-        rightPanelOpen={panel.isOpen}
-        animationsActive={panelAnimationsActive}
-        maximized={panel.maximized ?? false}
-        onToggleMaximized={() =>
-          useRightPanelStore.getState().setMaximized(panelRef, !(panel.maximized ?? false))
-        }
-        maximizeShortcutLabel={null}
-      >
-        {panelToggleControls}
-      </WorkspaceTitlebarControls>
       <div ref={setLayoutElement} className="flex min-h-0 min-w-0 flex-1">
         <div
           ref={setChatColumnElement}
@@ -238,6 +226,12 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
             electron={isElectron}
             reserveNativeControls={isElectron && !panel.isOpen}
           >
+            {isElectron ? (
+              <span
+                aria-hidden
+                className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-36 [-webkit-app-region:no-drag]"
+              />
+            ) : null}
             <HashIcon className="size-4 shrink-0 text-muted-foreground" />
             {renaming ? (
               <form
@@ -326,6 +320,18 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
           />
         ) : null}
       </div>
+      <WorkspaceTitlebarControls
+        showMaximizeControl
+        rightPanelOpen={panel.isOpen}
+        animationsActive={panelAnimationsActive}
+        maximized={panel.maximized ?? false}
+        onToggleMaximized={() =>
+          useRightPanelStore.getState().setMaximized(panelRef, !(panel.maximized ?? false))
+        }
+        maximizeShortcutLabel={null}
+      >
+        {panelToggleControls}
+      </WorkspaceTitlebarControls>
     </SidebarInset>
   );
 }

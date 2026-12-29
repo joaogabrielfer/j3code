@@ -71,6 +71,14 @@ import {
 import { readDesktopPrimaryBearerToken } from "../environments/primary/desktopAuth";
 import { resolvePrimaryEnvironmentHttpUrl } from "../environments/primary/target";
 
+export interface J3ArtifactState {
+  readonly artifactId: string;
+  readonly state: Record<string, unknown>;
+  readonly stateVersion: number;
+  readonly events: ReadonlyArray<unknown>;
+  readonly updatedAt: string | null;
+}
+
 async function j3Fetch<T>(path: string, init?: RequestInit): Promise<T> {
   const isDesktop = typeof window !== "undefined" && window.desktopBridge !== undefined;
   // The resolver takes a bare path and would encode the "?".
@@ -534,6 +542,27 @@ export const j3Api = {
       { method: "PATCH", body: JSON.stringify(input) },
     );
     return data.artifact;
+  },
+
+  async getArtifactState(idOrSlug: string): Promise<J3ArtifactState> {
+    const data = await j3Fetch<{ state: J3ArtifactState }>(
+      `/api/j3/artifacts/${encodeURIComponent(idOrSlug)}/state`,
+    );
+    return data.state;
+  },
+
+  async patchArtifactState(
+    idOrSlug: string,
+    input: {
+      readonly patch?: Record<string, unknown>;
+      readonly event?: unknown;
+    },
+  ): Promise<J3ArtifactState> {
+    const data = await j3Fetch<{ state: J3ArtifactState }>(
+      `/api/j3/artifacts/${encodeURIComponent(idOrSlug)}/state`,
+      { method: "PATCH", body: JSON.stringify(input) },
+    );
+    return data.state;
   },
 
   async listArtifactRevisions(artifactId: string): Promise<ReadonlyArray<J3ArtifactRevision>> {

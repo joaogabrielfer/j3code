@@ -1,5 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
+import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import { hasUnseenCompletion } from "@t3tools/client-runtime/state/thread-status";
 import type { J3WorkspaceSnapshot } from "@t3tools/contracts";
 import { Link, useLocation, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
@@ -13,14 +15,16 @@ import {
   PlusIcon,
   StatusListIcon,
 } from "~/classicIcons";
-import { sidebarActivityAt } from "../components/Sidebar.logic";
+import { resolveThreadLastVisitedAt, sidebarActivityAt } from "../components/Sidebar.logic";
 import { InboxRowMark } from "../components/sidebar/SidebarThreadRow";
 import { Button } from "../components/ui/button";
 import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-header";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../components/ui/menu";
 import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { cn } from "../lib/utils";
-import { useJ3Ui, useJ3Workspace, type J3Lens } from "./j3Store";
+import { useQuietThreadShells } from "../state/entities";
+import { useUiStateStore } from "../uiStateStore";
+import { getMutedThreadIds, useJ3Ui, useJ3Workspace, type J3Lens } from "./j3Store";
 import { openNewRoom } from "./NewRoomDialog";
 import { roomName } from "./roomName";
 import { OLD_AFTER_MS } from "./sidebarLens";
@@ -102,13 +106,34 @@ export function SidebarViewBar(props: {
   );
 }
 
-/** First-class Inbox dashboard entry above Bots: lights up when approvals, pings, or room mentions wait for you. */
+/** First-class Inbox dashboard entry above Bots: lights up when approvals, unread DMs, pings, or room mentions wait for you. */
 export function SidebarInboxRow(props?: { readonly attentionCount?: number }) {
   const inboxCount = useJ3Workspace((state) => state.workspace.inbox.length);
+  const policies = useJ3Workspace((state) => state.workspace.policies);
   const mentionCount = useJ3Workspace((state) =>
     state.workspace.rooms.reduce((sum, room) => sum + (room.mentionCount ?? 0), 0),
   );
-  const totalCount = inboxCount + mentionCount + (props?.attentionCount ?? 0);
+  const threads = useQuietThreadShells();
+  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+  const mutedThreadIds = getMutedThreadIds(policies);
+  let unreadDmCount = 0;
+  for (const thread of threads) {
+    if (
+      thread.archivedAt !== null ||
+      thread.deletedAt !== null ||
+      thread.lineage.relationshipToParent === "subagent" ||
+      mutedThreadIds.has(String(thread.id))
+    ) {
+      continue;
+    }
+    const key = scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id));
+    const lastVisitedAt = resolveThreadLastVisitedAt(
+      thread.lastVisitedAt,
+      localLastVisitedAtById[key],
+    );
+    if (hasUnseenCompletion({ ...thread, lastVisitedAt })) unreadDmCount += 1;
+  }
+  const totalCount = inboxCount + mentionCount + unreadDmCount + (props?.attentionCount ?? 0);
   const { pathname } = useLocation();
   const isOpen = pathname === "/inbox" || pathname.startsWith("/inbox/");
   const hasAlert = totalCount > 0;

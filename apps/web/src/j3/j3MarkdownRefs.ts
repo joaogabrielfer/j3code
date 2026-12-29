@@ -2,29 +2,32 @@ import { pluginForRef } from "./plugins/types";
 
 const PLUGIN_REF_BODY = "(?:art|adr|board|node|task|mem|xray):[a-zA-Z0-9][a-zA-Z0-9._/-]*";
 const CHAN_BODY = "chan:[a-zA-Z0-9][a-zA-Z0-9._-]*";
-const PROJECT_AGENT_BODY = "project:[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9_-]*";
+const PROJECT_AGENT_BODY = "project:[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9._-]*";
 const PROJECT_BODY = "project:[a-zA-Z0-9][a-zA-Z0-9._-]*";
 const AGENT_BODY = "agent:[a-zA-Z0-9][a-zA-Z0-9_-]*";
+const USER_BODY = "user:[\\p{L}\\p{N}][\\p{L}\\p{N}_-]*";
 
 const J3_PLUGIN_REF_RE = new RegExp(`^${PLUGIN_REF_BODY}$`);
 const J3_CHAN_HREF_RE = /^chan:([a-zA-Z0-9][a-zA-Z0-9._-]*)$/;
 const J3_PING_HREF_RE = /^j3-ping:(!)?([\p{L}\p{N}][\p{L}\p{N}_-]*)$/iu;
 const J3_AGENT_HREF_RE = /^agent:([a-z0-9][a-z0-9_-]*)$/i;
-const J3_PROJECT_AGENT_HREF_RE = /^project:([a-z0-9][a-z0-9._-]*):([a-z0-9][a-z0-9_-]*)$/i;
+const J3_USER_HREF_RE = /^user:([\p{L}\p{N}][\p{L}\p{N}_-]*)$/iu;
+const J3_PROJECT_AGENT_HREF_RE = /^project:([a-z0-9][a-z0-9._-]*):([a-z0-9][a-z0-9._-]*)$/i;
 const J3_PROJECT_HREF_RE = /^project:([a-z0-9][a-z0-9._-]*)$/i;
 
 /** Fast non-allocating gate so ordinary messages with colons skip markdown splitting altogether. */
 const FAST_CANDIDATE_RE =
-  /@!?[\p{L}\p{N}]|\b(?:art|adr|board|node|task|mem|xray|chan|agent|project):/iu;
+  /@!?[\p{L}\p{N}]|\b(?:art|adr|board|node|task|mem|xray|chan|agent|project|user):/iu;
 
 /** Exact match for an inline backtick code span that contains only a J3 URI. */
 const INLINE_CODE_URI_RE = new RegExp(
-  `^\`(${PLUGIN_REF_BODY}|${CHAN_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY})\`$`,
+  `^\`(${PLUGIN_REF_BODY}|${CHAN_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY}|${USER_BODY})\`$`,
+  "u",
 );
 
 /** Matches bare J3 URIs and active @pings / @!whispers outside code/links. */
 const BARE_TOKEN_RE = new RegExp(
-  `(^|[\\s([{"'*_>|])((?:${PLUGIN_REF_BODY}|${CHAN_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY})|@(!?)([\\p{L}\\p{N}][\\p{L}\\p{N}_-]*))`,
+  `(^|[\\s([{"'*_>|])((?:${PLUGIN_REF_BODY}|${CHAN_BODY}|${PROJECT_AGENT_BODY}|${PROJECT_BODY}|${AGENT_BODY}|${USER_BODY})|@(!?)([\\p{L}\\p{N}][\\p{L}\\p{N}_-]*))`,
   "giu",
 );
 
@@ -39,6 +42,7 @@ export type ParsedJ3InlineHref =
   | { readonly kind: "channel"; readonly channelId: string }
   | { readonly kind: "ping"; readonly handle: string; readonly urgent: boolean }
   | { readonly kind: "agent"; readonly handle: string; readonly projectSlug: string | null }
+  | { readonly kind: "user"; readonly handle: string }
   | { readonly kind: "project"; readonly projectSlug: string };
 
 export function parseJ3InlineHref(href: string): ParsedJ3InlineHref | null {
@@ -52,6 +56,10 @@ export function parseJ3InlineHref(href: string): ParsedJ3InlineHref | null {
   const ping = J3_PING_HREF_RE.exec(href);
   if (ping?.[2]) {
     return { kind: "ping", handle: ping[2], urgent: ping[1] === "!" };
+  }
+  const user = J3_USER_HREF_RE.exec(href);
+  if (user?.[1]) {
+    return { kind: "user", handle: user[1] };
   }
   const projectAgent = J3_PROJECT_AGENT_HREF_RE.exec(href);
   if (projectAgent?.[1] && projectAgent[2]) {

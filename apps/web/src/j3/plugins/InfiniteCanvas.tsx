@@ -33,6 +33,18 @@ export interface InfiniteCanvasHandle {
 const MIN_ZOOM = 0.25;
 const MAX_ZOOM = 2.0;
 
+let globalMiddlePanActive = false;
+let globalSuppressMiddlePasteUntil = 0;
+
+/** Used by ProseMirror/Tiptap editors to reject Linux X11/Wayland middle-click paste during canvas pan. */
+export function isCanvasMiddlePanning(): boolean {
+  return globalMiddlePanActive || Date.now() < globalSuppressMiddlePasteUntil;
+}
+
+function armMiddlePasteGuard(ms = 1_500) {
+  globalSuppressMiddlePasteUntil = Math.max(globalSuppressMiddlePasteUntil, Date.now() + ms);
+}
+
 function clampZoom(value: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value * 1000) / 1000));
 }
@@ -140,15 +152,32 @@ export function InfiniteCanvas(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers native capture guards against Linux X11 middle-click paste during canvas pan
   useEffect(() => {
     const el = containerRef.current;
-    const isGuarded = () => middlePanningRef.current || Date.now() < suppressPasteUntilRef.current;
+    const isGuarded = () =>
+      middlePanningRef.current ||
+      Date.now() < suppressPasteUntilRef.current ||
+      isCanvasMiddlePanning();
 
+    const onNativePointerDown = (event: PointerEvent) => {
+      if (event.button !== 1) return;
+      if (!el || !el.contains(event.target as Node | null)) return;
+      event.preventDefault();
+      middlePanningRef.current = true;
+      globalMiddlePanActive = true;
+      suppressPasteUntilRef.current = Date.now() + 1_500;
+      armMiddlePasteGuard(1_500);
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    };
     const onNativeMouseDown = (event: MouseEvent) => {
       if (event.button !== 1) return;
       if (!el || !el.contains(event.target as Node | null)) return;
       event.preventDefault();
       event.stopPropagation();
       middlePanningRef.current = true;
-      suppressPasteUntilRef.current = Date.now() + 1_200;
+      globalMiddlePanActive = true;
+      suppressPasteUntilRef.current = Date.now() + 1_500;
+      armMiddlePasteGuard(1_500);
       if (document.activeElement instanceof HTMLElement) {
         document.activeElement.blur();
       }
@@ -158,7 +187,9 @@ export function InfiniteCanvas(props: {
         event.preventDefault();
         event.stopImmediatePropagation();
         middlePanningRef.current = false;
-        suppressPasteUntilRef.current = Date.now() + 600;
+        globalMiddlePanActive = false;
+        suppressPasteUntilRef.current = Date.now() + 700;
+        armMiddlePasteGuard(700);
       }
     };
     const onNativeAuxClick = (event: MouseEvent) => {
@@ -180,12 +211,14 @@ export function InfiniteCanvas(props: {
       }
     };
 
+    window.addEventListener("pointerdown", onNativePointerDown, true);
     window.addEventListener("mousedown", onNativeMouseDown, true);
     window.addEventListener("mouseup", onNativeMouseUp, true);
     window.addEventListener("auxclick", onNativeAuxClick, true);
     window.addEventListener("paste", onNativePaste, true);
     window.addEventListener("beforeinput", onNativeBeforeInput, true);
     return () => {
+      window.removeEventListener("pointerdown", onNativePointerDown, true);
       window.removeEventListener("mousedown", onNativeMouseDown, true);
       window.removeEventListener("mouseup", onNativeMouseUp, true);
       window.removeEventListener("auxclick", onNativeAuxClick, true);
@@ -240,7 +273,8 @@ export function InfiniteCanvas(props: {
     const active = panState.current;
     if (!active || active.pointerId !== event.pointerId) return;
     if (active.isMiddle) {
-      suppressPasteUntilRef.current = Date.now() + 800;
+      suppressPasteUntilRef.current = Date.now() + 1_000;
+      armMiddlePasteGuard(1_000);
     }
     setCamera((prev) => ({
       ...prev,
@@ -254,7 +288,9 @@ export function InfiniteCanvas(props: {
     if (active?.pointerId !== event.pointerId) return;
     if (active.isMiddle) {
       middlePanningRef.current = false;
-      suppressPasteUntilRef.current = Date.now() + 400;
+      globalMiddlePanActive = false;
+      suppressPasteUntilRef.current = Date.now() + 700;
+      armMiddlePasteGuard(700);
     }
     panState.current = null;
     setPanning(false);

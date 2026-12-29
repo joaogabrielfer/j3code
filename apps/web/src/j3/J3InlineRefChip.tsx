@@ -4,7 +4,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useNavigate } from "@tanstack/react-router";
 import { memo, useState } from "react";
-import { FolderCodeIcon, HashIcon, RobotIcon } from "~/classicIcons";
+import { FolderCodeIcon, HashIcon, RobotIcon, UserIcon } from "~/classicIcons";
 import { ProjectFavicon } from "~/components/ProjectFavicon";
 import { RelativeTime } from "~/components/RelativeTime";
 import { ThreadHoverCard, ThreadHoverCardTrigger } from "~/components/ThreadHoverCard";
@@ -388,6 +388,39 @@ const J3PingRefChip = memo(function J3PingRefChip(props: {
   );
 });
 
+const J3UserRefChip = memo(function J3UserRefChip(props: { readonly handle: string }) {
+  const userHandle = useJ3Workspace((state) => state.workspace.userHandle);
+  const label = props.handle || userHandle || "user";
+  const card = (
+    <ThreadHoverCard
+      compact
+      title={label}
+      footer={
+        <div className="mt-1 flex items-center justify-between gap-2 border-t border-border/50 pt-1 text-2xs text-muted-foreground/80">
+          <span className="font-mono">user:{label}</span>
+          <span>Passive mention</span>
+        </div>
+      }
+    >
+      <div className="text-2xs text-muted-foreground">Referenced without pinging your inbox</div>
+    </ThreadHoverCard>
+  );
+  return (
+    <ThreadHoverCardTrigger
+      side="top"
+      align="start"
+      sideOffset={6}
+      card={card}
+      render={
+        <span className="inline-flex items-center gap-1 rounded-sm px-1 py-px align-baseline font-medium text-warning-foreground underline decoration-current/25 decoration-1 underline-offset-[0.2em] transition-colors hover:bg-foreground/[0.06] hover:decoration-current">
+          <UserIcon className="size-3.5 shrink-0 opacity-85" aria-hidden />
+          <span>{label}</span>
+        </span>
+      }
+    />
+  );
+});
+
 const J3AgentRefChip = memo(function J3AgentRefChip(props: {
   readonly handle: string;
   readonly projectSlug: string | null;
@@ -399,7 +432,74 @@ const J3AgentRefChip = memo(function J3AgentRefChip(props: {
     (state) => state.workspace.bots.find((b) => b.name.toLowerCase() === lower) ?? null,
   );
   const project = resolveProjectForBot(bot?.id, props.envId, props.projectSlug);
+  const matchingRoom = useJ3Workspace((state) =>
+    props.projectSlug === null
+      ? null
+      : (state.workspace.rooms.find((entry) => {
+          const titleSlug = slugifyProjectName(entry.channel.title);
+          const matchesName =
+            entry.channel.title.toLowerCase() === lower ||
+            titleSlug === lower ||
+            entry.channel.id.toLowerCase() === lower;
+          if (!matchesName) return false;
+          return (
+            !project || entry.channel.projectId === null || entry.channel.projectId === project.id
+          );
+        }) ?? null),
+  );
   const colorClass = projectAccentColorClass(project);
+  if (!bot && matchingRoom) {
+    const label = roomName(matchingRoom.channel.title);
+    const roomCard = (
+      <ThreadHoverCard
+        compact
+        title={`#${label}`}
+        footer={
+          <div className="mt-1 flex items-center justify-between gap-2 border-t border-border/50 pt-1 text-2xs text-muted-foreground/80">
+            <span className="font-mono">
+              project:{props.projectSlug}:{label}
+            </span>
+            <span className="shrink-0">Click to open</span>
+          </div>
+        }
+      >
+        <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+          {project ? <ProjectFavicon project={project} className="size-3 shrink-0" /> : null}
+          <span>Room · {matchingRoom.botIds.length + 1} members</span>
+        </div>
+      </ThreadHoverCard>
+    );
+    return (
+      <ThreadHoverCardTrigger
+        side="top"
+        align="start"
+        sideOffset={6}
+        card={roomCard}
+        render={
+          <button
+            type="button"
+            onClick={() =>
+              void navigate({
+                to: "/rooms/$channelId",
+                params: { channelId: matchingRoom.channel.id },
+              })
+            }
+            className={cn(
+              "inline-flex cursor-pointer items-center gap-1 rounded-sm px-1 py-px align-baseline font-medium underline decoration-transparent decoration-1 underline-offset-[0.2em] transition-colors hover:bg-foreground/[0.06] hover:decoration-current",
+              colorClass,
+            )}
+          >
+            {project ? (
+              <ProjectFavicon project={project} className="size-3.5 shrink-0" />
+            ) : (
+              <HashIcon className="size-3.5 shrink-0 opacity-85" aria-hidden />
+            )}
+            <span>#{label}</span>
+          </button>
+        }
+      />
+    );
+  }
   const displayName = bot?.name ?? props.handle;
   const roleLabel = bot?.kind === "daemon" ? "Daemon" : "Agent";
   const icon = project ? (
@@ -557,6 +657,8 @@ export const J3InlineRefChip = memo(function J3InlineRefChip(props: {
           envId={envId}
         />
       );
+    case "user":
+      return <J3UserRefChip handle={parsed.handle} />;
     case "agent":
       return (
         <J3AgentRefChip handle={parsed.handle} projectSlug={parsed.projectSlug} envId={envId} />
