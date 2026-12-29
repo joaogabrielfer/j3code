@@ -72,6 +72,9 @@ import {
 } from "react";
 
 import { isElectron } from "~/env";
+import type { J3InstalledPlugin } from "@t3tools/contracts";
+import { Plug2Icon } from "~/classicIcons";
+import { useInstalledJ3Plugins } from "~/j3/plugins/ExternalPluginPane";
 import { J3_PLUGINS, j3Plugin, type J3PluginId } from "~/j3/plugins/types";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
@@ -313,9 +316,12 @@ function surfaceShortcutTargetsTypingContext(
   );
 }
 
-function j3PluginActions(open: ((pluginId: J3PluginId) => void) | undefined) {
+function j3PluginActions(
+  open: ((pluginId: J3PluginId) => void) | undefined,
+  installedPlugins: ReadonlyArray<J3InstalledPlugin> = [],
+) {
   if (!open) return [];
-  return J3_PLUGINS.map((plugin) => ({
+  const builtins = J3_PLUGINS.map((plugin) => ({
     label: plugin.label,
     subtitle: plugin.description,
     group: "workspace" as const,
@@ -325,6 +331,17 @@ function j3PluginActions(open: ((pluginId: J3PluginId) => void) | undefined) {
     disabledReason: "",
     onClick: () => open(plugin.id),
   }));
+  const custom = installedPlugins.map((plugin) => ({
+    label: plugin.name,
+    subtitle: plugin.description,
+    group: "workspace" as const,
+    icon: Plug2Icon,
+    shortcut: "",
+    available: true,
+    disabledReason: "",
+    onClick: () => open(`ext:${plugin.id}`),
+  }));
+  return [...builtins, ...custom];
 }
 
 function RightPanelEmptyState(props: {
@@ -359,7 +376,8 @@ function RightPanelEmptyState(props: {
   const messages = useMessages();
   const [highlight, setHighlight] = useState(-1);
 
-  const workspaceActions = j3PluginActions(props.onAddJ3Plugin);
+  const { plugins: installedPlugins } = useInstalledJ3Plugins(null, props.open);
+  const workspaceActions = j3PluginActions(props.onAddJ3Plugin, installedPlugins);
 
   const toolActions = [
     {
@@ -1351,6 +1369,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     });
   };
 
+  const { plugins: installedPlugins } = useInstalledJ3Plugins(null, props.open !== false);
   const addSurfaceActions = [
     {
       label: msg("Browser"),
@@ -1435,7 +1454,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
           },
         ]
       : []),
-    ...j3PluginActions(props.onAddJ3Plugin),
+    ...j3PluginActions(props.onAddJ3Plugin, installedPlugins),
   ] as const;
   const canAddSurface = addSurfaceActions.some((action) => action.available);
 

@@ -1,8 +1,12 @@
 // oxlint-disable unicorn/require-post-message-target-origin t3code/no-low-value-comments t3code/prefer-effect-fn t3code/no-inline-schema-compile effecttsgo/any-unknown-in-error-context effecttsgo/effect-fn-opportunity effecttsgo/prefer-typed-schema-decoder -- pre-existing J3 HTTP routes; incremental cleanup tracked separately.
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import {
+  HttpClient,
+  HttpClientRequest,
+  HttpMethod,
   HttpRouter,
   HttpServerRequest,
   HttpServerResponse,
@@ -72,6 +76,7 @@ import * as GraphService from "./GraphService.ts";
 import * as InboxActivityService from "./InboxActivityService.ts";
 import * as MobileProjectionService from "./MobileProjectionService.ts";
 import * as OptMemService from "./OptMemService.ts";
+import * as PluginRegistryService from "./PluginRegistryService.ts";
 import * as J3Database from "./persistence/J3Database.ts";
 import * as QueueService from "./QueueService.ts";
 import * as RefGraphService from "./RefGraphService.ts";
@@ -195,6 +200,7 @@ export const routesLayer = Layer.unwrap(
     const tasks = yield* QueueService.QueueService;
     const rooms = yield* RoomService.RoomService;
     const graphs = yield* GraphService.GraphService;
+    const plugins = yield* PluginRegistryService.PluginRegistryService;
 
     return Layer.mergeAll(
       HttpRouter.add(
@@ -1666,6 +1672,165 @@ export const routesLayer = Layer.unwrap(
           }),
         ),
       ),
+      HttpRouter.add(
+        "GET",
+        "/api/j3/plugins",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const rawProjectId = url.searchParams.get("projectId");
+            const installed = yield* plugins.listPlugins(
+              rawProjectId === null ? undefined : { projectId: rawProjectId || null },
+            );
+            return jsonResponse({ plugins: installed });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "POST",
+        "/api/j3/plugins/reload",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            return jsonResponse({ plugins: yield* plugins.reload() });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "GET",
+        "/api/j3/plugins/:pluginId/assets/*",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const match = /^\/api\/j3\/plugins\/([^/]+)\/assets\/(.*)$/.exec(url.pathname);
+            const rawPluginId = match?.[1];
+            const rawAssetPath = match?.[2];
+            if (!rawPluginId || !rawAssetPath) {
+              return jsonResponse({ error: "Invalid plugin asset path" }, 400);
+            }
+            const pluginId = decodeURIComponent(rawPluginId);
+            const asset = yield* plugins.readPluginAsset(pluginId, rawAssetPath);
+            return HttpServerResponse.uint8Array(asset.bytes, {
+              contentType: asset.contentType,
+              headers: { "Cache-Control": "no-cache" },
+            });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "*",
+        "/api/j3/plugins/:pluginId/proxy/*",
+        handleRoute(
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const method = request.method;
+            const allowedMethod =
+              method === "GET" ||
+              method === "POST" ||
+              method === "PUT" ||
+              method === "PATCH" ||
+              method === "DELETE";
+            if (!allowedMethod || !HttpMethod.isHttpMethod(method)) {
+              return jsonResponse({ error: `Method not allowed: ${method}` }, 405);
+            }
+            yield* authenticate(
+              method === "GET" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope,
+            );
+            const url = new URL(request.url, "http://localhost");
+            const match = /^\/api\/j3\/plugins\/([^/]+)\/proxy(?:\/(.*))?$/.exec(url.pathname);
+            const rawPluginId = match?.[1];
+            if (!rawPluginId) {
+              return jsonResponse({ error: "Invalid plugin proxy path" }, 400);
+            }
+            const pluginId = decodeURIComponent(rawPluginId);
+            const subpath = (match?.[2] ?? "")
+              .split("/")
+              .filter((segment) => segment.length > 0)
+              .map((segment) => decodeURIComponent(segment))
+              .join("/");
+            const plugin = yield* plugins.getPlugin(pluginId);
+            if (!plugin) {
+              return jsonResponse({ error: `Plugin not found: ${pluginId}` }, 404);
+            }
+            if (!plugin.backendUrl) {
+              return jsonResponse({ error: `Plugin ${pluginId} has no backendUrl` }, 404);
+            }
+            const base = plugin.backendUrl.replace(/\/+$/, "");
+            const upstreamUrl = `${base}/${subpath}${url.search}`;
+            const headers: Record<string, string> = {};
+            const droppedHeaders = new Set([
+              "host",
+              "connection",
+              "upgrade",
+              "content-length",
+              "accept-encoding",
+              "cookie",
+              "authorization",
+              "dpop",
+              "x-client-capabilities",
+              "origin",
+              "referer",
+            ]);
+            for (const [name, value] of Object.entries(request.headers)) {
+              const lower = name.toLowerCase();
+              if (value === undefined || droppedHeaders.has(lower)) continue;
+              headers[lower] = value;
+            }
+            const httpClient = HttpClient.withScope(yield* HttpClient.HttpClient);
+            const sendBody = method !== "GET";
+            const upstreamRequest = HttpClientRequest.make(method)(upstreamUrl).pipe(
+              HttpClientRequest.setHeaders(headers),
+              sendBody
+                ? HttpClientRequest.bodyStream(request.stream, {
+                    contentType: request.headers["content-type"],
+                  })
+                : (self) => self,
+            );
+            return yield* httpClient.execute(upstreamRequest).pipe(
+              Effect.map((response) => {
+                const responseHeaders: Record<string, string> = {};
+                for (const [name, value] of Object.entries(response.headers)) {
+                  if (value === undefined) continue;
+                  if (
+                    name === "content-encoding" ||
+                    name === "transfer-encoding" ||
+                    name === "connection" ||
+                    name === "set-cookie" ||
+                    name === "clear-site-data" ||
+                    name === "content-length"
+                  ) {
+                    continue;
+                  }
+                  responseHeaders[name] = value;
+                }
+                responseHeaders["cache-control"] = "no-store";
+                responseHeaders["x-content-type-options"] = "nosniff";
+                return HttpServerResponse.stream(response.stream, {
+                  status: response.status,
+                  headers: responseHeaders,
+                  ...(responseHeaders["content-type"]
+                    ? { contentType: responseHeaders["content-type"] }
+                    : {}),
+                });
+              }),
+              Effect.catchCause((cause) =>
+                Effect.succeed(
+                  jsonResponse(
+                    {
+                      error: `Plugin backend unreachable: ${Cause.pretty(cause).slice(0, 200)}`,
+                    },
+                    502,
+                  ),
+                ),
+              ),
+            );
+          }),
+        ),
+      ),
     );
   }),
 );
@@ -1700,6 +1865,10 @@ const graphSchedulerLayer = Layer.effectDiscard(
 ).pipe(Layer.provide(graphServicesLayer));
 
 /** One instance for the HTTP routes and the MCP tools: rooms track in memory who is answering. */
-export const layerServices = Layer.mergeAll(graphServicesLayer, graphSchedulerLayer);
+export const layerServices = Layer.mergeAll(
+  graphServicesLayer,
+  graphSchedulerLayer,
+  PluginRegistryService.layer,
+);
 
 export const layer = routesLayer.pipe(Layer.provide(layerServices));

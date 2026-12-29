@@ -36,6 +36,7 @@ import {
   J3GraphRun,
   J3InboxItem,
   J3InboxStatus,
+  J3InstalledPlugin,
   J3OptMemEntry,
   J3OptMemForgetInput,
   J3OptMemNapInput,
@@ -712,6 +713,22 @@ export const j3Api = {
     );
     return data.channel;
   },
+  async listPlugins(projectId?: string | null): Promise<ReadonlyArray<J3InstalledPlugin>> {
+    const qs = projectId ? `?projectId=${encodeURIComponent(projectId)}` : "";
+    const data = await j3Fetch<{ plugins: ReadonlyArray<J3InstalledPlugin> }>(
+      `/api/j3/plugins${qs}`,
+    );
+    return data.plugins;
+  },
+
+  async reloadPlugins(): Promise<ReadonlyArray<J3InstalledPlugin>> {
+    const data = await j3Fetch<{ plugins: ReadonlyArray<J3InstalledPlugin> }>(
+      "/api/j3/plugins/reload",
+      { method: "POST" },
+    );
+    return data.plugins;
+  },
+
   async listGraphs(filter?: {
     agentId?: string;
     projectId?: string;
