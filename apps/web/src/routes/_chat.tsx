@@ -42,7 +42,7 @@ function ChatRouteLayout() {
   const settingsPane = modalOpen && settingsOpen ? <Outlet /> : null;
   const roomPane =
     roomTarget === null ? null : (
-      <div className="absolute inset-0 z-40 flex min-h-0 flex-col">
+      <div className="absolute inset-0 z-50 flex min-h-0 flex-col bg-background">
         <Outlet />
       </div>
     );
@@ -78,7 +78,12 @@ function isPanePage(pathname: string) {
 }
 
 function isRoomPage(pathname: string) {
-  return pathname === "/rooms" || pathname.startsWith("/rooms/");
+  return (
+    pathname === "/rooms" ||
+    pathname.startsWith("/rooms/") ||
+    pathname === "/inbox" ||
+    pathname.startsWith("/inbox/")
+  );
 }
 
 export const Route = createFileRoute("/_chat")({

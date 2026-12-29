@@ -106,6 +106,18 @@ import {
 } from "./TimelineUserMessageRow.logic";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
+const ROUTINE_TRIGGER_RE = /^\[Routine:\s*([^\]]+)\]\s*([\s\S]*)$/;
+
+function parseRoutineTriggerMessage(
+  text: string,
+): { readonly name: string; readonly body: string } | null {
+  const match = text.trimStart().match(ROUTINE_TRIGGER_RE);
+  if (!match) return null;
+  const name = match[1]?.trim() ?? "";
+  if (!name) return null;
+  return { name, body: (match[2] ?? "").trim() };
+}
+
 // Drawn inside the media so dark screenshots keep an edge on the dark background.
 const MEDIA_EDGE_CLASS_NAME =
   "relative after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-black/9 dark:after:ring-white/12";
@@ -731,6 +743,9 @@ function UserTimelineRow({
     unwrappedBufferedMessages !== null && unwrappedBufferedMessages.length === 1
       ? unwrappedBufferedMessages[0]!
       : userMessage.text;
+  const routineTrigger =
+    userMessage.attribution === null ? parseRoutineTriggerMessage(displayUserText) : null;
+  const [routineExpanded, setRoutineExpanded] = useState(false);
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
@@ -1210,6 +1225,55 @@ function UserTimelineRow({
         {messageActions}
       </div>
     ) : null;
+  if (routineTrigger !== null) {
+    return (
+      <div
+        className="group @container flex w-full flex-col items-start gap-1"
+        data-user-message-attribution="routine"
+      >
+        <div className="w-full max-w-(--chat-comfortable-width,46rem) rounded-xl border border-border/60 bg-card/55 px-3 py-2 text-xs">
+          <button
+            type="button"
+            onClick={() => setRoutineExpanded((open) => !open)}
+            className="flex w-full cursor-pointer items-center gap-2 text-left outline-none"
+          >
+            <CalendarClockIcon className="size-3.5 shrink-0 text-info-foreground" />
+            <span className="rounded bg-info/15 px-1.5 py-0.5 text-2xs font-medium text-info-foreground">
+              <T>Routine</T>
+            </span>
+            <span className="min-w-0 flex-1 truncate font-medium text-foreground">
+              {routineTrigger.name}
+            </span>
+            <time
+              className="shrink-0 text-2xs text-muted-foreground tabular-nums"
+              dateTime={row.message.createdAt}
+            >
+              {formatDayAwareTimestamp(
+                row.message.createdAt,
+                ctx.timestampFormat,
+                undefined,
+                undefined,
+                m,
+              )}
+            </time>
+            {routineTrigger.body ? (
+              <ChevronDownIcon
+                className={cn(
+                  "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
+                  routineExpanded && "rotate-180",
+                )}
+              />
+            ) : null}
+          </button>
+          {routineExpanded && routineTrigger.body ? (
+            <div className="mt-2 border-t border-border/50 pt-2 text-xs text-muted-foreground whitespace-pre-wrap break-words">
+              {routineTrigger.body}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       className="group @container flex flex-col items-end gap-1"
@@ -1220,7 +1284,7 @@ function UserTimelineRow({
           className="me-1 text-2xs text-muted-foreground/70"
           data-user-message-attribution="t3code"
         >
-          <T>Sent by T3 Code</T>
+          <T>Sent by J3 Code</T>
         </p>
       ) : null}
       {/* The row's heading already names the guest for screen readers. */}

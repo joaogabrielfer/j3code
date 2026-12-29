@@ -286,6 +286,7 @@ import {
   J3_BOTS_ROW,
   RoomRows,
   SidebarViewBar,
+  SidebarInboxRow,
   SidebarBots,
   SidebarFold,
   SidebarRooms,
@@ -1445,11 +1446,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const rawPolicies = useJ3Workspace((state) => state.workspace.policies);
   const rawRooms = useJ3Workspace((state) => state.workspace.rooms);
   // The snapshot trails a bot's first message, so the chat just opened as one counts already.
-  const botIds = [...rawBots.map((bot) => bot.id), draftBotId];
+  const botIdSet = new Set<string>([
+    ...rawBots.map((bot) => bot.id),
+    ...(draftBotId ? [draftBotId] : []),
+  ]);
   const mutedThreadIds = getMutedThreadIds(rawPolicies);
   const subagentRooms = useJ3Workspace(
     (state) => state.workspace.subagentRooms ?? EMPTY_SUBAGENT_ROOMS,
   );
+  const subagentRoomsByParent = new Map<string, Array<(typeof subagentRooms)[number]>>();
+  for (const room of subagentRooms) {
+    const parentId = room.channel.parentChannelId;
+    if (!parentId) continue;
+    const list = subagentRoomsByParent.get(parentId);
+    if (list) list.push(room);
+    else subagentRoomsByParent.set(parentId, [room]);
+  }
   const expandedSubagentParents = useJ3Ui((state) => state.expandedSubagentParents);
   const botHandles = useBotHandles();
   const rooms = rawRooms.toSorted((left, right) =>
@@ -1881,7 +1893,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       const latest = roomsIn(group)[0];
       return latest ? Date.parse(latest.channel.updatedAt) : null;
     },
-    isBot: (thread) => botIds.includes(thread.id),
+    isBot: (thread) => botIdSet.has(thread.id),
     isScratch: (thread) =>
       projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.isScratch === true,
   });
@@ -3960,7 +3972,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   threadCanStartHandoff(thread.handoff) &&
                   readCanMoveThreads(threadRef.environmentId),
                 canTurnIntoProject: canTurnThreadIntoProject(threadRef),
-                isBot: botIds.includes(thread.id),
+                isBot: botIdSet.has(thread.id),
                 canRename: !fromSearch,
                 // With Labs off, an open window still offers its way back.
                 canPopout: threadPopoutsSupported && (threadPopoutWindowsEnabled || wasPoppedOut),
@@ -4556,10 +4568,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const isCard =
                         section === "active" || section === "pinned" || section === "working";
                       const outline = outlines.get(threadKey);
-                      const isBot = botIds.includes(thread.id);
-                      const attachedSubagentRooms = subagentRooms.filter(
-                        (room) => room.channel.parentChannelId === `thread_${thread.id}`,
-                      );
+                      const isBot = botIdSet.has(thread.id);
+                      const attachedSubagentRooms =
+                        subagentRoomsByParent.get(`thread_${thread.id}`) ?? EMPTY_SUBAGENT_ROOMS;
                       const totalChildCount = childCount + attachedSubagentRooms.length;
                       const isExpanded =
                         subagentsExpanded ||
@@ -4735,6 +4746,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     const items: ReactNode[] = [];
                     if (lens === "projects" || lens === "bots") {
                       items.push(
+                        <SidebarInboxRow key="j3:inbox" />,
                         <SidebarBots
                           key="j3:bots"
                           threads={botRows.flatMap((row) => (row.depth === 0 ? [row.thread] : []))}

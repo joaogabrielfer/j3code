@@ -17,6 +17,7 @@ import { Toggle } from "../../components/ui/toggle";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import {
@@ -80,14 +81,36 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
   const botName = useBotHandle();
   const navigate = useNavigate();
   const [layoutElement, setLayoutElement] = useState<HTMLElement | null>(null);
+  const [chatColumnElement, setChatColumnElement] = useState<HTMLElement | null>(null);
+  const [chatColumnNarrow, setChatColumnNarrow] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, panelRef),
   );
+  // Mirror ChatView's responsive details-menu hiding when the right panel squeezes the chat column.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks chat column width via shared observeResize to match ChatView's narrow-column menu collapse
+  useEffect(() => {
+    if (!chatColumnElement) return;
+    const update = () => {
+      const narrow = panel.isOpen && chatColumnElement.clientWidth < 540;
+      setChatColumnNarrow(narrow);
+      if (narrow) setConfigOpen(false);
+    };
+    update();
+    return observeResize(chatColumnElement, update);
+  }, [chatColumnElement, panel.isOpen]);
+  const showConfigButton = !chatColumnNarrow;
+  const effectiveConfigOpen = showConfigButton && configOpen;
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
-  const configPresence = usePanelPresence(configOpen, true, panelAnimationsActive, channel.id, 140);
+  const configPresence = usePanelPresence(
+    effectiveConfigOpen,
+    true,
+    panelAnimationsActive,
+    channel.id,
+    140,
+  );
   const rightPanelPresence = usePanelPresence(
     panel.isOpen,
     panel,
@@ -160,6 +183,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div ref={setLayoutElement} className="flex min-h-0 min-w-0 flex-1">
         <div
+          ref={setChatColumnElement}
           className={cn(
             "relative flex min-h-0 min-w-0 flex-col bg-background",
             panel.isOpen && panel.maximized ? "w-0 flex-none overflow-hidden" : "flex-1",
@@ -191,15 +215,17 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               <h1 className="min-w-0 truncate text-sm font-medium">{roomName(channel.title)}</h1>
             )}
             <div className="ms-auto flex items-center gap-1 [-webkit-app-region:no-drag]">
-              <Toggle
-                size="sm"
-                variant="ghost"
-                pressed={configOpen}
-                aria-label="Toggle room details"
-                onPressedChange={() => setConfigOpen((open) => !open)}
-              >
-                <SquareMenuIcon className="size-4" />
-              </Toggle>
+              {showConfigButton ? (
+                <Toggle
+                  size="sm"
+                  variant="ghost"
+                  pressed={effectiveConfigOpen}
+                  aria-label="Toggle room details"
+                  onPressedChange={() => setConfigOpen((open) => !open)}
+                >
+                  <SquareMenuIcon className="size-4" />
+                </Toggle>
+              ) : null}
               <Toggle
                 size="sm"
                 variant="ghost"
@@ -219,7 +245,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
             <RoomConfigCard
               room={room}
               panelRef={panelRef}
-              closing={!configOpen}
+              closing={!effectiveConfigOpen}
               onRename={() => {
                 setConfigOpen(false);
                 setRenaming(true);
@@ -233,7 +259,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
           <div
             className={cn(
               "flex min-h-0 flex-1 flex-col transition-[padding-right] duration-180 ease-out motion-reduce:transition-none",
-              configOpen && "lg:pr-76",
+              effectiveConfigOpen && "lg:pr-76",
             )}
           >
             <Messages

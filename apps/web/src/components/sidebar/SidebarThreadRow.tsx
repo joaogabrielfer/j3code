@@ -826,13 +826,7 @@ export function resolveThreadStatusPresentation(
                         icon: "woke" as const,
                         className: "text-info-foreground",
                       }
-                    : input.unread
-                      ? {
-                          label: gt({ context: "thread status" })`Done`,
-                          icon: "done" as const,
-                          className: "text-success-foreground",
-                        }
-                      : null;
+                    : null;
 }
 
 /** Resolves a thread row's status and top-right badge; null `topStatus` leaves the slot to time. */
@@ -1584,7 +1578,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     title: thread.title,
     statusLabel: pendingSync
       ? gt`Pending`
-      : !listedUnread && (topStatus?.icon === "done" || topStatus?.icon === "woke")
+      : !listedUnread && topStatus?.icon === "woke"
         ? null
         : (topStatus?.label ?? null),
     projectDisplayName: props.projectDisplayName,
@@ -1605,6 +1599,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
     (["top", "middle", "bottom"] as const).some((line) =>
       props.layout[line].some((token) => token.id === "title" && token.form === "wrap"),
     );
+  const unreadIndicator =
+    isUnread && !props.isMuted && !props.isActive && topStatus === null ? (
+      <span aria-label={gt`Unread message`} className="size-1.5 shrink-0 rounded-full bg-primary" />
+    ) : null;
   const title = isRenaming ? (
     <ThreadRenameInput
       title={renamingTitle}
@@ -2464,6 +2462,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   {subagentsToggle}
                   {mutedIndicator}
                   {draftIndicator}
+                  {unreadIndicator}
                 </>
               ) : null
             }
@@ -2665,6 +2664,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThr
                   {subagentsToggle}
                   {mutedIndicator}
                   {draftIndicator}
+                  {unreadIndicator}
                   {pendingSync ? (
                     <span className="text-xs">
                       <PendingSyncLabel />

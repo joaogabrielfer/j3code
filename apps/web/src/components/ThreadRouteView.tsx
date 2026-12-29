@@ -349,8 +349,10 @@ export function ThreadRouteView({
 
   return (
     <SidebarInset className="h-svh min-h-0 overflow-hidden overscroll-y-none md:h-dvh">
-      {/* Always rendered, so a pane opening over the thread never remounts it. */}
-      <div className="contents" inert={background}>
+      {/* Always rendered, so a pane opening over the thread never remounts it.
+          Hidden when covered by a full-screen overlay (Room/Inbox/Settings) so
+          ChatView header controls cannot bleed on top of the active overlay. */}
+      <div className={background ? "hidden" : "contents"} inert={background}>
         <BackgroundThreadContext value={background}>
           <HiddenThreadContext value={background}>{view}</HiddenThreadContext>
         </BackgroundThreadContext>

@@ -1,7 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { J3WorkspaceSnapshot } from "@t3tools/contracts";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useLocation, useParams } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 
 import {
@@ -20,7 +20,6 @@ import { CollapsibleSectionHeader } from "../components/ui/collapsible-section-h
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../components/ui/menu";
 import { SharedTooltipTrigger } from "../components/ui/shared-tooltip";
 import { cn } from "../lib/utils";
-import { InboxButton } from "./InboxButton";
 import { useJ3Ui, useJ3Workspace, type J3Lens } from "./j3Store";
 import { openNewRoom } from "./NewRoomDialog";
 import { roomName } from "./roomName";
@@ -86,21 +85,11 @@ export function SidebarViewBar(props: {
         </MenuPopup>
       </Menu>
       <span className="ms-auto" />
-      {counts.needs > 0 && !filtersNeeds ? (
+      {counts.asks > 0 && !filtersNeeds ? (
         <Button size="xs" variant="ghost-muted" onClick={() => props.onChange("needs")}>
-          <span
-            aria-hidden
-            className={cn(
-              "size-1.5 rounded-full",
-              counts.asks > 0 ? "bg-warning" : "bg-success-foreground",
-            )}
-          />
+          <span aria-hidden className="size-1.5 rounded-full bg-warning" />
           <span className="tabular-nums">
-            {counts.asks === 0
-              ? `${counts.needs} finished`
-              : counts.asks === 1
-                ? "1 needs you"
-                : `${counts.asks} need you`}
+            {counts.asks === 1 ? "1 needs you" : `${counts.asks} need you`}
           </span>
         </Button>
       ) : null}
@@ -109,8 +98,45 @@ export function SidebarViewBar(props: {
           Show all
         </Button>
       )}
-      <InboxButton />
     </div>
+  );
+}
+
+/** First-class Inbox chat entry above Bots: lights up when approvals or pings wait for you. */
+export function SidebarInboxRow() {
+  const inboxCount = useJ3Workspace((state) => state.workspace.inbox.length);
+  const { pathname } = useLocation();
+  const isOpen = pathname === "/inbox" || pathname.startsWith("/inbox/");
+  const hasAlert = inboxCount > 0;
+
+  return (
+    <li className="mx-0.5 mb-1 list-none">
+      <Link
+        to="/inbox"
+        data-sidebar-row="j3:inbox"
+        aria-current={isOpen ? "page" : undefined}
+        className={cn(
+          J3_ROW_CLASS,
+          hasAlert && !isOpen && "bg-warning/[0.08] font-medium text-sidebar-foreground",
+        )}
+      >
+        <InboxIcon
+          className={cn(
+            "size-4 shrink-0",
+            hasAlert && !isOpen ? "text-warning-foreground" : "text-sidebar-muted-foreground",
+          )}
+        />
+        <span className="min-w-0 flex-1 truncate">Inbox</span>
+        {hasAlert ? (
+          <span
+            aria-label={`${inboxCount} waiting`}
+            className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-warning px-1.5 text-2xs font-semibold text-warning-foreground tabular-nums"
+          >
+            {inboxCount}
+          </span>
+        ) : null}
+      </Link>
+    </li>
   );
 }
 

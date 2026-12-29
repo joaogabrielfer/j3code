@@ -287,8 +287,9 @@ import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
 import { j3Api } from "../j3/j3Api";
 import { runJ3, useJ3Workspace } from "../j3/j3Store";
-import { J3_PLUGINS } from "../j3/plugins/types";
+import { J3_PLUGINS, pluginForRef } from "../j3/plugins/types";
 import { roomName } from "../j3/roomName";
+import { useJ3Query } from "../j3/useJ3Query";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
@@ -531,6 +532,14 @@ function OpenCommandPaletteDialog(props: {
   const j3Rooms = useJ3Workspace((state) => state.workspace.rooms);
   const j3SubagentRooms = useJ3Workspace((state) => state.workspace.subagentRooms);
   const j3Bots = useJ3Workspace((state) => state.workspace.bots);
+  const j3ArtifactsQuery = useJ3Query("palette:artifacts", () => j3Api.listArtifacts(), {
+    visible: true,
+    everyMs: 15_000,
+  });
+  const j3GraphsQuery = useJ3Query("palette:graphs", () => j3Api.listGraphs(), {
+    visible: true,
+    everyMs: 15_000,
+  });
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -1679,7 +1688,15 @@ function OpenCommandPaletteDialog(props: {
       actionItems.push({
         kind: "action",
         value: `j3:bot:${bot.id}`,
-        searchTerms: [bot.name, `@${bot.name}`, "bot", "agent", "dm"],
+        searchTerms: [
+          bot.name,
+          `@${bot.name}`,
+          `agent:${bot.name}`,
+          `/agent:${bot.name}`,
+          "bot",
+          "agent",
+          "dm",
+        ],
         title: `@${bot.name}`,
         description: gt`Persistent agent`,
         icon: <BotIcon className={ITEM_ICON_CLASS} />,
@@ -1690,6 +1707,82 @@ function OpenCommandPaletteDialog(props: {
               scopeThreadRef(primaryEnvironmentId, ThreadId.make(bot.id)),
             ),
           });
+        },
+      });
+    }
+  }
+
+  for (const artifact of j3ArtifactsQuery.data ?? []) {
+    const scheme = artifact.kind === "adr" ? "adr" : "art";
+    const uri = `${scheme}:${artifact.slug}`;
+    const plugin = pluginForRef(uri);
+    const ArtifactIcon = plugin?.icon ?? J3_PLUGINS[0].icon;
+    actionItems.push({
+      kind: "action",
+      value: `j3:${uri}`,
+      searchTerms: [artifact.title, artifact.slug, uri, `/${uri}`, "artifact", artifact.kind],
+      title: artifact.title,
+      description: `/${uri} · v${artifact.version}`,
+      icon: <ArtifactIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        if (activeJ3PanelRef) {
+          useRightPanelStore
+            .getState()
+            .openJ3Plugin(activeJ3PanelRef, plugin?.id ?? "artifacts", uri);
+        }
+      },
+    });
+  }
+
+  for (const graph of j3GraphsQuery.data ?? []) {
+    const slug = graph.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const uri = `flow:${graph.id}`;
+    const GraphsIcon = J3_PLUGINS.find((entry) => entry.id === "graphs")?.icon ?? WorkflowIcon;
+    actionItems.push({
+      kind: "action",
+      value: `j3:${uri}`,
+      searchTerms: [
+        graph.name,
+        slug,
+        uri,
+        `/${uri}`,
+        `flow:${slug}`,
+        `/flow:${slug}`,
+        "graph",
+        "routine",
+      ],
+      title: graph.name,
+      description: `/flow:${slug} · ${graph.kind}`,
+      icon: <GraphsIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        if (activeJ3PanelRef) {
+          useRightPanelStore.getState().openJ3Plugin(activeJ3PanelRef, "graphs", uri);
+        }
+      },
+    });
+  }
+
+  // Direct URI launcher: typing /art:slug, art:slug, /flow:..., /board:..., /agent:..., /room:...
+  const trimmedUriQuery = deferredQuery.trim().replace(/^\//, "");
+  const uriMatch = trimmedUriQuery.match(
+    /^(art|adr|board|node|task|mem|flow|xray|agent|room):(.+)$/i,
+  );
+  if (uriMatch?.[1] && uriMatch[2]) {
+    const scheme = uriMatch[1].toLowerCase();
+    const target = uriMatch[2].trim();
+    const fullUri = `${scheme}:${target}`;
+    const plugin = pluginForRef(fullUri);
+    if (plugin && activeJ3PanelRef) {
+      const PluginIcon = plugin.icon;
+      actionItems.unshift({
+        kind: "action",
+        value: `j3:direct-uri:${fullUri}`,
+        searchTerms: [fullUri, `/${fullUri}`, trimmedUriQuery],
+        title: `/${fullUri}`,
+        description: gt`Open URI in ${{ plugin: plugin.label }}`,
+        icon: <PluginIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          useRightPanelStore.getState().openJ3Plugin(activeJ3PanelRef, plugin.id, fullUri);
         },
       });
     }
@@ -3268,6 +3361,44 @@ function OpenCommandPaletteDialog(props: {
     if (event.shiftKey && (event.key === "Home" || event.key === "End")) {
       // Base UI's list navigation would cancel these; they extend the text selection.
       (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+      return;
+    }
+
+    // Emacs/Vim-style Ctrl+N / Ctrl+P cycling inside the open Command Palette.
+    if (
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing &&
+      (event.key === "n" || event.key === "N" || event.key === "p" || event.key === "P")
+    ) {
+      const values = resultRows.itemValues;
+      (event as typeof event & { preventBaseUIHandler?: () => void }).preventBaseUIHandler?.();
+      event.preventDefault();
+      event.stopPropagation();
+      if (values.length === 0) return;
+      const delta = event.key === "n" || event.key === "N" ? 1 : -1;
+      const currentIdx = highlightedItemValue !== null ? values.indexOf(highlightedItemValue) : -1;
+      const nextIdx =
+        currentIdx === -1
+          ? delta > 0
+            ? 0
+            : values.length - 1
+          : (currentIdx + delta + values.length) % values.length;
+      const nextValue = values[nextIdx];
+      if (nextValue !== undefined) {
+        highlightClearedRef.current = false;
+        setHighlightedItemValue(nextValue);
+        if (threadSearchQuery.length > 0) {
+          setInteractedSearchQuery(threadSearchQuery);
+        }
+        scrollCommandPaletteRowIntoView(
+          resultListRef.current,
+          resultRows.rowIndexByItemIndex[nextIdx] ?? 0,
+          true,
+        );
+      }
       return;
     }
 
