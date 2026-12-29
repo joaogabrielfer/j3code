@@ -156,6 +156,7 @@ describe("ChannelOrchestratorService", () => {
           title: "investigate-flake",
           agentIds: [helper.id],
           creatorAgentId: creator.id,
+          includeCreator: true,
         });
 
         expect(sub.kind).toBe("subagent");
@@ -172,6 +173,61 @@ describe("ChannelOrchestratorService", () => {
             .map((m) => m.memberId)
             .sort(),
         ).toEqual([creator.id, helper.id].sort());
+      }).pipe(Effect.provide(channelTestLayer)),
+  );
+
+  it.effect(
+    "spawnSubchat includes the creator only when requested or when no agentIds are listed",
+    () =>
+      Effect.gen(function* () {
+        const agents = yield* AgentRegistryService;
+        const channels = yield* ChannelOrchestratorService;
+        const creator = yield* agents.createAgent({ name: "lead", systemPrompt: "Lead" });
+        const helper = yield* agents.createAgent({ name: "helper", systemPrompt: "Helper" });
+        const parent = yield* channels.createChannel({ kind: "group", title: "parent-room" });
+        const agentIdsOf = (channelId: string) =>
+          channels.listMembers(channelId).pipe(
+            Effect.map((members) =>
+              members
+                .filter((m) => m.memberKind === "agent")
+                .map((m) => m.memberId)
+                .sort(),
+            ),
+          );
+
+        const defaultSub = yield* channels.spawnSubchat({
+          parentChannelId: parent.id,
+          title: "exclude-default",
+          agentIds: [helper.id],
+          creatorAgentId: creator.id,
+        });
+        expect(yield* agentIdsOf(defaultSub.id)).toEqual([helper.id]);
+
+        const explicitFalseSub = yield* channels.spawnSubchat({
+          parentChannelId: parent.id,
+          title: "exclude-false",
+          agentIds: [helper.id],
+          creatorAgentId: creator.id,
+          includeCreator: false,
+        });
+        expect(yield* agentIdsOf(explicitFalseSub.id)).toEqual([helper.id]);
+
+        const includedSub = yield* channels.spawnSubchat({
+          parentChannelId: parent.id,
+          title: "include-true",
+          agentIds: [helper.id],
+          creatorAgentId: creator.id,
+          includeCreator: true,
+        });
+        expect(yield* agentIdsOf(includedSub.id)).toEqual([creator.id, helper.id].sort());
+
+        const emptyAgentsSub = yield* channels.spawnSubchat({
+          parentChannelId: parent.id,
+          title: "include-empty",
+          agentIds: [],
+          creatorAgentId: creator.id,
+        });
+        expect(yield* agentIdsOf(emptyAgentsSub.id)).toEqual([creator.id]);
       }).pipe(Effect.provide(channelTestLayer)),
   );
 

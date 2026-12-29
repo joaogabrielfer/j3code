@@ -31,6 +31,7 @@ import { AgentRegistryService, normalizeAgentHandle } from "./AgentRegistryServi
 import {
   ChannelOrchestratorService,
   bodyPingsUser,
+  computeNextAgentHopCount,
   normalizeUserHandle,
 } from "./ChannelOrchestratorService.ts";
 import { InboxActivityService } from "./InboxActivityService.ts";
@@ -521,6 +522,30 @@ export const layer = Layer.effect(
         ?.text.trim();
       if (!answer || answer === NO_REPLY) return;
       const whisper = delta.entries.some((entry) => entry.tag === "whisper");
+      const respondingToUser = delta.entries.some((entry) => entry.senderKind === "user");
+      const latestRows = yield* sql<{
+        readonly sender_kind: "user" | "agent" | "system";
+        readonly hop_count: number;
+        readonly created_at: string;
+      }>`
+        SELECT sender_kind, hop_count, created_at FROM j3_messages
+        WHERE channel_id = ${room.id}
+        ORDER BY seq DESC
+        LIMIT 1
+      `.pipe(Effect.orElseSucceed(() => []));
+      const latestRow = latestRows[0];
+      const nextHopCount = respondingToUser
+        ? 1
+        : computeNextAgentHopCount(
+            latestRow
+              ? {
+                  senderKind: latestRow.sender_kind,
+                  hopCount: latestRow.hop_count,
+                  createdAt: latestRow.created_at,
+                }
+              : { senderKind: latest.senderKind, hopCount, createdAt: latest.createdAt },
+            Date.now(),
+          );
       // If the bot already called channel_post in this room during the run, post its final
       // summary as ambient so prose @mentions do not double-wake bots it already pinged.
       const postedDuringRun = (yield* channels.listMessages(room.id, botId)).some(
@@ -531,7 +556,7 @@ export const layer = Layer.effect(
         body: answer,
         senderKind: "agent",
         senderId: botId,
-        hopCount: hopCount + 1,
+        hopCount: nextHopCount,
         // A whisper's answer stays between the two of them until the user shares it.
         ...(whisper
           ? { deliveryMode: "whisper" as const, targetAgentIds: ["user"] }

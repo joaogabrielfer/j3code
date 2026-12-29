@@ -572,11 +572,12 @@ const ChannelSpawnSubchat = writing(
   Tool.make("channel_spawn_subchat", {
     ...shared,
     description:
-      "Spawn a collapsible subagent room beneath this thread. `bots` names agents by @handle or thread ID; omitting it uses this agent. `initialPrompt` is posted to the new room.",
+      "Spawn a collapsible subagent room beneath this thread. `bots` names agents by @handle or thread ID; omitting it uses this agent. `includeCreator` also adds you as a member when `bots` are listed. `initialPrompt` is posted to the new room.",
     parameters: Schema.Struct({
       title: TrimmedNonEmptyString,
       bots: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
       initialPrompt: Schema.optionalKey(TrimmedNonEmptyString),
+      includeCreator: Schema.optionalKey(Schema.Boolean),
     }),
     success: Schema.Struct({
       channel: J3Channel,
@@ -630,11 +631,12 @@ const BotMake = writing(
   Tool.make("bot_make", {
     ...shared,
     description:
-      "Register a thread as a persistent bot so it can join #rooms and be pinged by @handle. Omit `threadId` for this thread. Optional `name` sets its @handle and thread title; `systemPrompt` sets its instructions.",
+      "Register a thread as a persistent bot so it can join #rooms and be pinged by @handle. Omit `threadId` for this thread. Optional `name` sets its @handle and thread title; `systemPrompt` sets its instructions; `projectId` places the bot in that project (`null` keeps it a global bot without creating a scratch folder).",
     parameters: Schema.Struct({
       threadId: Schema.optionalKey(ThreadId),
       name: Schema.optionalKey(TrimmedNonEmptyString),
       systemPrompt: Schema.optionalKey(Schema.String),
+      projectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
     }),
     success: Schema.Struct({ id: Schema.String, name: Schema.String }),
   }),

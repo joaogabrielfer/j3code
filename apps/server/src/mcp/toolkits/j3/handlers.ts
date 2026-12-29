@@ -8,9 +8,13 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import * as DateTime from "effect/DateTime";
 import { AgentRegistryService, normalizeAgentHandle } from "../../../j3/AgentRegistryService.ts";
 import { ArtifactService, artifactRefUri } from "../../../j3/ArtifactService.ts";
-import { ChannelOrchestratorService } from "../../../j3/ChannelOrchestratorService.ts";
+import {
+  ChannelOrchestratorService,
+  computeNextAgentHopCount,
+} from "../../../j3/ChannelOrchestratorService.ts";
 import { GraphService } from "../../../j3/GraphService.ts";
 import { InboxActivityService } from "../../../j3/InboxActivityService.ts";
 import { OptMemService } from "../../../j3/OptMemService.ts";
@@ -626,13 +630,13 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
         found.id,
         threadId,
       )).at(-1);
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
       const { wakeAgentIds } = yield* (yield* RoomService).post({
         channelId: found.id,
         body,
         senderKind: "agent",
         senderId: threadId,
-        // Counted on from the last message, so bots waking each other here still hit the room's limit.
-        hopCount: (latest?.hopCount ?? 0) + 1,
+        hopCount: computeNextAgentHopCount(latest, nowMs),
       });
       return { woke: wakeAgentIds.length };
     }).pipe(failing),
@@ -681,31 +685,39 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       };
     }).pipe(failing),
   ),
-  channel_spawn_subchat: McpToolAccess.actsAsCaller(({ title, bots, initialPrompt }) =>
-    Effect.gen(function* () {
-      const callerThreadId = yield* callerId;
-      yield* requirePermission("spawnSubagents", "spawn a subchat");
-      const registry = yield* AgentRegistryService;
-      const allBots = yield* registry.listAgents();
-      const agentIds = new Set<string>();
-      for (const ref of bots ?? []) {
-        const wanted = normalizeAgentHandle(ref);
-        const target = allBots.find(
-          (candidate) => candidate.id === ref || normalizeAgentHandle(candidate.name) === wanted,
-        );
-        if (!target) return yield* invalid(`Unknown bot ${ref}.`);
-        agentIds.add(target.id);
-      }
-      const memberIds = agentIds.size > 0 ? [...agentIds] : [callerThreadId];
-      const channel = yield* (yield* ChannelOrchestratorService).spawnSubchat({
-        parentChannelId: `thread_${callerThreadId}`,
-        title,
-        agentIds: memberIds,
-        ...(initialPrompt === undefined ? {} : { initialPrompt }),
-        creatorAgentId: callerThreadId,
-      });
-      return { channel, memberIds };
-    }).pipe(failing),
+  channel_spawn_subchat: McpToolAccess.actsAsCaller(
+    ({ title, bots, initialPrompt, includeCreator }) =>
+      Effect.gen(function* () {
+        const callerThreadId = yield* callerId;
+        yield* requirePermission("spawnSubagents", "spawn a subchat");
+        const registry = yield* AgentRegistryService;
+        const allBots = yield* registry.listAgents();
+        const agentIds = new Set<string>();
+        for (const ref of bots ?? []) {
+          const wanted = normalizeAgentHandle(ref);
+          const target = allBots.find(
+            (candidate) => candidate.id === ref || normalizeAgentHandle(candidate.name) === wanted,
+          );
+          if (!target) return yield* invalid(`Unknown bot ${ref}.`);
+          agentIds.add(target.id);
+        }
+        const botsProvided = agentIds.size > 0;
+        const includeCreatorFlag = includeCreator ?? !botsProvided;
+        const memberIds = botsProvided ? [...agentIds] : [callerThreadId];
+        const channel = yield* (yield* ChannelOrchestratorService).spawnSubchat({
+          parentChannelId: `thread_${callerThreadId}`,
+          title,
+          agentIds: memberIds,
+          ...(initialPrompt === undefined ? {} : { initialPrompt }),
+          creatorAgentId: callerThreadId,
+          includeCreator: includeCreatorFlag,
+        });
+        const returnedMemberIds =
+          botsProvided && includeCreatorFlag
+            ? [...new Set([...memberIds, callerThreadId])]
+            : memberIds;
+        return { channel, memberIds: returnedMemberIds };
+      }).pipe(failing),
   ),
   channel_add_member: McpToolAccess.actsAsCaller(({ room, bot }) =>
     Effect.gen(function* () {
@@ -747,7 +759,7 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       return { ok: true as const, channelId: moved.id, projectId };
     }).pipe(failing),
   ),
-  bot_make: McpToolAccess.actsAsCaller(({ threadId, name, systemPrompt }) =>
+  bot_make: McpToolAccess.actsAsCaller(({ threadId, name, systemPrompt, projectId }) =>
     Effect.gen(function* () {
       const callerThreadId = yield* callerId;
       const targetId = threadId ? String(threadId) : callerThreadId;
@@ -758,6 +770,24 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
         ...(name === undefined ? {} : { name }),
         ...(systemPrompt === undefined ? {} : { systemPrompt }),
       });
+      if (typeof projectId === "string") {
+        const workspace = yield* ThreadWorkspaceService;
+        yield* workspace
+          .moveWorkspaceWhenIdle({
+            threadId: ThreadId.make(targetId),
+            target: { type: "project", projectId },
+            deferIfRunning: targetId === callerThreadId,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logDebug("j3.bot_make.workspace_move_skipped", {
+                threadId: targetId,
+                projectId,
+                error,
+              }),
+            ),
+          );
+      }
       return { id: agent.id, name: agent.name };
     }).pipe(failing),
   ),

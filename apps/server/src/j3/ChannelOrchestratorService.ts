@@ -85,6 +85,29 @@ export function bodyPingsUser(body: string, userHandle: string): boolean {
   return false;
 }
 
+export const AGENT_HOP_COOLDOWN_MS = 5 * 60_000;
+
+export function computeNextAgentHopCount(
+  latest:
+    | { readonly senderKind: string; readonly hopCount: number; readonly createdAt: string }
+    | undefined,
+  nowMs: number,
+  cooldownMs = AGENT_HOP_COOLDOWN_MS,
+): number {
+  if (!latest || latest.senderKind !== "agent") return 1;
+  const prevMs = Date.parse(latest.createdAt);
+  if (!Number.isFinite(prevMs) || nowMs - prevMs >= cooldownMs) return 1;
+  return Math.max(1, latest.hopCount) + 1;
+}
+
+export type J3AgentDeltaEntryWithSenderKind = J3AgentDeltaEntry & {
+  readonly senderKind: "user" | "agent" | "system";
+};
+
+export type J3AgentDeltaDigestWithSenderKind = Omit<J3AgentDeltaDigest, "entries"> & {
+  readonly entries: ReadonlyArray<J3AgentDeltaEntryWithSenderKind>;
+};
+
 export class J3NotFoundError extends Schema.TaggedError<J3NotFoundError>()("J3NotFoundError", {
   message: Schema.String,
 }) {}
@@ -116,11 +139,13 @@ export interface ChannelOrchestratorServiceShape {
   readonly broadcastWhisper: (
     messageId: string,
   ) => Effect.Effect<J3ChannelMessage, J3OperationError>;
-  readonly spawnSubchat: (input: J3SpawnSubchatInput) => Effect.Effect<J3Channel, J3OperationError>;
+  readonly spawnSubchat: (
+    input: J3SpawnSubchatInput & { readonly includeCreator?: boolean },
+  ) => Effect.Effect<J3Channel, J3OperationError>;
   readonly compileAgentDelta: (
     channelId: string,
     agentId: string,
-  ) => Effect.Effect<J3AgentDeltaDigest, J3OperationError>;
+  ) => Effect.Effect<J3AgentDeltaDigestWithSenderKind, J3OperationError>;
   readonly advanceAgentCursor: (
     channelId: string,
     agentId: string,
@@ -324,7 +349,7 @@ export const layer = Layer.effect(
         const now = new Date().toISOString();
         const pingByDefault = input.pingByDefault ?? input.kind === "direct";
         const userJoined = input.userJoined ?? input.kind !== "subagent";
-        const maxAgentHops = Math.max(1, Math.floor(input.maxAgentHops ?? 5));
+        const maxAgentHops = Math.max(0, Math.floor(input.maxAgentHops ?? 8));
         const memoryTreeId = `mem_${id}`;
         const defaultAgentId = input.defaultAgentId ?? input.agentIds?.[0] ?? null;
 
@@ -468,10 +493,41 @@ export const layer = Layer.effect(
         const visibleTo =
           deliveryMode === "whisper" ? Array.from(new Set([senderId, ...targetAgentIds])) : null;
 
-        const hopCount = senderKind === "agent" ? Math.max(0, Math.floor(input.hopCount ?? 1)) : 0;
+        const latestRows = yield* sql<{
+          readonly sender_kind: "user" | "agent" | "system";
+          readonly hop_count: number;
+          readonly created_at: string;
+        }>`
+          SELECT sender_kind, hop_count, created_at FROM j3_messages
+          WHERE channel_id = ${input.channelId}
+          ORDER BY seq DESC
+          LIMIT 1
+        `.pipe(Effect.mapError(toOpError("Failed to read latest channel message")));
+        const latestRow = latestRows[0];
+        const nowMs = Date.now();
+        let hopCount = 0;
+        if (senderKind === "agent") {
+          const latest = latestRow
+            ? {
+                senderKind: latestRow.sender_kind,
+                hopCount: latestRow.hop_count,
+                createdAt: latestRow.created_at,
+              }
+            : undefined;
+          if (input.hopCount === undefined) {
+            hopCount = computeNextAgentHopCount(latest, nowMs);
+          } else {
+            const prevMs = latestRow ? Date.parse(latestRow.created_at) : Number.NaN;
+            const cooledDown = !Number.isFinite(prevMs) || nowMs - prevMs >= AGENT_HOP_COOLDOWN_MS;
+            hopCount =
+              latestRow && latestRow.sender_kind === "agent" && cooledDown
+                ? 1
+                : Math.max(0, Math.floor(input.hopCount));
+          }
+        }
 
         const id = `msg_${NodeCrypto.randomUUID().slice(0, 12)}`;
-        const now = new Date().toISOString();
+        const now = new Date(nowMs).toISOString();
 
         yield* sql`
           INSERT INTO j3_messages (
@@ -520,6 +576,7 @@ export const layer = Layer.effect(
         if (
           senderKind === "agent" &&
           wakeAgentIds.some((agentId) => agentId !== "user") &&
+          channel.maxAgentHops > 0 &&
           hopCount >= channel.maxAgentHops
         ) {
           wakeAgentIds = [];
@@ -593,7 +650,10 @@ export const layer = Layer.effect(
           agentIds: [...input.agentIds],
         });
 
-        if (input.creatorAgentId) {
+        if (
+          input.creatorAgentId &&
+          (input.includeCreator === true || input.agentIds.length === 0)
+        ) {
           yield* addMember({
             channelId: channel.id,
             memberKind: "agent",
@@ -655,7 +715,7 @@ export const layer = Layer.effect(
           ORDER BY seq ASC
         `.pipe(Effect.mapError(toOpError("Failed to load messages for delta digest")));
 
-        const entries: Array<J3AgentDeltaEntry> = [];
+        const entries: Array<J3AgentDeltaEntryWithSenderKind> = [];
         let latestSeq = lastSeenSeq;
 
         for (const row of allRows) {
@@ -679,6 +739,7 @@ export const layer = Layer.effect(
             messageId: msg.id,
             seq: msg.seq,
             senderId: msg.senderId,
+            senderKind: msg.senderKind,
             tag,
             body: msg.body,
             createdAt: msg.createdAt,

@@ -14,8 +14,10 @@ import * as Layer from "effect/Layer";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { AgentRegistryService, layer as agentLayer } from "./AgentRegistryService.ts";
 import {
+  AGENT_HOP_COOLDOWN_MS,
   ChannelOrchestratorService,
   bodyPingsUser,
+  computeNextAgentHopCount,
   layer as channelLayer,
   normalizeUserHandle,
   parseChannelMentions,
@@ -75,6 +77,34 @@ describe("bodyPingsUser", () => {
     expect(bodyPingsUser("see `@joão` in the snippet", "joão")).toBe(false);
     expect(bodyPingsUser("```\n@joão\n```", "joão")).toBe(false);
     expect(bodyPingsUser("```ts\n// @joao\n```", "joão")).toBe(false);
+  });
+});
+
+describe("computeNextAgentHopCount", () => {
+  it("resets after cooldown or a user message and increments within a rapid agent burst", () => {
+    const now = Date.parse("2026-12-29T12:00:00.000Z");
+    const recent = "2026-12-29T11:59:00.000Z";
+    const stale = "2026-12-29T11:55:00.000Z";
+    const userRecent = "2026-12-29T11:59:59.000Z";
+    const justInsideCooldown = "2026-12-29T11:55:00.001Z";
+
+    expect(computeNextAgentHopCount(undefined, now)).toBe(1);
+    expect(
+      computeNextAgentHopCount({ senderKind: "user", hopCount: 0, createdAt: userRecent }, now),
+    ).toBe(1);
+    expect(
+      computeNextAgentHopCount({ senderKind: "agent", hopCount: 4, createdAt: recent }, now),
+    ).toBe(5);
+    expect(
+      computeNextAgentHopCount({ senderKind: "agent", hopCount: 4, createdAt: stale }, now),
+    ).toBe(1);
+    expect(AGENT_HOP_COOLDOWN_MS).toBe(5 * 60_000);
+    expect(
+      computeNextAgentHopCount(
+        { senderKind: "agent", hopCount: 4, createdAt: justInsideCooldown },
+        now,
+      ),
+    ).toBe(5);
   });
 });
 
@@ -177,6 +207,55 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
       const unread = yield* inbox.listInbox("unread");
       expect(unread).toHaveLength(1);
       expect(unread[0]?.summary).toContain("3 hops");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("increments hops within an agent burst and resets hops after a user message", () =>
+    Effect.gen(function* () {
+      const agents = yield* AgentRegistryService;
+      const channels = yield* ChannelOrchestratorService;
+
+      const a1 = yield* agents.createAgent({ name: "hop1", systemPrompt: "Bot 1" });
+      const a2 = yield* agents.createAgent({ name: "hop2", systemPrompt: "Bot 2" });
+      const group = yield* channels.createChannel({
+        kind: "group",
+        title: "Hop Reset Test",
+        maxAgentHops: 8,
+        agentIds: [a1.id, a2.id],
+      });
+
+      const first = yield* channels.postMessage({
+        channelId: group.id,
+        senderKind: "agent",
+        senderId: a1.id,
+        body: "@hop2 first",
+      });
+      expect(first.message.hopCount).toBe(1);
+
+      const second = yield* channels.postMessage({
+        channelId: group.id,
+        senderKind: "agent",
+        senderId: a2.id,
+        body: "@hop1 second",
+      });
+      expect(second.message.hopCount).toBe(2);
+
+      yield* channels.joinChannelAsUser(group.id);
+      const fromUser = yield* channels.postMessage({
+        channelId: group.id,
+        senderKind: "user",
+        senderId: "user",
+        body: "reset the chain",
+      });
+      expect(fromUser.message.hopCount).toBe(0);
+
+      const afterUser = yield* channels.postMessage({
+        channelId: group.id,
+        senderKind: "agent",
+        senderId: a1.id,
+        body: "@hop2 after user",
+      });
+      expect(afterUser.message.hopCount).toBe(1);
     }).pipe(Effect.provide(testLayer)),
   );
 
@@ -414,6 +493,7 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
           title: "verify-subagent-room",
           agentIds: [member.id],
           creatorAgentId: parent.id,
+          includeCreator: true,
         });
 
         const snapshot = yield* rooms.snapshot();
