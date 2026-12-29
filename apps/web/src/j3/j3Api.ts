@@ -20,6 +20,7 @@ import {
   J3CreateAgentInput,
   J3CreateArtifactInput,
   J3CreateChannelInput,
+  J3CreateGraphInput,
   J3CreateInboxItemInput,
   J3CreateQueueTaskInput,
   J3CreateScratchInput,
@@ -31,6 +32,8 @@ import {
   J3EnqueueUsageResetInput,
   J3EntityLink,
   J3EntityLinkInput,
+  J3Graph,
+  J3GraphRun,
   J3InboxItem,
   J3InboxStatus,
   J3OptMemEntry,
@@ -50,10 +53,13 @@ import {
   J3QueuedMessage,
   J3QueueTask,
   J3QueueTaskStatus,
+  J3ResolveGraphApprovalInput,
+  J3RunGraphInput,
   J3ScratchChannel,
   J3ScratchMessage,
   J3SpawnSubchatInput,
   J3UpdateAgentInput,
+  J3UpdateGraphInput,
   J3UpdateQueuedMessageInput,
   J3UpdateQueueTaskInput,
   J3WorkingSetItem,
@@ -697,5 +703,72 @@ export const j3Api = {
       { method: "PATCH", body: JSON.stringify({ name }) },
     );
     return data.channel;
+  },
+  async listGraphs(filter?: {
+    agentId?: string;
+    projectId?: string;
+  }): Promise<ReadonlyArray<J3Graph>> {
+    const params = new URLSearchParams();
+    if (filter?.agentId) params.set("agentId", filter.agentId);
+    if (filter?.projectId) params.set("projectId", filter.projectId);
+    const qs = params.toString();
+    const data = await j3Fetch<{ graphs: ReadonlyArray<J3Graph> }>(
+      `/api/j3/graphs${qs ? `?${qs}` : ""}`,
+    );
+    return data.graphs;
+  },
+
+  async createGraph(input: J3CreateGraphInput): Promise<J3Graph> {
+    const data = await j3Fetch<{ graph: J3Graph }>("/api/j3/graphs", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+    return data.graph;
+  },
+
+  async updateGraph(input: J3UpdateGraphInput): Promise<J3Graph> {
+    const data = await j3Fetch<{ graph: J3Graph }>(
+      `/api/j3/graphs/${encodeURIComponent(input.id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(input),
+      },
+    );
+    return data.graph;
+  },
+
+  async deleteGraph(id: string): Promise<void> {
+    await j3Fetch<{ ok: boolean }>(`/api/j3/graphs/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  async runGraph(graphId: string, input: J3RunGraphInput = {}): Promise<J3GraphRun> {
+    const data = await j3Fetch<{ run: J3GraphRun }>(
+      `/api/j3/graphs/${encodeURIComponent(graphId)}/run`,
+      { method: "POST", body: JSON.stringify(input) },
+    );
+    return data.run;
+  },
+
+  async listGraphRuns(graphId: string, limit = 50): Promise<ReadonlyArray<J3GraphRun>> {
+    const data = await j3Fetch<{ runs: ReadonlyArray<J3GraphRun> }>(
+      `/api/j3/graphs/${encodeURIComponent(graphId)}/runs?limit=${limit}`,
+    );
+    return data.runs;
+  },
+
+  async resolveGraphApproval(
+    runId: string,
+    input: J3ResolveGraphApprovalInput,
+  ): Promise<J3GraphRun> {
+    const data = await j3Fetch<{ run: J3GraphRun }>(
+      `/api/j3/graph-runs/${encodeURIComponent(runId)}/approve`,
+      {
+        method: "POST",
+        body: JSON.stringify(input),
+      },
+    );
+    return data.run;
   },
 };

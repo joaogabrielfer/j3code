@@ -359,12 +359,57 @@ const migration005UnifyMemoryTreeIds: J3Migration = {
     }),
 };
 
+const migration006GraphsAndRoutines: J3Migration = {
+  id: 6,
+  name: "006_j3_graphs_and_routines",
+  run: (sql) =>
+    Effect.gen(function* () {
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS j3_graphs (
+          id TEXT PRIMARY KEY,
+          agent_id TEXT,
+          project_id TEXT,
+          name TEXT NOT NULL,
+          description TEXT NOT NULL DEFAULT '',
+          enabled INTEGER NOT NULL DEFAULT 1,
+          kind TEXT NOT NULL DEFAULT 'graph',
+          nodes_json TEXT NOT NULL,
+          edges_json TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+      `;
+      yield* sql`
+        CREATE TABLE IF NOT EXISTS j3_graph_runs (
+          id TEXT PRIMARY KEY,
+          graph_id TEXT NOT NULL,
+          trigger_kind TEXT NOT NULL,
+          status TEXT NOT NULL,
+          node_states_json TEXT NOT NULL,
+          context_json TEXT NOT NULL,
+          started_at TEXT NOT NULL,
+          finished_at TEXT,
+          error TEXT
+        )
+      `;
+      yield* sql`
+        CREATE INDEX IF NOT EXISTS idx_j3_graphs_agent
+        ON j3_graphs(agent_id)
+      `;
+      yield* sql`
+        CREATE INDEX IF NOT EXISTS idx_j3_graph_runs_graph_started
+        ON j3_graph_runs(graph_id, started_at DESC)
+      `;
+    }),
+};
+
 export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
   migration001Foundation,
   migration002PoliciesAndShelf,
   migration003RoomWorkersAndAsync,
   migration004UserProfileAndDmBuffer,
   migration005UnifyMemoryTreeIds,
+  migration006GraphsAndRoutines,
 ];
 
 export const J3_MIGRATION_HEAD = J3_MIGRATIONS[J3_MIGRATIONS.length - 1]?.id ?? 0;

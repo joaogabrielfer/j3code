@@ -23,6 +23,7 @@ import {
   J3CreateAgentInput,
   J3CreateArtifactInput,
   J3CreateChannelInput,
+  J3CreateGraphInput,
   J3CreateInboxItemInput,
   J3CreateQueueTaskInput,
   J3CreateScratchInput,
@@ -45,9 +46,12 @@ import {
   J3QueuedMessageStatus,
   J3QueueTaskStatus,
   J3RecordActivityInput,
+  J3ResolveGraphApprovalInput,
+  J3RunGraphInput,
   J3SelfRenameInput,
   J3SpawnSubchatInput,
   J3UpdateAgentInput,
+  J3UpdateGraphInput,
   J3UpdateQueuedMessageInput,
   J3UpdateQueueTaskInput,
   J3WorkingSetPinInput,
@@ -64,6 +68,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as AgentRegistryService from "./AgentRegistryService.ts";
 import * as ArtifactService from "./ArtifactService.ts";
 import * as ChannelOrchestratorService from "./ChannelOrchestratorService.ts";
+import * as GraphService from "./GraphService.ts";
 import * as InboxActivityService from "./InboxActivityService.ts";
 import * as MobileProjectionService from "./MobileProjectionService.ts";
 import * as OptMemService from "./OptMemService.ts";
@@ -189,6 +194,7 @@ export const routesLayer = Layer.unwrap(
     const boards = yield* SemanticBoardService.SemanticBoardService;
     const tasks = yield* QueueService.QueueService;
     const rooms = yield* RoomService.RoomService;
+    const graphs = yield* GraphService.GraphService;
 
     return Layer.mergeAll(
       HttpRouter.add(
@@ -1504,6 +1510,130 @@ export const routesLayer = Layer.unwrap(
           }),
         ),
       ),
+
+      // --- Programmatic Graphs & Routines ---
+      HttpRouter.add(
+        "GET",
+        "/api/j3/graphs",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const agentId = url.searchParams.get("agentId") ?? undefined;
+            const projectId = url.searchParams.get("projectId") ?? undefined;
+            const list = yield* graphs.listGraphs({
+              ...(agentId ? { agentId } : {}),
+              ...(projectId ? { projectId } : {}),
+            });
+            return jsonResponse({ graphs: list });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "POST",
+        "/api/j3/graphs",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const input = yield* readJsonBody(J3CreateGraphInput);
+            const graph = yield* graphs.createGraph(input);
+            return jsonResponse({ graph }, 201);
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "PATCH",
+        "/api/j3/graphs/:graphId",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const graphId = parsePathSegment(url.pathname, "/api/j3/graphs/");
+            if (!graphId) return jsonResponse({ error: "Invalid graphId" }, 400);
+            const raw = yield* readBodyWithPathId(graphId, ["graphId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3UpdateGraphInput)({
+              ...raw,
+              id: graphId,
+            });
+            const { id: _id, ...patch } = input;
+            const graph = yield* graphs.updateGraph(graphId, patch);
+            return jsonResponse({ graph });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "DELETE",
+        "/api/j3/graphs/:graphId",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const graphId = parsePathSegment(url.pathname, "/api/j3/graphs/");
+            if (!graphId) return jsonResponse({ error: "Invalid graphId" }, 400);
+            yield* graphs.deleteGraph(graphId);
+            return jsonResponse({ ok: true });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "POST",
+        "/api/j3/graphs/:graphId/run",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const graphId = parsePathSegment(url.pathname, "/api/j3/graphs/", "/run");
+            if (!graphId) return jsonResponse({ error: "Invalid graphId" }, 400);
+            const raw = yield* readBodyWithPathId(graphId, ["graphId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3RunGraphInput)(raw);
+            const run = yield* graphs.runGraph(graphId, input);
+            return jsonResponse({ run }, 201);
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "GET",
+        "/api/j3/graphs/:graphId/runs",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const graphId = parsePathSegment(url.pathname, "/api/j3/graphs/", "/runs");
+            if (!graphId) return jsonResponse({ error: "Invalid graphId" }, 400);
+            const rawLimit = url.searchParams.get("limit");
+            const limit = rawLimit ? Number.parseInt(rawLimit, 10) : 50;
+            const runs = yield* graphs.listRuns(graphId, Number.isFinite(limit) ? limit : 50);
+            return jsonResponse({ runs });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "POST",
+        "/api/j3/graph-runs/:runId/approve",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const runId = parsePathSegment(url.pathname, "/api/j3/graph-runs/", "/approve");
+            if (!runId) return jsonResponse({ error: "Invalid runId" }, 400);
+            const raw = yield* readBodyWithPathId(runId, ["runId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(J3ResolveGraphApprovalInput)(raw);
+            const run = yield* graphs.resolveApproval(
+              runId,
+              input.nodeId,
+              input.decision,
+              input.note,
+            );
+            return jsonResponse({ run });
+          }),
+        ),
+      ),
     );
   }),
 );
@@ -1525,9 +1655,10 @@ const dependentServicesLayer = Layer.mergeAll(
 ).pipe(Layer.provideMerge(coreServicesLayer), Layer.provide(J3Database.layerConfig));
 
 /** One instance for the HTTP routes and the MCP tools: rooms track in memory who is answering. */
-export const layerServices = Layer.merge(MobileProjectionService.layer, RoomService.layer).pipe(
-  Layer.provideMerge(dependentServicesLayer),
-  Layer.provide(J3Database.layerConfig),
-);
+export const layerServices = Layer.mergeAll(
+  MobileProjectionService.layer,
+  RoomService.layer,
+  GraphService.layer,
+).pipe(Layer.provideMerge(dependentServicesLayer), Layer.provide(J3Database.layerConfig));
 
 export const layer = routesLayer.pipe(Layer.provide(layerServices));

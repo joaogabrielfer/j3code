@@ -775,3 +775,130 @@ export type J3WorkspaceSnapshot = typeof J3WorkspaceSnapshot.Type;
 export class J3OperationError extends Schema.TaggedError<J3OperationError>()("J3OperationError", {
   message: Schema.String,
 }) {}
+
+export const J3GraphKind = Schema.Literals(["routine", "graph"]);
+export type J3GraphKind = typeof J3GraphKind.Type;
+
+export const J3GraphNodeKind = Schema.Literals([
+  "trigger",
+  "tool",
+  "shell",
+  "gpu_lease",
+  "gate",
+  "agent",
+  "human_approval",
+  "artifact_publish",
+]);
+export type J3GraphNodeKind = typeof J3GraphNodeKind.Type;
+
+export const J3GraphNode = Schema.Struct({
+  id: Schema.String,
+  kind: J3GraphNodeKind,
+  label: Schema.String,
+  config: Schema.Record(Schema.String, Schema.Unknown),
+  x: Schema.optionalKey(Schema.Number),
+  y: Schema.optionalKey(Schema.Number),
+});
+export type J3GraphNode = typeof J3GraphNode.Type;
+
+export const J3GraphEdge = Schema.Struct({
+  id: Schema.String,
+  from: Schema.String,
+  to: Schema.String,
+  branch: Schema.optionalKey(Schema.String),
+});
+export type J3GraphEdge = typeof J3GraphEdge.Type;
+
+export const J3Graph = Schema.Struct({
+  id: Schema.String,
+  agentId: Schema.NullOr(Schema.String),
+  projectId: Schema.NullOr(Schema.String),
+  name: Schema.String,
+  description: Schema.String,
+  enabled: Schema.Boolean,
+  kind: J3GraphKind,
+  nodes: Schema.Array(J3GraphNode),
+  edges: Schema.Array(J3GraphEdge),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type J3Graph = typeof J3Graph.Type;
+
+export const J3CreateGraphInput = Schema.Struct({
+  agentId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  projectId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  name: TrimmedNonEmptyString,
+  description: Schema.optionalKey(Schema.String),
+  enabled: Schema.optionalKey(Schema.Boolean),
+  kind: Schema.optionalKey(J3GraphKind),
+  nodes: Schema.Array(J3GraphNode),
+  edges: Schema.Array(J3GraphEdge),
+});
+export type J3CreateGraphInput = typeof J3CreateGraphInput.Type;
+
+export const J3UpdateGraphInput = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  agentId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  projectId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  name: Schema.optionalKey(TrimmedNonEmptyString),
+  description: Schema.optionalKey(Schema.String),
+  enabled: Schema.optionalKey(Schema.Boolean),
+  kind: Schema.optionalKey(J3GraphKind),
+  nodes: Schema.optionalKey(Schema.Array(J3GraphNode)),
+  edges: Schema.optionalKey(Schema.Array(J3GraphEdge)),
+});
+export type J3UpdateGraphInput = typeof J3UpdateGraphInput.Type;
+
+export const J3GraphNodeRunStatus = Schema.Literals([
+  "pending",
+  "running",
+  "succeeded",
+  "failed",
+  "skipped",
+  "waiting_approval",
+]);
+export type J3GraphNodeRunStatus = typeof J3GraphNodeRunStatus.Type;
+
+export const J3GraphNodeRunState = Schema.Struct({
+  nodeId: Schema.String,
+  status: J3GraphNodeRunStatus,
+  startedAt: Schema.optionalKey(Schema.String),
+  finishedAt: Schema.optionalKey(Schema.String),
+  output: Schema.optionalKey(Schema.Unknown),
+  error: Schema.optionalKey(Schema.String),
+});
+export type J3GraphNodeRunState = typeof J3GraphNodeRunState.Type;
+
+export const J3GraphRunStatus = Schema.Literals([
+  "running",
+  "waiting_approval",
+  "succeeded",
+  "failed",
+]);
+export type J3GraphRunStatus = typeof J3GraphRunStatus.Type;
+
+export const J3GraphRun = Schema.Struct({
+  id: Schema.String,
+  graphId: Schema.String,
+  triggerKind: Schema.String,
+  status: J3GraphRunStatus,
+  nodeStates: Schema.Record(Schema.String, J3GraphNodeRunState),
+  context: Schema.Record(Schema.String, Schema.Unknown),
+  startedAt: Schema.String,
+  finishedAt: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+});
+export type J3GraphRun = typeof J3GraphRun.Type;
+
+export const J3RunGraphInput = Schema.Struct({
+  triggerKind: Schema.optionalKey(Schema.String),
+  input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+});
+export type J3RunGraphInput = typeof J3RunGraphInput.Type;
+
+export const J3ResolveGraphApprovalInput = Schema.Struct({
+  nodeId: TrimmedNonEmptyString,
+  decision: Schema.Literals(["approve", "reject"]),
+  note: Schema.optionalKey(Schema.String),
+});
+export type J3ResolveGraphApprovalInput = typeof J3ResolveGraphApprovalInput.Type;
