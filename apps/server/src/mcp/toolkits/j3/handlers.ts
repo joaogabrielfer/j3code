@@ -111,10 +111,13 @@ const roomsOf = Effect.fn("J3Tools.roomsOf")(function* (threadId: string) {
     channels.listChannels({ kind: "subagent" }),
   ]);
   const rooms = [...groupRooms, ...subagentRooms];
+  const parentChannelId = `thread_${threadId}`;
   const joined = yield* Effect.forEach(rooms, (room) =>
-    channels
-      .listMembers(room.id)
-      .pipe(Effect.map((members) => members.some((member) => member.memberId === threadId))),
+    room.kind === "subagent" && room.parentChannelId === parentChannelId
+      ? Effect.succeed(true)
+      : channels
+          .listMembers(room.id)
+          .pipe(Effect.map((members) => members.some((member) => member.memberId === threadId))),
   );
   return rooms.filter((_, index) => joined[index]);
 });
@@ -434,6 +437,32 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
         ...(triggerKind === undefined ? {} : { triggerKind }),
         ...(input === undefined ? {} : { input }),
       });
+    }).pipe(failing),
+  ),
+  graph_delete: McpToolAccess.actsAsCaller(({ id }) =>
+    Effect.gen(function* () {
+      yield* (yield* GraphService).deleteGraph(id);
+      return { ok: true as const };
+    }).pipe(failing),
+  ),
+  graph_runs: McpToolAccess.readsAsCaller(({ graphId, runId, limit }) =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      if (runId !== undefined) {
+        const run = yield* graphs.getRun(runId);
+        if (run === null) return yield* invalid(`No graph run ${runId}.`);
+        return { run };
+      }
+      if (graphId === undefined) {
+        return yield* invalid("Pass `graphId` to list runs or `runId` to read one run.");
+      }
+      return { runs: yield* graphs.listRuns(graphId, limit ?? 50) };
+    }).pipe(failing),
+  ),
+  graph_resolve_approval: McpToolAccess.actsAsCaller(({ runId, nodeId, decision }) =>
+    Effect.gen(function* () {
+      const run = yield* (yield* GraphService).resolveApproval(runId, nodeId, decision);
+      return { run };
     }).pipe(failing),
   ),
   queue_list: McpToolAccess.readsAsCaller(({ status, room }) =>

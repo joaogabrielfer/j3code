@@ -535,6 +535,12 @@ const T3_MCP_TOOL_DEFINITIONS = {
   graph_list: tool(["List", "Listing", "Listed", "routine graphs"], "schedule-run"),
   graph_create: tool(["Save", "Saving", "Saved", "a routine graph"], "schedule-run"),
   graph_run: tool(["Run", "Running", "Ran", "a routine graph"], "schedule-run"),
+  graph_delete: tool(["Delete", "Deleting", "Deleted", "a routine graph"], "schedule-run"),
+  graph_runs: tool(["Read", "Reading", "Read", "routine graph runs"], "schedule-run"),
+  graph_resolve_approval: tool(
+    ["Resolve", "Resolving", "Resolved", "a graph approval"],
+    "schedule-run",
+  ),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;
 

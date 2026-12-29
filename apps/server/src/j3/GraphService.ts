@@ -2,10 +2,13 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import {
   CommandId,
   J3OperationError,
@@ -63,6 +66,10 @@ export interface GraphServiceShape {
     decision: "approve" | "reject",
     note?: string,
   ) => Effect.Effect<J3GraphRun, J3OperationError>;
+  readonly tickScheduledGraphs: (
+    now?: Date,
+  ) => Effect.Effect<ReadonlyArray<string>, J3OperationError>;
+  readonly startScheduler: (intervalMs?: number) => Effect.Effect<void, never, Scope.Scope>;
 }
 
 export class GraphService extends Context.Service<GraphService, GraphServiceShape>()(
@@ -143,6 +150,118 @@ const mapRunRow = (row: RunRow): J3GraphRun => ({
   finishedAt: row.finished_at,
   error: row.error,
 });
+
+const CRON_WEEKDAY_INDEX: Record<string, number> = {
+  Sun: 0,
+  Mon: 1,
+  Tue: 2,
+  Wed: 3,
+  Thu: 4,
+  Fri: 5,
+  Sat: 6,
+};
+
+const parseCronField = (rawField: string, min: number, max: number): ReadonlySet<number> | null => {
+  const field = rawField === "?" ? "*" : rawField;
+  const values = new Set<number>();
+  const add = (value: number) => {
+    values.add(value === 7 && max === 7 ? 0 : value);
+  };
+  if (field === "*") {
+    for (let value = min; value <= max; value += 1) add(value);
+    return values;
+  }
+  for (const segment of field.split(",")) {
+    if (segment.length === 0) return null;
+    const parts = segment.split("/");
+    if (parts.length > 2) return null;
+    const rangePart = parts[0] ?? "";
+    const stepRaw = parts[1];
+    let step = 1;
+    if (stepRaw !== undefined) {
+      if (!/^\d+$/.test(stepRaw)) return null;
+      step = Number(stepRaw);
+      if (step <= 0) return null;
+    }
+    let start: number;
+    let end: number;
+    if (rangePart === "*") {
+      start = min;
+      end = max;
+    } else if (rangePart.includes("-")) {
+      const bounds = rangePart.split("-");
+      if (bounds.length !== 2) return null;
+      const left = bounds[0] ?? "";
+      const right = bounds[1] ?? "";
+      if (!/^\d+$/.test(left) || !/^\d+$/.test(right)) return null;
+      start = Number(left);
+      end = Number(right);
+    } else {
+      if (!/^\d+$/.test(rangePart)) return null;
+      start = Number(rangePart);
+      end = stepRaw !== undefined ? max : start;
+    }
+    if (start < min || start > max || end < min || end > max || end < start) return null;
+    for (let value = start; value <= end; value += step) add(value);
+  }
+  return values;
+};
+
+const zonedCronParts = (date: Date, timezone: string) => {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
+    hour: "numeric",
+    minute: "numeric",
+    weekday: "short",
+  });
+  const parts: Record<string, string> = {};
+  for (const part of formatter.formatToParts(date)) {
+    parts[part.type] = part.value;
+  }
+  return {
+    minute: Number(parts.minute),
+    hour: Number(parts.hour),
+    day: Number(parts.day),
+    month: Number(parts.month),
+    weekday: CRON_WEEKDAY_INDEX[parts.weekday ?? ""] ?? -1,
+  };
+};
+
+export const matchesCronExpression = (cron: string, date: Date, timezone?: string): boolean => {
+  const trimmedCron = cron.trim();
+  if (trimmedCron.length === 0) return false;
+  const fields = trimmedCron.split(/\s+/);
+  if (fields.length !== 5) return false;
+  const [minuteField = "", hourField = "", dayField = "", monthField = "", dowField = ""] = fields;
+  const minutes = parseCronField(minuteField, 0, 59);
+  const hours = parseCronField(hourField, 0, 23);
+  const days = parseCronField(dayField, 1, 31);
+  const months = parseCronField(monthField, 1, 12);
+  const weekdays = parseCronField(dowField, 0, 7);
+  if (!minutes || !hours || !days || !months || !weekdays) return false;
+  const tz = timezone !== undefined && timezone.trim().length > 0 ? timezone.trim() : "UTC";
+  let parts: ReturnType<typeof zonedCronParts>;
+  try {
+    parts = zonedCronParts(date, tz);
+  } catch {
+    return false;
+  }
+  if (!minutes.has(parts.minute) || !hours.has(parts.hour) || !months.has(parts.month)) {
+    return false;
+  }
+  const domRestricted = dayField !== "*" && dayField !== "?";
+  const dowRestricted = dowField !== "*" && dowField !== "?";
+  const domMatch = days.has(parts.day);
+  const dowMatch = weekdays.has(parts.weekday);
+  if (domRestricted && dowRestricted) return domMatch || dowMatch;
+  if (domRestricted) return domMatch;
+  if (dowRestricted) return dowMatch;
+  return true;
+};
 
 const toOpError = (prefix: string) => (cause: unknown) =>
   new J3OperationError({
@@ -773,6 +892,9 @@ export const layer = Layer.effect(
       function* (input) {
         const topologyError = validateTopology(input.nodes, input.edges);
         if (topologyError) return yield* topologyError;
+        if (topologicalOrder(input.nodes, input.edges) === null) {
+          return yield* new J3OperationError({ message: "Graph contains a cycle" });
+        }
         const id = `graph_${NodeCrypto.randomUUID().slice(0, 12)}`;
         const now = new Date().toISOString();
         const nodes = [...input.nodes];
@@ -818,6 +940,9 @@ export const layer = Layer.effect(
         if (patch.nodes !== undefined || patch.edges !== undefined) {
           const topologyError = validateTopology(nodes, edges);
           if (topologyError) return yield* topologyError;
+          if (topologicalOrder(nodes, edges) === null) {
+            return yield* new J3OperationError({ message: "Graph contains a cycle" });
+          }
         }
         const now = new Date().toISOString();
         const next: J3Graph = {
@@ -940,11 +1065,28 @@ export const layer = Layer.effect(
         }
         case "shell": {
           const rawArgv = config.argv;
+          const rawCommand = config.command;
+          let shellArgv: ReadonlyArray<string> | undefined;
           if (
-            !Array.isArray(rawArgv) ||
-            rawArgv.length === 0 ||
-            !rawArgv.every((part): part is string => typeof part === "string")
+            Array.isArray(rawArgv) &&
+            rawArgv.length > 0 &&
+            rawArgv.every((part): part is string => typeof part === "string")
           ) {
+            shellArgv = rawArgv.map((part) => renderTemplate(part, context));
+          } else if (typeof rawArgv === "string" && rawArgv.trim().length > 0) {
+            shellArgv = ["sh", "-c", renderTemplate(rawArgv, context)];
+          } else if (
+            Array.isArray(rawCommand) &&
+            rawCommand.length > 0 &&
+            rawCommand.every((part): part is string => typeof part === "string")
+          ) {
+            shellArgv = rawCommand.map((part) => renderTemplate(part, context));
+          } else if (typeof rawCommand === "string" && rawCommand.trim().length > 0) {
+            shellArgv = ["sh", "-c", renderTemplate(rawCommand, context)];
+          } else if (typeof config.cmd === "string" && config.cmd.trim().length > 0) {
+            shellArgv = ["sh", "-c", renderTemplate(config.cmd, context)];
+          }
+          if (!shellArgv || shellArgv.length === 0) {
             return Effect.fail(
               new J3OperationError({ message: `Shell node ${node.id} requires non-empty argv` }),
             );
@@ -954,7 +1096,7 @@ export const layer = Layer.effect(
           const timeoutSec = typeof config.timeoutSec === "number" ? config.timeoutSec : undefined;
           const timeoutMs = timeoutSec !== undefined && timeoutSec > 0 ? timeoutSec * 1000 : 60_000;
           const stdoutFormat = config.stdoutFormat === "json" ? "json" : "text";
-          return runArgv(rawArgv, cwd, timeoutMs).pipe(
+          return runArgv(shellArgv, cwd, timeoutMs).pipe(
             Effect.flatMap(({ stdout, stderr }) => {
               if (stdoutFormat === "json") {
                 const trimmed = stdout.trim();
@@ -982,39 +1124,40 @@ export const layer = Layer.effect(
           );
         }
         case "tool": {
-          const tool = typeof config.tool === "string" ? config.tool : node.label;
-          const rawCommand = config.command;
-          if (rawCommand !== undefined) {
+          const rawCommand = config.command ?? config.argv ?? config.cmd;
+          let commandArgv: ReadonlyArray<string>;
+          if (Array.isArray(rawCommand)) {
             if (
-              !Array.isArray(rawCommand) ||
               rawCommand.length === 0 ||
               !rawCommand.every((part): part is string => typeof part === "string")
             ) {
               return Effect.fail(
-                new J3OperationError({ message: `Tool node ${node.id} has invalid command argv` }),
+                new J3OperationError({ message: "CLI tool node requires config.command" }),
               );
             }
-            const cwd =
-              typeof config.cwd === "string" && config.cwd.length > 0 ? config.cwd : undefined;
-            return runArgv(rawCommand, cwd, 60_000).pipe(
-              Effect.map(({ stdout, stderr }) => {
-                const trimmed = stdout.trim();
-                if (trimmed.length > 0) {
-                  try {
-                    return JSON.parse(trimmed) as unknown;
-                  } catch {
-                    return { stdout, stderr };
-                  }
-                }
-                return { stdout, stderr };
-              }),
+            commandArgv = rawCommand.map((part) => renderTemplate(part, context));
+          } else if (typeof rawCommand === "string" && rawCommand.trim().length > 0) {
+            commandArgv = ["sh", "-c", renderTemplate(rawCommand, context)];
+          } else {
+            return Effect.fail(
+              new J3OperationError({ message: "CLI tool node requires config.command" }),
             );
           }
-          return Effect.succeed({
-            tool,
-            args: isPlainRecord(config.args) ? config.args : {},
-            status: "recorded",
-          });
+          const cwd =
+            typeof config.cwd === "string" && config.cwd.length > 0 ? config.cwd : undefined;
+          return runArgv(commandArgv, cwd, 60_000).pipe(
+            Effect.map(({ stdout, stderr }) => {
+              const trimmed = stdout.trim();
+              if (trimmed.length > 0) {
+                try {
+                  return JSON.parse(trimmed) as unknown;
+                } catch {
+                  return { stdout, stderr };
+                }
+              }
+              return { stdout, stderr };
+            }),
+          );
         }
         case "mcp_tool": {
           const rawToolName =
@@ -1027,7 +1170,7 @@ export const layer = Layer.effect(
           if (toolName.length === 0) {
             return Effect.fail(
               new J3OperationError({
-                message: `MCP tool node ${node.id} requires toolName`,
+                message: `Unsupported or unconfigured mcp_tool: node ${node.id} is missing toolName`,
               }),
             );
           }
@@ -1153,8 +1296,38 @@ export const layer = Layer.effect(
                   },
                 };
               }
+              case "inbox_ping_user": {
+                const summary =
+                  stringConfigValue(args.summary) ??
+                  stringConfigValue(args.title) ??
+                  stringConfigValue(args.body);
+                if (!summary) {
+                  return yield* new J3OperationError({
+                    message: "MCP tool inbox_ping_user requires a non-empty summary",
+                  });
+                }
+                const channelId =
+                  stringConfigValue(args.channelId) ??
+                  graph.projectId ??
+                  (graph.agentId ? `thread_${graph.agentId}` : `graph_${graph.id}`);
+                const agentId = stringConfigValue(args.agentId) ?? graph.agentId ?? "routine";
+                const item = yield* inbox.pingUserInbox({ channelId, agentId, summary });
+                return {
+                  toolName,
+                  args,
+                  status: "executed" as const,
+                  result: {
+                    inboxItemId: item.id,
+                    channelId: item.channelId,
+                    agentId: item.agentId,
+                    summary: item.summary,
+                  },
+                };
+              }
               default:
-                return { toolName, args, status: "recorded" as const };
+                return yield* new J3OperationError({
+                  message: `Unsupported or unconfigured mcp_tool: ${toolName}`,
+                });
             }
           });
         }
@@ -1169,16 +1342,20 @@ export const layer = Layer.effect(
             const profileId = yield* resolveBrowserProfileId(graph, config);
             if (config.command !== undefined) {
               const rawCommand = config.command;
+              let command: ReadonlyArray<string>;
               if (
-                !Array.isArray(rawCommand) ||
-                rawCommand.length === 0 ||
-                !rawCommand.every((part): part is string => typeof part === "string")
+                Array.isArray(rawCommand) &&
+                rawCommand.length > 0 &&
+                rawCommand.every((part): part is string => typeof part === "string")
               ) {
+                command = rawCommand.map((part) => renderTemplate(part, context));
+              } else if (typeof rawCommand === "string" && rawCommand.trim().length > 0) {
+                command = ["sh", "-c", renderTemplate(rawCommand, context)];
+              } else {
                 return yield* new J3OperationError({
                   message: `Browser node ${node.id} has invalid command argv`,
                 });
               }
-              const command = rawCommand.map((part) => renderTemplate(part, context));
               const cwd =
                 typeof config.cwd === "string" && config.cwd.length > 0 ? config.cwd : undefined;
               const timeoutSec =
@@ -1198,12 +1375,45 @@ export const layer = Layer.effect(
                 ...(parsedJson !== undefined ? { json: parsedJson } : {}),
               };
             }
+            if (url.trim().length === 0) {
+              return yield* new J3OperationError({
+                message: "Browser node requires config.url or config.command",
+              });
+            }
             return {
               profileId,
               url,
               action,
               ok: true,
+              mode: "deferred_browser" as const,
             };
+          });
+        }
+        case "inbox_notify": {
+          const titleSource =
+            typeof config.title === "string" && config.title.trim().length > 0
+              ? config.title
+              : node.label;
+          const title =
+            renderTemplate(titleSource, context).trim() || graph.name || "Graph notification";
+          const bodySource =
+            typeof config.body === "string"
+              ? config.body
+              : typeof config.summary === "string"
+                ? config.summary
+                : "";
+          const body = bodySource.length > 0 ? renderTemplate(bodySource, context).trim() : "";
+          const summary = body.length > 0 ? `${title}: ${body}` : title;
+          const severitySource = typeof config.severity === "string" ? config.severity.trim() : "";
+          const severity = severitySource.length > 0 ? severitySource : "info";
+          const channelId =
+            stringConfigValue(config.channelId) ??
+            graph.projectId ??
+            (graph.agentId ? `thread_${graph.agentId}` : `graph_${graph.id}`);
+          const agentId = graph.agentId ?? "routine";
+          return Effect.gen(function* () {
+            yield* inbox.pingUserInbox({ channelId, agentId, summary });
+            return { notified: true, summary, severity };
           });
         }
         case "gpu_lease": {
@@ -1525,13 +1735,15 @@ export const layer = Layer.effect(
         yield* persist();
 
         if (node.kind === "human_approval") {
-          const title =
-            typeof node.config.title === "string" && node.config.title.trim().length > 0
-              ? node.config.title.trim()
-              : node.label;
+          const titleSource =
+            stringConfigValue(node.config.prompt) ??
+            stringConfigValue(node.config.title) ??
+            node.label;
+          const title = renderTemplate(titleSource, context).trim() || node.label;
+          const descriptionSource = stringConfigValue(node.config.description);
           const description =
-            typeof node.config.description === "string" && node.config.description.trim().length > 0
-              ? node.config.description.trim()
+            descriptionSource !== undefined
+              ? renderTemplate(descriptionSource, context).trim() || undefined
               : undefined;
           const channelId =
             typeof node.config.channelId === "string" && node.config.channelId.trim().length > 0
@@ -1724,6 +1936,40 @@ export const layer = Layer.effect(
       return yield* executeGraphRun(graph, resumed, order);
     });
 
+    const lastFiredMinuteKey = new Map<string, number>();
+
+    const tickScheduledGraphs: GraphServiceShape["tickScheduledGraphs"] = Effect.fn(
+      "GraphService.tickScheduledGraphs",
+    )(function* (now) {
+      const date = now ?? new Date();
+      const minuteKey = Math.floor(date.getTime() / 60_000);
+      const graphList = yield* listGraphs();
+      const triggered: string[] = [];
+      for (const graph of graphList) {
+        if (!graph.enabled) continue;
+        const trigger = graph.nodes.find((node) => node.kind === "trigger");
+        if (!trigger || trigger.config.triggerKind !== "cron") continue;
+        const cron = typeof trigger.config.cron === "string" ? trigger.config.cron : "";
+        if (cron.trim().length === 0) continue;
+        const timezone =
+          typeof trigger.config.timezone === "string" ? trigger.config.timezone : undefined;
+        if (!matchesCronExpression(cron, date, timezone)) continue;
+        if (lastFiredMinuteKey.get(graph.id) === minuteKey) continue;
+        lastFiredMinuteKey.set(graph.id, minuteKey);
+        yield* runGraph(graph.id, { triggerKind: "cron" });
+        triggered.push(graph.id);
+      }
+      return triggered;
+    });
+
+    const startScheduler: GraphServiceShape["startScheduler"] = (intervalMs = 30_000) =>
+      Effect.forkScoped(
+        tickScheduledGraphs().pipe(
+          Effect.catchCause((cause) => Effect.logWarning("Graph scheduler tick failed", { cause })),
+          Effect.repeat(Schedule.spaced(Duration.millis(Math.max(100, Math.floor(intervalMs))))),
+        ),
+      ).pipe(Effect.asVoid);
+
     return {
       listGraphs,
       getGraph,
@@ -1734,6 +1980,8 @@ export const layer = Layer.effect(
       getRun,
       runGraph,
       resolveApproval,
+      tickScheduledGraphs,
+      startScheduler,
     };
   }),
 );

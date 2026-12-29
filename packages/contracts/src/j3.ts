@@ -792,6 +792,7 @@ export const J3GraphNodeKind = Schema.Literals([
   "agent",
   "human_approval",
   "artifact_publish",
+  "inbox_notify",
 ]);
 export type J3GraphNodeKind = typeof J3GraphNodeKind.Type;
 

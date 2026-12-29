@@ -395,4 +395,43 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
       expect(snapshot.defaultDelegationPolicy).toEqual(DEFAULT_J3_DELEGATION_POLICY);
     }).pipe(Effect.provide(roomServiceLayer)),
   );
+
+  it.effect(
+    "keeps a member bot's subagent room visible and lets it post, read, and delete it",
+    () =>
+      Effect.gen(function* () {
+        const agents = yield* AgentRegistryService;
+        const channels = yield* ChannelOrchestratorService;
+        const rooms = yield* RoomService.RoomService;
+
+        const parent = yield* agents.createAgent({ name: "parent-bot", systemPrompt: "Parent" });
+        const member = yield* agents.createAgent({
+          name: "subagent-tester",
+          systemPrompt: "Tester",
+        });
+        const sub = yield* channels.spawnSubchat({
+          parentChannelId: `thread_${parent.id}`,
+          title: "verify-subagent-room",
+          agentIds: [member.id],
+          creatorAgentId: parent.id,
+        });
+
+        const snapshot = yield* rooms.snapshot();
+        const summary = snapshot.subagentRooms?.find((room) => room.channel.id === sub.id);
+        expect(summary?.botIds).toContain(member.id);
+        expect(summary?.botIds).toContain(parent.id);
+
+        const posted = yield* rooms.post({
+          channelId: sub.id,
+          body: "subagent room is visible",
+          senderKind: "agent",
+          senderId: member.id,
+        });
+        const messages = yield* channels.listMessages(sub.id, member.id);
+        expect(messages.map((message) => message.id)).toContain(posted.message.id);
+
+        yield* rooms.deleteRoom(sub.id);
+        expect(yield* channels.getChannel(sub.id)).toBeNull();
+      }).pipe(Effect.provide(roomServiceLayer)),
+  );
 });

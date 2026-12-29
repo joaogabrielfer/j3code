@@ -884,7 +884,7 @@ export const layer = Layer.effect(
     /** Takes the room, its messages and its shelf. Artifacts and boards made there stay stored. */
     const deleteRoom = Effect.fn("RoomService.deleteRoom")(function* (channelId: string) {
       const room = yield* channels.getChannel(channelId);
-      if (room?.kind !== "group") {
+      if (room === null || (room.kind !== "group" && room.kind !== "subagent")) {
         return yield* new J3OperationError({ message: "This room no longer exists." });
       }
       yield* Effect.all([

@@ -766,6 +766,13 @@ export const j3Api = {
     return data.runs;
   },
 
+  async getGraphRun(runId: string): Promise<J3GraphRun> {
+    const data = await j3Fetch<{ run: J3GraphRun }>(
+      `/api/j3/graphs/runs/${encodeURIComponent(runId)}`,
+    );
+    return data.run;
+  },
+
   async resolveGraphApproval(
     runId: string,
     input: J3ResolveGraphApprovalInput,

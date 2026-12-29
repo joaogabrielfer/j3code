@@ -273,7 +273,7 @@ const GraphCreate = writing(
   Tool.make("graph_create", {
     ...shared,
     description:
-      "Create a programmatic graph or routine from `name`, `nodes` and `edges`, or update an existing one by passing its `id` with the fields to change. Nodes have `id`, `kind`, `label`, `config`; edges have `id`, `from`, `to`.",
+      "Create a programmatic graph or routine from `name`, `nodes` and `edges`, or update an existing one by passing its `id` with the fields to change. Nodes have `id`, `kind`, `label`, `config`; edges have `id`, `from`, `to`. Node kinds include `trigger`, `inbox_notify`, `condition`, `mcp_tool`, `browser`, `shell`, `agent` (with `outputSchema`), and `human_approval`.",
     parameters: Schema.Struct({
       id: Schema.optionalKey(TrimmedNonEmptyString),
       name: Schema.optionalKey(TrimmedNonEmptyString),
@@ -302,6 +302,47 @@ const GraphRun = writing(
     success: J3GraphRun,
   }),
   true,
+);
+const GraphDelete = writing(
+  "Delete a graph",
+  Tool.make("graph_delete", {
+    ...shared,
+    description: "Delete a saved graph or routine by id, including its run history.",
+    parameters: Schema.Struct({ id: TrimmedNonEmptyString }),
+    success: Ok,
+  }),
+  true,
+);
+const GraphRuns = reading(
+  "Read graph runs",
+  Tool.make("graph_runs", {
+    ...shared,
+    description:
+      "List recent runs of a graph by `graphId`, or read one run by `runId` with its per-node states and outputs.",
+    parameters: Schema.Struct({
+      graphId: Schema.optionalKey(TrimmedNonEmptyString),
+      runId: Schema.optionalKey(TrimmedNonEmptyString),
+      limit: Schema.optionalKey(Schema.Number),
+    }),
+    success: Schema.Struct({
+      run: Schema.optional(J3GraphRun),
+      runs: Schema.optional(Schema.Array(J3GraphRun)),
+    }),
+  }),
+);
+const GraphResolveApproval = writing(
+  "Resolve graph approval",
+  Tool.make("graph_resolve_approval", {
+    ...shared,
+    description:
+      "Approve or reject a `human_approval` node waiting in a graph run. Approving resumes the run; rejecting fails it.",
+    parameters: Schema.Struct({
+      runId: TrimmedNonEmptyString,
+      nodeId: TrimmedNonEmptyString,
+      decision: Schema.Literals(["approve", "reject"]),
+    }),
+    success: Schema.Struct({ run: J3GraphRun }),
+  }),
 );
 
 const QueueList = reading(
@@ -742,6 +783,9 @@ export const J3Toolkit = Toolkit.make(
   GraphList,
   GraphCreate,
   GraphRun,
+  GraphDelete,
+  GraphRuns,
+  GraphResolveApproval,
   QueueList,
   QueueAdd,
   QueueClaim,

@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- GPU lease test writes marker files and runs real child processes.
+// oxlint-disable effecttsgo/node-builtin-import effecttsgo/global-date-in-effect -- GPU lease test writes marker files and runs real child processes; cron tests use fixed Date fixtures.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
@@ -6,9 +6,9 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import type { J3GraphEdge, J3GraphNode } from "@t3tools/contracts";
+import type { J3CreateGraphInput, J3GraphEdge, J3GraphNode } from "@t3tools/contracts";
 
-import { GraphService, layer as graphLayer } from "./GraphService.ts";
+import { GraphService, layer as graphLayer, matchesCronExpression } from "./GraphService.ts";
 import { layer as agentRegistryLayer } from "./AgentRegistryService.ts";
 import {
   ChannelOrchestratorService,
@@ -157,7 +157,11 @@ describe("GraphService", () => {
             id: "render",
             kind: "tool",
             label: "Render",
-            config: { tool: "render", args: { quality: "high" } },
+            config: {
+              tool: "render",
+              args: { quality: "high" },
+              command: nodeJsonScript({ rendered: true }),
+            },
           },
           {
             id: "skip",
@@ -186,7 +190,7 @@ describe("GraphService", () => {
       expect(passed.nodeStates["gate"]?.status).toBe("succeeded");
       expect(passed.nodeStates["gate"]?.output).toMatchObject({ matched: true });
       expect(passed.nodeStates["render"]?.status).toBe("succeeded");
-      expect(passed.nodeStates["render"]?.output).toMatchObject({ tool: "render" });
+      expect(passed.nodeStates["render"]?.output).toMatchObject({ rendered: true });
       expect(passed.nodeStates["skip"]?.status).toBe("skipped");
       expect(passed.context.score).toBe(85);
       expect(passed.finishedAt).not.toBeNull();
@@ -201,8 +205,18 @@ describe("GraphService", () => {
             label: "Threshold",
             config: { expression: "score < 70" },
           },
-          { id: "low", kind: "tool", label: "Low", config: { tool: "notify_low" } },
-          { id: "high", kind: "tool", label: "High", config: { tool: "notify_high" } },
+          {
+            id: "low",
+            kind: "tool",
+            label: "Low",
+            config: { tool: "notify_low", command: nodeJsonScript({ ok: true }) },
+          },
+          {
+            id: "high",
+            kind: "tool",
+            label: "High",
+            config: { tool: "notify_high", command: nodeJsonScript({ ok: true }) },
+          },
         ],
         edges: [
           edge("t-g", "trigger", "gate"),
@@ -246,8 +260,18 @@ describe("GraphService", () => {
                 expr: 'metrics.json.views > 10000 && metrics.json.winner contains "alp" && truthy(metrics.json.views)',
               },
             },
-            { id: "high", kind: "tool", label: "High", config: { tool: "celebrate" } },
-            { id: "low", kind: "tool", label: "Low", config: { tool: "archive" } },
+            {
+              id: "high",
+              kind: "tool",
+              label: "High",
+              config: { tool: "celebrate", command: nodeJsonScript({ ok: true }) },
+            },
+            {
+              id: "low",
+              kind: "tool",
+              label: "Low",
+              config: { tool: "archive", command: nodeJsonScript({ ok: true }) },
+            },
           ],
           edges: [
             edge("t-m", "trigger", "metrics"),
@@ -423,7 +447,7 @@ describe("GraphService", () => {
               id: "publish",
               kind: "tool",
               label: "Publish",
-              config: { tool: "publish_artifact" },
+              config: { tool: "publish_artifact", command: nodeJsonScript({ published: true }) },
             },
           ],
           edges: [
@@ -472,6 +496,316 @@ describe("GraphService", () => {
         expect(rejected.error).toBe("Needs changes");
         expect(rejected.nodeStates["approval"]?.status).toBe("failed");
         expect(rejected.nodeStates["publish"]?.status).toBe("skipped");
+      }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("rejects cycles on createGraph and updateGraph", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const shellNode = (id: string): J3GraphNode => ({
+        id,
+        kind: "shell",
+        label: id,
+        config: { argv: nodeJsonScript({ ok: true }), stdoutFormat: "json" },
+      });
+      const createError = yield* graphs
+        .createGraph({
+          name: "Cyclic",
+          nodes: [triggerNode(), shellNode("a"), shellNode("b")],
+          edges: [edge("e1", "trigger", "a"), edge("e2", "a", "b"), edge("e3", "b", "a")],
+        })
+        .pipe(Effect.flip);
+      expect(createError.message).toBe("Graph contains a cycle");
+
+      const graph = yield* graphs.createGraph({
+        name: "Acyclic",
+        nodes: [triggerNode(), shellNode("a"), shellNode("b")],
+        edges: [edge("e1", "trigger", "a"), edge("e2", "a", "b")],
+      });
+      const updateError = yield* graphs
+        .updateGraph(graph.id, { edges: [...graph.edges, edge("e3", "b", "a")] })
+        .pipe(Effect.flip);
+      expect(updateError.message).toBe("Graph contains a cycle");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("interpolates templates in shell argv and tool command", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const graph = yield* graphs.createGraph({
+        name: "Interpolated CLI",
+        nodes: [
+          triggerNode(),
+          {
+            id: "prev",
+            kind: "shell",
+            label: "Prev",
+            config: {
+              argv: nodeJsonScript({ answer: "42" }),
+            },
+          },
+          {
+            id: "echo",
+            kind: "shell",
+            label: "Echo",
+            config: {
+              argv: ["node", "-e", 'process.stdout.write("{{prev.json.answer}}")'],
+            },
+          },
+          {
+            id: "toolEcho",
+            kind: "tool",
+            label: "Tool Echo",
+            config: {
+              command: [
+                "node",
+                "-e",
+                'process.stdout.write(JSON.stringify({ value: "{{prev.json.answer}}" }))',
+              ],
+            },
+          },
+        ],
+        edges: [
+          edge("t-p", "trigger", "prev"),
+          edge("p-e", "prev", "echo"),
+          edge("e-t", "echo", "toolEcho"),
+        ],
+      });
+      const run = yield* graphs.runGraph(graph.id);
+      expect(run.status).toBe("succeeded");
+      expect(run.nodeStates["prev"]?.output).toMatchObject({ json: { answer: "42" } });
+      expect(run.nodeStates["echo"]?.output).toMatchObject({ stdout: "42", ok: true });
+      expect(run.nodeStates["toolEcho"]?.output).toEqual({ value: "42" });
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("executes inbox_notify nodes into the user inbox", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const inbox = yield* InboxActivityService;
+      const graph = yield* graphs.createGraph({
+        name: "Notify Flow",
+        agentId: "agent_notify",
+        nodes: [
+          triggerNode(),
+          {
+            id: "notify",
+            kind: "inbox_notify",
+            label: "Notify user",
+            config: {
+              title: "Run {{triggerKind}}",
+              body: "Payload {{value}}",
+              severity: "warning",
+              channelId: "chan_notify",
+            },
+          },
+        ],
+        edges: [edge("t-n", "trigger", "notify")],
+      });
+      const run = yield* graphs.runGraph(graph.id, { input: { value: "alpha" } });
+      expect(run.status).toBe("succeeded");
+      expect(run.nodeStates["notify"]?.output).toEqual({
+        notified: true,
+        summary: "Run manual: Payload alpha",
+        severity: "warning",
+      });
+      const items = yield* inbox.listInbox("unread");
+      expect(items).toHaveLength(1);
+      expect(items[0]?.channelId).toBe("chan_notify");
+      expect(items[0]?.agentId).toBe("agent_notify");
+      expect(items[0]?.summary).toBe("Run manual: Payload alpha");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("runs inbox_ping_user mcp_tool and fails unsupported mcp_tool loud", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const inbox = yield* InboxActivityService;
+      const pingGraph = yield* graphs.createGraph({
+        name: "Ping Flow",
+        nodes: [
+          triggerNode(),
+          {
+            id: "ping",
+            kind: "mcp_tool",
+            label: "Ping",
+            config: {
+              toolName: "inbox_ping_user",
+              args: {
+                summary: "Ping {{who}}",
+                channelId: "chan_ping",
+                agentId: "agent_ping",
+              },
+            },
+          },
+        ],
+        edges: [edge("t-p", "trigger", "ping")],
+      });
+      const pingRun = yield* graphs.runGraph(pingGraph.id, { input: { who: "Gabriel" } });
+      expect(pingRun.status).toBe("succeeded");
+      expect(pingRun.nodeStates["ping"]?.output).toMatchObject({
+        toolName: "inbox_ping_user",
+        status: "executed",
+        result: {
+          channelId: "chan_ping",
+          agentId: "agent_ping",
+          summary: "Ping Gabriel",
+        },
+      });
+      const items = yield* inbox.listInbox("unread");
+      expect(
+        items.some((item) => item.channelId === "chan_ping" && item.summary === "Ping Gabriel"),
+      ).toBe(true);
+
+      const badGraph = yield* graphs.createGraph({
+        name: "Bad MCP",
+        nodes: [
+          triggerNode(),
+          {
+            id: "bad",
+            kind: "mcp_tool",
+            label: "Bad",
+            config: { toolName: "unknown_tool" },
+          },
+        ],
+        edges: [edge("t-b", "trigger", "bad")],
+      });
+      const badRun = yield* graphs.runGraph(badGraph.id);
+      expect(badRun.status).toBe("failed");
+      expect(badRun.nodeStates["bad"]?.error).toContain(
+        "Unsupported or unconfigured mcp_tool: unknown_tool",
+      );
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("fails loud for unconfigured tool and browser nodes", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const toolGraph = yield* graphs.createGraph({
+        name: "Unconfigured Tool",
+        nodes: [
+          triggerNode(),
+          { id: "tool", kind: "tool", label: "Tool", config: { tool: "render" } },
+        ],
+        edges: [edge("t-t", "trigger", "tool")],
+      });
+      const toolRun = yield* graphs.runGraph(toolGraph.id);
+      expect(toolRun.status).toBe("failed");
+      expect(toolRun.nodeStates["tool"]?.error).toBe("CLI tool node requires config.command");
+
+      const browserGraph = yield* graphs.createGraph({
+        name: "Unconfigured Browser",
+        nodes: [
+          triggerNode(),
+          { id: "browser", kind: "browser", label: "Browser", config: { action: "open" } },
+        ],
+        edges: [edge("t-b", "trigger", "browser")],
+      });
+      const browserRun = yield* graphs.runGraph(browserGraph.id);
+      expect(browserRun.status).toBe("failed");
+      expect(browserRun.nodeStates["browser"]?.error).toBe(
+        "Browser node requires config.url or config.command",
+      );
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("reads human_approval prompt and description from config", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const inbox = yield* InboxActivityService;
+      const graph = yield* graphs.createGraph({
+        name: "Prompt Approval",
+        nodes: [
+          triggerNode(),
+          {
+            id: "approval",
+            kind: "human_approval",
+            label: "Fallback label",
+            config: {
+              prompt: "Approve from prompt",
+              description: "Review the draft",
+              channelId: "chan_prompt",
+            },
+          },
+        ],
+        edges: [edge("t-a", "trigger", "approval")],
+      });
+      const run = yield* graphs.runGraph(graph.id);
+      expect(run.status).toBe("waiting_approval");
+      const items = yield* inbox.listInbox("unread");
+      expect(items).toHaveLength(1);
+      expect(items[0]?.summary).toContain("Approve from prompt");
+      expect(items[0]?.summary).toContain("Review the draft");
+      expect(items[0]?.summary).not.toContain("Fallback label");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "matches cron expressions with timezone and ticks enabled cron graphs once per minute",
+    () =>
+      Effect.gen(function* () {
+        const graphs = yield* GraphService;
+        expect(
+          matchesCronExpression("0 12 * * *", new Date("2026-01-15T15:00:00Z"), "America/Recife"),
+        ).toBe(true);
+        expect(
+          matchesCronExpression("0 12 * * *", new Date("2026-01-15T15:01:00Z"), "America/Recife"),
+        ).toBe(false);
+        expect(matchesCronExpression("*/15 * * * *", new Date("2026-01-15T15:30:00Z"), "UTC")).toBe(
+          true,
+        );
+        expect(matchesCronExpression("*/15 * * * *", new Date("2026-01-15T15:31:00Z"), "UTC")).toBe(
+          false,
+        );
+        expect(
+          matchesCronExpression(
+            "30 10,18,23 * * *",
+            new Date("2026-01-15T21:30:00Z"),
+            "America/Recife",
+          ),
+        ).toBe(true);
+        expect(
+          matchesCronExpression("0 9-17/2 * * 1-5", new Date("2026-01-15T13:00:00Z"), "UTC"),
+        ).toBe(true);
+        expect(
+          matchesCronExpression("0 9-17/2 * * 1-5", new Date("2026-01-17T13:00:00Z"), "UTC"),
+        ).toBe(false);
+
+        const cronGraph = (name: string, enabled: boolean, cron: string): J3CreateGraphInput => ({
+          name,
+          enabled,
+          nodes: [
+            {
+              id: "trigger",
+              kind: "trigger",
+              label: "Cron",
+              config: { triggerKind: "cron", cron, timezone: "America/Recife" },
+            },
+            {
+              id: "notify",
+              kind: "inbox_notify",
+              label: "Notify",
+              config: { title: `${name} fired`, channelId: `chan_${name}` },
+            },
+          ],
+          edges: [edge("e1", "trigger", "notify")],
+        });
+
+        const enabled = yield* graphs.createGraph(cronGraph("enabled", true, "0 12 * * *"));
+        const disabled = yield* graphs.createGraph(cronGraph("disabled", false, "0 12 * * *"));
+        const otherTime = yield* graphs.createGraph(cronGraph("other", true, "0 13 * * *"));
+
+        const firstTick = yield* graphs.tickScheduledGraphs(new Date("2026-01-15T15:00:05Z"));
+        expect(firstTick).toEqual([enabled.id]);
+        const sameMinuteTick = yield* graphs.tickScheduledGraphs(new Date("2026-01-15T15:00:45Z"));
+        expect(sameMinuteTick).toEqual([]);
+        const enabledRuns = yield* graphs.listRuns(enabled.id);
+        expect(enabledRuns).toHaveLength(1);
+        expect(enabledRuns[0]?.triggerKind).toBe("cron");
+        expect(yield* graphs.listRuns(disabled.id)).toHaveLength(0);
+        expect(yield* graphs.listRuns(otherTime.id)).toHaveLength(0);
+        const nextDayTick = yield* graphs.tickScheduledGraphs(new Date("2026-01-16T15:00:05Z"));
+        expect(nextDayTick).toEqual([enabled.id]);
       }).pipe(Effect.provide(testLayer)),
   );
 

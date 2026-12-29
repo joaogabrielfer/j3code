@@ -1629,6 +1629,22 @@ export const routesLayer = Layer.unwrap(
         ),
       ),
       HttpRouter.add(
+        "GET",
+        "/api/j3/graphs/runs/:runId",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const runId = parsePathSegment(url.pathname, "/api/j3/graphs/runs/");
+            if (!runId) return jsonResponse({ error: "Invalid runId" }, 400);
+            const run = yield* graphs.getRun(runId);
+            if (!run) return jsonResponse({ error: "Graph run not found" }, 404);
+            return jsonResponse({ run });
+          }),
+        ),
+      ),
+      HttpRouter.add(
         "POST",
         "/api/j3/graph-runs/:runId/approve",
         handleRoute(
@@ -1670,11 +1686,20 @@ const dependentServicesLayer = Layer.mergeAll(
   QueueService.layer,
 ).pipe(Layer.provideMerge(coreServicesLayer), Layer.provide(J3Database.layerConfig));
 
-/** One instance for the HTTP routes and the MCP tools: rooms track in memory who is answering. */
-export const layerServices = Layer.mergeAll(
+const graphServicesLayer = Layer.mergeAll(
   MobileProjectionService.layer,
   RoomService.layer,
   GraphService.layer,
 ).pipe(Layer.provideMerge(dependentServicesLayer), Layer.provide(J3Database.layerConfig));
+
+const graphSchedulerLayer = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const graphs = yield* GraphService.GraphService;
+    yield* graphs.startScheduler();
+  }),
+).pipe(Layer.provide(graphServicesLayer));
+
+/** One instance for the HTTP routes and the MCP tools: rooms track in memory who is answering. */
+export const layerServices = Layer.mergeAll(graphServicesLayer, graphSchedulerLayer);
 
 export const layer = routesLayer.pipe(Layer.provide(layerServices));
