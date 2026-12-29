@@ -4,7 +4,7 @@ import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useState } from "react";
 
-import { ArchiveX, Trash2Icon } from "~/classicIcons";
+import { ArchiveIcon, ArchiveX, Trash2Icon } from "~/classicIcons";
 import { ProjectFavicon } from "../components/ProjectFavicon";
 import { RelativeTime } from "../components/RelativeTime";
 import { Button } from "../components/ui/button";
@@ -13,6 +13,7 @@ import { toastManager } from "../components/ui/toast";
 import { useThreadActions } from "../hooks/useThreadActions";
 import { useArchivedThreadSnapshots } from "../lib/archivedThreadsState";
 import { cn } from "../lib/utils";
+import { useIsArchiveShelfPulsing } from "./archiveAnimation";
 import { useJ3Ui } from "./j3Store";
 import { J3_ROW_CLASS, SidebarFold } from "./SidebarSections";
 
@@ -28,16 +29,34 @@ export function ArchivedShelf(
   props: ArchivedShelfProps & { readonly className?: string | undefined },
 ) {
   const open = useJ3Ui((state) => state.archivedOpen);
+  const pulsing = useIsArchiveShelfPulsing();
   return (
     <>
-      <SidebarFold
-        rowId={ROW}
-        label="Archived"
-        count={0}
-        expanded={open}
-        onToggle={() => useJ3Ui.setState({ archivedOpen: !open })}
-        className={props.className}
-      />
+      <div
+        data-j3-archive-drop="true"
+        data-j3-archive-pulse={pulsing ? "true" : undefined}
+        className={cn(
+          "group/archive-drop rounded-lg transition-[background-color,box-shadow,transform] duration-150 ease-out",
+          props.className,
+        )}
+      >
+        <SidebarFold
+          rowId={ROW}
+          label="Archived"
+          count={0}
+          expanded={open}
+          onToggle={() => useJ3Ui.setState({ archivedOpen: !open })}
+          action={
+            <span
+              data-j3-archive-drop-hint=""
+              className="pointer-events-none hidden items-center gap-1 rounded-md bg-foreground/10 px-1.5 py-0.5 text-2xs font-medium text-foreground"
+            >
+              <ArchiveIcon aria-hidden className="size-3" />
+              Drop to archive
+            </span>
+          }
+        />
+      </div>
       {open ? <ArchivedRows {...props} /> : null}
     </>
   );

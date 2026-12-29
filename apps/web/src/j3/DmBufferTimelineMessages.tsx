@@ -99,7 +99,7 @@ export function DmBufferTimelineMessages(props: {
 
   return (
     <div className="messages-timeline-row-frame pt-1 pb-2">
-      <div className="chat-content-lane flex flex-col gap-1.5" data-j3-dm-buffer-timeline="true">
+      <div className="chat-content-lane flex flex-col gap-1" data-j3-dm-buffer-timeline="true">
         {items.map((item, index) => {
           const isFirst = index === 0;
           const isLast = index === items.length - 1;
@@ -108,7 +108,7 @@ export function DmBufferTimelineMessages(props: {
               <div className="relative flex max-w-[80%] items-center justify-end">
                 <div
                   className={cn(
-                    "min-w-0 rounded-2xl border border-dashed border-primary/35 bg-primary/[0.06] px-3 py-2.5 text-sm text-foreground/90",
+                    "min-w-0 rounded-2xl bg-message/55 px-3 py-2.5 text-sm text-message-foreground/75 ring-1 ring-inset ring-foreground/[0.06]",
                     !isFirst && "rounded-tr-md",
                     !isLast && "rounded-br-md",
                   )}
@@ -118,7 +118,7 @@ export function DmBufferTimelineMessages(props: {
                     cwd={props.markdownCwd}
                     threadRef={props.threadRef ?? undefined}
                     skills={props.skills}
-                    className="user-message-markdown text-foreground/90"
+                    className="user-message-markdown text-message-foreground/80"
                     lineBreaks
                     parseRawHtml={false}
                     extensions={BUFFER_MARKDOWN_EXTENSIONS}
@@ -128,7 +128,7 @@ export function DmBufferTimelineMessages(props: {
                 <div className="absolute end-full top-1/2 me-2 flex -translate-y-1/2 items-center gap-1 opacity-0 transition-opacity duration-150 group-focus-within:opacity-100 group-hover:opacity-100">
                   <button
                     type="button"
-                    aria-label="Remove buffered message"
+                    aria-label="Remove queued message"
                     onClick={() => void removeItem(item.id)}
                     className="flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground"
                   >
@@ -137,10 +137,10 @@ export function DmBufferTimelineMessages(props: {
                 </div>
               </div>
               {isLast ? (
-                <div className="me-1 flex items-center gap-2 text-2xs text-muted-foreground/80">
+                <div className="me-1 flex items-center gap-2 text-2xs text-muted-foreground/70">
                   <span className="inline-flex items-center gap-1">
-                    <ClockIcon aria-hidden className="size-3 text-primary/70" />
-                    Not seen · queued
+                    <ClockIcon aria-hidden className="size-3 text-muted-foreground/65" />
+                    Queued
                     <span aria-hidden>·</span>
                     <RelativeTime timestamp={item.createdAt} />
                   </span>
@@ -148,10 +148,10 @@ export function DmBufferTimelineMessages(props: {
                     type="button"
                     disabled={flushing}
                     onClick={() => void flushNow()}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-primary transition-colors hover:bg-primary/10 disabled:opacity-50"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-foreground/75 transition-colors hover:bg-foreground/[0.08] hover:text-foreground disabled:opacity-50"
                   >
                     <SendIcon aria-hidden className="size-2.5" />
-                    {flushing ? "Sending..." : "Send & wake"}
+                    {flushing ? "Sending..." : "Send now"}
                   </button>
                 </div>
               ) : null}

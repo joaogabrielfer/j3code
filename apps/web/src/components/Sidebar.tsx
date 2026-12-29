@@ -280,7 +280,7 @@ import {
   type J3Lens,
 } from "../j3/j3Store";
 import { arrangeSidebarLens, OLD_AFTER_MS } from "../j3/sidebarLens";
-import { arrangeSidebarTree, isInnerThread } from "../j3/sidebarTree";
+import { arrangeSidebarTree, isInnerThread, type SidebarTreeRow } from "../j3/sidebarTree";
 import { SidebarTreeRails, treeIndent } from "../j3/SidebarTreeRails";
 import {
   J3_BOTS_ROW,
@@ -291,6 +291,11 @@ import {
   SidebarRooms,
 } from "../j3/SidebarSections";
 import { ArchivedShelf } from "../j3/ArchivedShelf";
+import {
+  applyProjectThreadOrder,
+  reorderProjectThread,
+  useJ3ProjectThreadOrder,
+} from "../j3/sidebarThreadOrder";
 import { openNewRoom } from "../j3/NewRoomDialog";
 import { ScratchTray } from "../j3/ScratchTray";
 import { useBotHandles } from "../j3/useBots";
@@ -879,6 +884,7 @@ function useSidebarThreads(input: {
       routeThreadKey: input.routeThreadKey,
     });
   };
+  const projectThreadOrder = useJ3ProjectThreadOrder();
   const [olderProjectsOpen, setOlderProjectsOpen] = useState(false);
   const folders =
     folderGroups === null
@@ -898,7 +904,13 @@ function useSidebarThreads(input: {
             Date.parse(partition.snoozeNow) - (input.roomsActiveAt(folder.group) ?? 0) >
               OLD_AFTER_MS &&
             folder.threads.every((thread) => view.isOld(thread) && !isRouteThread(thread));
-          const family = arrangeSidebarTree(folder.threads, EMPTY_THREADS, threadsByKey).map(
+          const orderedFolderThreads = applyProjectThreadOrder(
+            folder.group.projectKey,
+            folder.threads,
+            threadShellKey,
+            projectThreadOrder,
+          );
+          const family = arrangeSidebarTree(orderedFolderThreads, EMPTY_THREADS, threadsByKey).map(
             (row) => row.thread,
           );
           const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
@@ -1530,6 +1542,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const dragSensorRef = useRef<SidebarPointerSensor | null>(null);
   const contextDragKeyRef = useRef<string | null>(null);
   const folderMoveRowRef = useRef<HTMLElement | null>(null);
+  const archiveDropZoneRef = useRef<HTMLElement | null>(null);
+  const siblingReorderRowRef = useRef<HTMLElement | null>(null);
+  const projectFoldersRef = useRef<ReadonlyArray<{
+    readonly group: SidebarProjectSnapshot;
+    readonly rows: ReadonlyArray<SidebarTreeRow>;
+  }> | null>(null);
   const dragScrollRef = useRef<{
     readonly viewport: Element;
     readonly top: number;
@@ -1703,6 +1721,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       : projectGroups.find((group) => group.projectKey === draggedProjectKey);
   const dropProject = useStableCallback((target: SidebarProjectSnapshot) => {
     if (!draggedProject) return;
+    if (!manualProjectOrder) {
+      void updateClientSettings({ sidebarProjectSortOrder: "manual" });
+    }
     useUiStateStore
       .getState()
       .reorderProjects(
@@ -2427,6 +2448,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     dragScrollRef.current = null;
     endThreadContextDrag();
     showFolderMoveTarget(null);
+    showArchiveDropTarget(null);
+    showSiblingReorderTarget(null, null);
     if (started) {
       listMotionRef.current?.release(0);
       setDragState(null);
@@ -2499,6 +2522,66 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     row?.setAttribute("data-thread-move-over", "");
     folderMoveRowRef.current = row;
   };
+  const showArchiveDropTarget = (zone: HTMLElement | null) => {
+    if (archiveDropZoneRef.current === zone) return;
+    archiveDropZoneRef.current?.removeAttribute("data-j3-archive-drop-over");
+    zone?.setAttribute("data-j3-archive-drop-over", "true");
+    archiveDropZoneRef.current = zone;
+  };
+  const showSiblingReorderTarget = (row: HTMLElement | null, edge: "before" | "after" | null) => {
+    if (siblingReorderRowRef.current && siblingReorderRowRef.current !== row) {
+      siblingReorderRowRef.current.removeAttribute("data-j3-reorder-over");
+    }
+    if (row && edge) {
+      row.setAttribute("data-j3-reorder-over", edge);
+    } else {
+      row?.removeAttribute("data-j3-reorder-over");
+    }
+    siblingReorderRowRef.current = row && edge ? row : null;
+  };
+  const resolveArchiveDrop = (point: { x: number; y: number }) => {
+    const key = contextDragKeyRef.current;
+    const thread = key === null ? undefined : threadByKeyRef.current.get(key);
+    if (!thread || !threadRuntimeCanArchive(thread.runtime)) return null;
+    const zone = document
+      .elementFromPoint(point.x, point.y)
+      ?.closest<HTMLElement>("[data-j3-archive-drop]");
+    return zone ? { zone, thread } : null;
+  };
+  const resolveSiblingReorder = (point: { x: number; y: number }) => {
+    const key = contextDragKeyRef.current;
+    const foldersList = projectFoldersRef.current;
+    if (!key || !foldersList) return null;
+    const sourceFolder = foldersList.find((folder) =>
+      folder.rows.some((row) => row.depth === 0 && threadShellKey(row.thread) === key),
+    );
+    if (!sourceFolder) return null;
+    const targetLi = document
+      .elementFromPoint(point.x, point.y)
+      ?.closest<HTMLElement>("[data-thread-item]");
+    const targetKey = targetLi?.dataset.threadItem;
+    if (!targetLi || !targetKey || targetKey === key) return null;
+    if (
+      !sourceFolder.rows.some((row) => row.depth === 0 && threadShellKey(row.thread) === targetKey)
+    )
+      return null;
+    const rect = targetLi.getBoundingClientRect();
+    const edge: "before" | "after" = point.y < rect.top + rect.height / 2 ? "before" : "after";
+    const visibleKeys = sourceFolder.rows
+      .filter((row) => row.depth === 0)
+      .map((row) => threadShellKey(row.thread));
+    const thread = threadByKeyRef.current.get(key);
+    if (!thread) return null;
+    return {
+      row: targetLi,
+      edge,
+      projectKey: sourceFolder.group.projectKey,
+      activeKey: key,
+      targetKey,
+      visibleKeys,
+      thread,
+    };
+  };
   const pointerOutsideThreadList = (point: { x: number; y: number }) => {
     // Search results replace the thread list, so only one of them is mounted.
     const bounds = (threadListRef.current ?? searchResultsListRef.current)?.getBoundingClientRect();
@@ -2520,12 +2603,31 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ? current
         : { ...current, contextDrag },
     );
-    const folderMove = contextDrag ? null : resolveFolderMove(point);
+    const archiveDrop = contextDrag ? null : resolveArchiveDrop(point);
+    showArchiveDropTarget(archiveDrop?.zone ?? null);
+    const folderMove = contextDrag || archiveDrop ? null : resolveFolderMove(point);
     showFolderMoveTarget(folderMove?.row ?? null);
+    const siblingReorder =
+      contextDrag || archiveDrop || folderMove ? null : resolveSiblingReorder(point);
+    showSiblingReorderTarget(siblingReorder?.row ?? null, siblingReorder?.edge ?? null);
     if (!contextDrag) {
       if (scroll?.outside) {
         scroll.outside = false;
         scroll.viewport.scrollTop = scroll.top;
+      }
+      if (archiveDrop) {
+        moveThreadContextDragGhost(point, {
+          title: gt`Archive ${{ title: archiveDrop.thread.title.trim() || gt`Thread` }}`,
+          count: 1,
+        });
+        return true;
+      }
+      if (siblingReorder) {
+        moveThreadContextDragGhost(point, {
+          title: siblingReorder.thread.title.trim() || gt`Thread`,
+          count: 1,
+        });
+        return true;
       }
       if (folderMove === null) {
         endThreadContextDrag();
@@ -2549,6 +2651,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return true;
   };
   const dropThreadContextDrag = (point: { x: number; y: number }) => {
+    const archiveDrop = resolveArchiveDrop(point);
+    if (archiveDrop) {
+      const { thread } = archiveDrop;
+      void archiveThread(scopeThreadRef(thread.environmentId, thread.id));
+      return true;
+    }
+    const siblingReorder = resolveSiblingReorder(point);
+    if (siblingReorder) {
+      reorderProjectThread(
+        siblingReorder.projectKey,
+        siblingReorder.activeKey,
+        siblingReorder.targetKey,
+        siblingReorder.edge,
+        siblingReorder.visibleKeys,
+      );
+      return true;
+    }
     const folderMove = resolveFolderMove(point);
     if (folderMove) {
       const { thread, projectId } = folderMove;
@@ -2578,6 +2697,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes committed list data to refs read by stable drag and sweep callbacks
   useLayoutEffect(() => {
     projectGroupsRef.current = projectGroups;
+    projectFoldersRef.current = projectFolders;
     orderedThreadKeysRef.current = orderedThreadKeys;
     threadByKeyRef.current = threadByKey;
     settledThreadKeysRef.current = settledThreadKeys;
@@ -4771,7 +4891,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               group={folder.group}
                               collapsed={folder.collapsed}
                               hiddenThreads={folder.hiddenThreads}
-                              onDragProject={manualProjectOrder ? setDraggedProjectKey : undefined}
+                              onDragProject={setDraggedProjectKey}
                               draggedProject={draggedProject}
                               onDropProject={dropProject}
                               onToggle={toggleProjectFolder}
