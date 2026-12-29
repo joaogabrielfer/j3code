@@ -31,19 +31,19 @@ export interface ParsedMention {
 }
 
 /**
- * Extracts `@handle` (public ping) and `@handle!` (whisper) mentions from message text,
+ * Extracts `@handle` (public ping) and `@!handle` (whisper) mentions from message text,
  * skipping fenced code blocks and email addresses.
  */
 export function parseChannelMentions(body: string): ReadonlyArray<ParsedMention> {
   const withoutCodeFences = body.replace(/```[\s\S]*?```/g, " ");
-  const regex = /(?:^|[\s([{"'])@([a-zA-Z0-9][a-zA-Z0-9_-]*)(!)?/g;
+  const regex = /(?:^|[\s([{"'])@(!)?([a-zA-Z0-9][a-zA-Z0-9_-]*)/g;
   const seen = new Map<string, boolean>();
   for (const match of withoutCodeFences.matchAll(regex)) {
-    const rawHandle = match[1];
+    const rawHandle = match[2];
     if (!rawHandle) continue;
     const handle = normalizeAgentHandle(rawHandle);
     if (!handle) continue;
-    const isWhisper = match[2] === "!";
+    const isWhisper = match[1] === "!";
     // If mentioned both with and without !, whisper wins for safety
     seen.set(handle, (seen.get(handle) ?? false) || isWhisper);
   }

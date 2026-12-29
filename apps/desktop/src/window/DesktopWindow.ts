@@ -347,6 +347,18 @@ function concealPendingQuitWindow(
   window.setOpacity(0);
 }
 
+const LINUX_TILING_COMPOSITOR_RE =
+  /\b(hyprland|sway|niri|i3|river|bspwm|awesome|dwm|qtile|xmonad|leftwm|herbstluftwm)\b/i;
+
+/** Tiling WMs manage window closing via keybinds and draw no titlebar chrome. */
+function isLinuxTilingCompositor(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.HYPRLAND_INSTANCE_SIGNATURE || env.SWAYSOCK || env.NIRI_SOCKET || env.I3SOCK) {
+    return true;
+  }
+  const desktop = `${env.XDG_CURRENT_DESKTOP ?? ""} ${env.XDG_SESSION_DESKTOP ?? ""} ${env.DESKTOP_SESSION ?? ""}`;
+  return LINUX_TILING_COMPOSITOR_RE.test(desktop);
+}
+
 function getWindowTitleBarOptions(
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
@@ -358,6 +370,12 @@ function getWindowTitleBarOptions(
         x: 16,
         y: WORKSPACE_TOPBAR_HEIGHT / 2 - MACOS_WINDOW_BUTTON_RADIUS,
       },
+    };
+  }
+
+  if (platform === "linux" && isLinuxTilingCompositor()) {
+    return {
+      titleBarStyle: "hidden",
     };
   }
 

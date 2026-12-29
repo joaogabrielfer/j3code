@@ -105,7 +105,11 @@ const memoryTreeId = Effect.fn("J3Tools.memoryTreeId")(function* (
 
 const roomsOf = Effect.fn("J3Tools.roomsOf")(function* (threadId: string) {
   const channels = yield* ChannelOrchestratorService;
-  const rooms = yield* channels.listChannels({ kind: "group" });
+  const [groupRooms, subagentRooms] = yield* Effect.all([
+    channels.listChannels({ kind: "group" }),
+    channels.listChannels({ kind: "subagent" }),
+  ]);
+  const rooms = [...groupRooms, ...subagentRooms];
   const joined = yield* Effect.forEach(rooms, (room) =>
     channels
       .listMembers(room.id)

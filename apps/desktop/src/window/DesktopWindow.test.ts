@@ -1023,6 +1023,21 @@ describe("DesktopWindow", () => {
     }),
   );
 
+  const patchDesktopEnv = (patch: Record<string, string | undefined>): (() => void) => {
+    const saved = new Map<string, string | undefined>();
+    for (const [key, value] of Object.entries(patch)) {
+      saved.set(key, process.env[key]);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    return () => {
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    };
+  };
+
   it.effect.each([
     { platform: "linux" as const, expectedHeight: 52 },
     { platform: "win32" as const, expectedHeight: 40 },
@@ -1030,13 +1045,56 @@ describe("DesktopWindow", () => {
     "sets titleBarOverlay height to $expectedHeight on $platform",
     ({ platform, expectedHeight }) =>
       Effect.gen(function* () {
+        const restoreEnv = patchDesktopEnv({
+          HYPRLAND_INSTANCE_SIGNATURE: undefined,
+          SWAYSOCK: undefined,
+          NIRI_SOCKET: undefined,
+          I3SOCK: undefined,
+          XDG_CURRENT_DESKTOP: "GNOME",
+          XDG_SESSION_DESKTOP: undefined,
+          DESKTOP_SESSION: undefined,
+        });
+        try {
+          const fakeWindow = makeFakeBrowserWindow();
+          const createdWindowOptions: Array<Electron.BrowserWindowConstructorOptions> = [];
+          const layer = layerTest({
+            window: fakeWindow.window,
+            createCount: yield* Ref.make(0),
+            mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
+            platform,
+            createdWindowOptions,
+          });
+
+          yield* Effect.gen(function* () {
+            const desktopWindow = yield* DesktopWindow.DesktopWindow;
+            yield* desktopWindow.createMain;
+          }).pipe(Effect.provide(layer));
+
+          assert.equal(createdWindowOptions.length, 1);
+          const overlay = createdWindowOptions[0]?.titleBarOverlay;
+          assert.isObject(overlay);
+          if (typeof overlay === "object") {
+            assert.equal(overlay.height, expectedHeight);
+          }
+        } finally {
+          restoreEnv();
+        }
+      }),
+  );
+
+  it.effect("omits titleBarOverlay on Linux tiling compositors such as Hyprland", () =>
+    Effect.gen(function* () {
+      const restoreEnv = patchDesktopEnv({
+        HYPRLAND_INSTANCE_SIGNATURE: "test-hyprland-instance",
+      });
+      try {
         const fakeWindow = makeFakeBrowserWindow();
         const createdWindowOptions: Array<Electron.BrowserWindowConstructorOptions> = [];
         const layer = layerTest({
           window: fakeWindow.window,
           createCount: yield* Ref.make(0),
           mainWindow: yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none()),
-          platform,
+          platform: "linux",
           createdWindowOptions,
         });
 
@@ -1046,11 +1104,10 @@ describe("DesktopWindow", () => {
         }).pipe(Effect.provide(layer));
 
         assert.equal(createdWindowOptions.length, 1);
-        const overlay = createdWindowOptions[0]?.titleBarOverlay;
-        assert.isObject(overlay);
-        if (typeof overlay === "object") {
-          assert.equal(overlay.height, expectedHeight);
-        }
-      }),
+        assert.isUndefined(createdWindowOptions[0]?.titleBarOverlay);
+      } finally {
+        restoreEnv();
+      }
+    }),
   );
 });

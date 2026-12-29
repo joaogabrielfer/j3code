@@ -52,9 +52,9 @@ const roomServiceLayer = RoomService.layer.pipe(
 );
 
 describe("parseChannelMentions", () => {
-  it("parses @public pings and @whisper! mentions while ignoring codeblocks and emails", () => {
+  it("parses @public pings and @!whisper mentions while ignoring codeblocks, emails, and trailing exclamation punctuation", () => {
     const mentions = parseChannelMentions(
-      "Hey @architect and @coder! check foo@bar.com\n```ts\n// @ignored\n```",
+      "Hey @architect! and @!coder check foo@bar.com\n```ts\n// @ignored\n```",
     );
     expect(mentions).toEqual([
       { handle: "architect", isWhisper: false },
@@ -122,10 +122,10 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
         // Advance coder's cursor to pingRes
         yield* channels.advanceAgentCursor(group.id, coder.id, pingRes.message.id);
 
-        // 3. Private @architect! whisper is invisible to coder
+        // 3. Private @!architect whisper is invisible to coder
         const whisperRes = yield* channels.postMessage({
           channelId: group.id,
-          body: "@architect! keep it simple, don't over-engineer",
+          body: "@!architect keep it simple, don't over-engineer",
         });
         expect(whisperRes.message.deliveryMode).toBe("whisper");
         expect(whisperRes.wakeAgentIds).toEqual([architect.id]);

@@ -757,12 +757,13 @@ export const layer = Layer.effect(
               ...items.map((item, index) => `${index + 1}. ${item.body}`),
               ...(trimmedWake === "" ? [] : ["", trimmedWake]),
             ].join("\n");
+      const flushedMessageId = MessageId.make(NodeCrypto.randomUUID());
       yield* threads
         .sendToThread({
           projectId: shell.projectId,
           threadId: shell.id,
           commandId: CommandId.make(`j3-dm-flush:${threadId}:${NodeCrypto.randomUUID()}`),
-          messageId: MessageId.make(NodeCrypto.randomUUID()),
+          messageId: flushedMessageId,
           text,
           attachments: [],
           mode: "queue",
@@ -770,6 +771,15 @@ export const layer = Layer.effect(
           creationSource: "server",
         })
         .pipe(Effect.mapError(toOpError("Could not wake the agent")));
+      if (text.includes("@") || text.includes("t3-context://v1/thread/")) {
+        fork(
+          forwardCrossDmPings({
+            sourceThreadId: threadId,
+            messageId: flushedMessageId,
+            text,
+          }).pipe(Effect.ignoreCause({ log: true })),
+        );
+      }
       if (items.length > 0) {
         yield* Effect.forEach(
           items,
@@ -1066,7 +1076,7 @@ export const layer = Layer.effect(
 
     yield* refreshAllContexts().pipe(Effect.ignore({ log: true }));
 
-    const CROSS_DM_PING_RE = /(?:^|[\s([{'"])@([a-z0-9][a-z0-9_-]*)/gi;
+    const CROSS_DM_PING_RE = /(?:^|[\s([{'"])@!?([\p{L}\p{N}][\p{L}\p{N}_-]*)/giu;
     const LEGACY_THREAD_LINK_RE =
       /\[([^[\]\n]*)\]\(t3-context:\/\/v1\/thread\/([a-z0-9_-]{1,128})\)/gi;
     const forwardCrossDmPings = Effect.fn("RoomService.forwardCrossDmPings")(function* (input: {
