@@ -36,7 +36,7 @@ function prefersReducedMotion(): boolean {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-function triggerShelfPulse() {
+export function triggerArchiveShelfPulse() {
   if (prefersReducedMotion()) return;
   if (pulseTimer !== null) clearTimeout(pulseTimer);
   state = { ...state, shelfPulseCount: state.shelfPulseCount + 1, shelfPulsing: true };
@@ -70,7 +70,7 @@ export async function playArchiveAnimation(
     minimizingChatKey: isActiveChat ? threadKey : state.minimizingChatKey,
   };
   emit();
-  triggerShelfPulse();
+  triggerArchiveShelfPulse();
 
   await new Promise<void>((resolve) => {
     window.setTimeout(resolve, ARCHIVE_ANIMATION_MS);

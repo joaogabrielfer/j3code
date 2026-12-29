@@ -7,7 +7,10 @@ import { memo, useEffect, useState } from "react";
 
 import { EyeOffIcon, HashIcon, PanelRightIcon, SquareMenuIcon } from "~/classicIcons";
 import { ChatRightPanel } from "../../components/chat/ChatRightPanel";
-import { RightPanelMaximizeControl } from "../../components/chat/PanelLayoutControls";
+import {
+  RightPanelMaximizeControl,
+  WorkspaceTitlebarControls,
+} from "../../components/chat/PanelLayoutControls";
 import ChatMarkdown from "../../components/ChatMarkdown";
 import { RelativeTime } from "../../components/RelativeTime";
 import { InboxRowMark } from "../../components/sidebar/SidebarThreadRow";
@@ -210,7 +213,19 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
   );
 
   return (
-    <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
+    <SidebarInset className="relative h-dvh min-h-0 overflow-hidden overscroll-y-none">
+      <WorkspaceTitlebarControls
+        showMaximizeControl
+        rightPanelOpen={panel.isOpen}
+        animationsActive={panelAnimationsActive}
+        maximized={panel.maximized ?? false}
+        onToggleMaximized={() =>
+          useRightPanelStore.getState().setMaximized(panelRef, !(panel.maximized ?? false))
+        }
+        maximizeShortcutLabel={null}
+      >
+        {panelToggleControls}
+      </WorkspaceTitlebarControls>
       <div ref={setLayoutElement} className="flex min-h-0 min-w-0 flex-1">
         <div
           ref={setChatColumnElement}
@@ -244,7 +259,6 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
             ) : (
               <h1 className="min-w-0 truncate text-sm font-medium">{roomName(channel.title)}</h1>
             )}
-            {!panel.isOpen ? <div className="ms-auto">{panelToggleControls}</div> : null}
           </WorkspacePageHeader>
           {configPresence.present ? (
             <RoomConfigCard

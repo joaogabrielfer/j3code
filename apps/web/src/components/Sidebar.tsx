@@ -141,7 +141,7 @@ import {
   useThreadActions,
 } from "../hooks/useThreadActions";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
-import { useProjectPin } from "../hooks/useProjectGroupUpdate";
+import { useProjectGroupUpdate, useProjectPin } from "../hooks/useProjectGroupUpdate";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { registerAdvanceToNextThread } from "../advanceToNextThread";
@@ -1735,7 +1735,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     },
   );
   const { canPinProjectGroup: canPinProject, setProjectGroupPinned } = useProjectPin();
+  const { updateProjectGroup } = useProjectGroupUpdate();
   const [draggedProjectKey, setDraggedProjectKey] = useState<string | null>(null);
+  const archiveProjectByKey = useStableCallback((projectKey: string) => {
+    const group = projectGroups.find((candidate) => candidate.projectKey === projectKey);
+    if (!group || group.archived) return;
+    setDraggedProjectKey(null);
+    void updateProjectGroup(
+      group.memberProjects,
+      { archived: true },
+      gt`Failed to archive project`,
+    );
+  });
   const draggedProject =
     draggedProjectKey === null
       ? undefined
@@ -5159,7 +5170,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     </li>
                   ) : null}
                   {lens === homeLens ? (
-                    <ArchivedShelf environmentIds={connectedEnvironmentIds} className="mt-auto" />
+                    <ArchivedShelf
+                      environmentIds={connectedEnvironmentIds}
+                      onArchiveProject={archiveProjectByKey}
+                      className="mt-auto"
+                    />
                   ) : null}
                 </ul>
               </SidebarSortableContext>

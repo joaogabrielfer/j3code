@@ -1,8 +1,8 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId } from "@t3tools/contracts";
-import { useState } from "react";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { useState, type DragEvent as ReactDragEvent } from "react";
 
 import { ArchiveIcon, ArchiveX, Trash2Icon } from "~/classicIcons";
 import { ProjectFavicon } from "../components/ProjectFavicon";
@@ -13,15 +13,18 @@ import { toastManager } from "../components/ui/toast";
 import { useThreadActions } from "../hooks/useThreadActions";
 import { useArchivedThreadSnapshots } from "../lib/archivedThreadsState";
 import { cn } from "../lib/utils";
-import { useIsArchiveShelfPulsing } from "./archiveAnimation";
+import { triggerArchiveShelfPulse, useIsArchiveShelfPulsing } from "./archiveAnimation";
 import { useJ3Ui } from "./j3Store";
 import { J3_ROW_CLASS, SidebarFold } from "./SidebarSections";
 
 const PAGE = 20;
 const ROW = "shelf:archived";
+const ARCHIVE_THREAD_DRAG_TYPE = "application/x-j3-archive-thread";
+const PROJECT_DRAG_TYPE = "application/x-t3-project-folder";
 
 interface ArchivedShelfProps {
   readonly environmentIds: ReadonlyArray<EnvironmentId>;
+  readonly onArchiveProject?: ((projectKey: string) => void) | undefined;
 }
 
 /** Archived threads at the end of the list, read only while the shelf is open. */
@@ -30,11 +33,66 @@ export function ArchivedShelf(
 ) {
   const open = useJ3Ui((state) => state.archivedOpen);
   const pulsing = useIsArchiveShelfPulsing();
+  const { archiveThread } = useThreadActions();
+  const [nativeDragOver, setNativeDragOver] = useState(false);
+
+  const canAcceptNativeDrop = (event: ReactDragEvent<HTMLDivElement>) =>
+    event.dataTransfer.types.includes(ARCHIVE_THREAD_DRAG_TYPE) ||
+    (props.onArchiveProject !== undefined && event.dataTransfer.types.includes(PROJECT_DRAG_TYPE));
+
+  const handleNativeDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!canAcceptNativeDrop(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (!nativeDragOver) setNativeDragOver(true);
+  };
+
+  const handleNativeDragLeave = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) {
+      return;
+    }
+    setNativeDragOver(false);
+  };
+
+  const handleNativeDrop = (event: ReactDragEvent<HTMLDivElement>) => {
+    if (!canAcceptNativeDrop(event)) return;
+    event.preventDefault();
+    setNativeDragOver(false);
+    const threadPayload = event.dataTransfer.getData(ARCHIVE_THREAD_DRAG_TYPE);
+    if (threadPayload) {
+      try {
+        const parsed = JSON.parse(threadPayload) as {
+          readonly environmentId?: string;
+          readonly threadId?: string;
+        };
+        if (parsed.environmentId && parsed.threadId) {
+          const ref = scopeThreadRef(
+            parsed.environmentId as EnvironmentId,
+            parsed.threadId as ThreadId,
+          );
+          void archiveThread(ref);
+        }
+      } catch {
+        // ignore invalid payload
+      }
+      return;
+    }
+    const projectKey = event.dataTransfer.getData(PROJECT_DRAG_TYPE);
+    if (projectKey && props.onArchiveProject) {
+      triggerArchiveShelfPulse();
+      props.onArchiveProject(projectKey);
+    }
+  };
+
   return (
     <>
       <div
         data-j3-archive-drop="true"
+        data-j3-archive-drop-over={nativeDragOver ? "true" : undefined}
         data-j3-archive-pulse={pulsing ? "true" : undefined}
+        onDragOver={handleNativeDragOver}
+        onDragLeave={handleNativeDragLeave}
+        onDrop={handleNativeDrop}
         className={cn(
           "group/archive-drop rounded-lg transition-[background-color,box-shadow,transform] duration-150 ease-out",
           props.className,

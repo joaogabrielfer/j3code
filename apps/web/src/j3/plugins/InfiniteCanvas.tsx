@@ -134,40 +134,63 @@ export function InfiniteCanvas(props: {
     return () => window.removeEventListener("keyup", onKeyUp);
   }, []);
 
-  // Block Linux X11/Wayland middle-click primary-selection paste across the entire window
-  // while middle-dragging (even if the pointer releases over ChatView's editor).
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers window capture guards against X11 middle-click paste during canvas pan
+  // Block Linux X11/Wayland middle-click primary-selection paste across the entire window.
+  // Blink checks native defaultPrevented on mousedown/mouseup/auxclick and fires beforeinput/paste,
+  // and pointerup runs BEFORE mouseup — so we gate on suppressPasteUntilRef across all native events.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers native capture guards against Linux X11 middle-click paste during canvas pan
   useEffect(() => {
-    const onPaste = (event: ClipboardEvent) => {
-      if (middlePanningRef.current || Date.now() < suppressPasteUntilRef.current) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
+    const el = containerRef.current;
+    const isGuarded = () => middlePanningRef.current || Date.now() < suppressPasteUntilRef.current;
+
+    const onNativeMouseDown = (event: MouseEvent) => {
+      if (event.button !== 1) return;
+      if (!el || !el.contains(event.target as Node | null)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      middlePanningRef.current = true;
+      suppressPasteUntilRef.current = Date.now() + 1_200;
+      if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
       }
     };
-    const onAuxClick = (event: MouseEvent) => {
-      if (
-        event.button === 1 &&
-        (middlePanningRef.current || Date.now() < suppressPasteUntilRef.current)
-      ) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-      }
-    };
-    const onMouseUp = (event: MouseEvent) => {
-      if (event.button === 1 && middlePanningRef.current) {
+    const onNativeMouseUp = (event: MouseEvent) => {
+      if (event.button === 1 && isGuarded()) {
         event.preventDefault();
         event.stopImmediatePropagation();
         middlePanningRef.current = false;
-        suppressPasteUntilRef.current = Date.now() + 400;
+        suppressPasteUntilRef.current = Date.now() + 600;
       }
     };
-    window.addEventListener("paste", onPaste, true);
-    window.addEventListener("auxclick", onAuxClick, true);
-    window.addEventListener("mouseup", onMouseUp, true);
+    const onNativeAuxClick = (event: MouseEvent) => {
+      if (event.button === 1 && isGuarded()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    const onNativePaste = (event: ClipboardEvent) => {
+      if (isGuarded()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    const onNativeBeforeInput = (event: InputEvent) => {
+      if (isGuarded() && event.inputType.toLowerCase().includes("paste")) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+
+    window.addEventListener("mousedown", onNativeMouseDown, true);
+    window.addEventListener("mouseup", onNativeMouseUp, true);
+    window.addEventListener("auxclick", onNativeAuxClick, true);
+    window.addEventListener("paste", onNativePaste, true);
+    window.addEventListener("beforeinput", onNativeBeforeInput, true);
     return () => {
-      window.removeEventListener("paste", onPaste, true);
-      window.removeEventListener("auxclick", onAuxClick, true);
-      window.removeEventListener("mouseup", onMouseUp, true);
+      window.removeEventListener("mousedown", onNativeMouseDown, true);
+      window.removeEventListener("mouseup", onNativeMouseUp, true);
+      window.removeEventListener("auxclick", onNativeAuxClick, true);
+      window.removeEventListener("paste", onNativePaste, true);
+      window.removeEventListener("beforeinput", onNativeBeforeInput, true);
     };
   }, []);
 
@@ -296,23 +319,15 @@ export function InfiniteCanvas(props: {
         }
       }}
     >
-      {/* Endless transformed world layer: CSS zoom re-rasterizes vector text crisply at 25%-200% without GPU bitmap blur */}
+      {/* Endless transformed world layer: plain 2D transform avoids GPU 1x bitmap blur and CSS zoom SVG bugs */}
       <div
         data-infinite-canvas-bg=""
-        className="absolute top-0 left-0"
+        className="absolute top-0 left-0 origin-top-left"
         style={{
-          transform: `translate(${Math.round(camera.x)}px, ${Math.round(camera.y)}px)`,
+          transform: `translate(${Math.round(camera.x)}px, ${Math.round(camera.y)}px) scale(${camera.zoom})`,
         }}
       >
-        <div
-          data-infinite-canvas-bg=""
-          className="relative"
-          style={{
-            zoom: camera.zoom,
-          }}
-        >
-          {props.children(camera)}
-        </div>
+        {props.children(camera)}
       </div>
 
       {overlay}

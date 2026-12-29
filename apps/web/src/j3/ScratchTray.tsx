@@ -159,10 +159,18 @@ function ScratchRow(
     >
       <button
         type="button"
+        draggable
         data-sidebar-row={threadKey}
         data-sidebar-parent="j3:scratch"
         aria-current={props.activeThreadKey === threadKey ? "page" : undefined}
         className={J3_ROW_CLASS}
+        onDragStart={(event) => {
+          event.dataTransfer.setData(
+            "application/x-j3-archive-thread",
+            JSON.stringify({ environmentId: thread.environmentId, threadId: thread.id }),
+          );
+          event.dataTransfer.effectAllowed = "move";
+        }}
         onClick={() => props.onOpen(threadRef)}
         onContextMenu={(event) => {
           event.preventDefault();

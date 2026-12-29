@@ -100,7 +100,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         aria-expanded={!collapsed}
         draggable={!!props.onDragProject}
         onDragStart={(event) => {
-          event.dataTransfer.setData(PROJECT_DRAG_TYPE, "");
+          event.dataTransfer.setData(PROJECT_DRAG_TYPE, group.projectKey);
           event.dataTransfer.effectAllowed = "move";
           props.onDragProject?.(group.projectKey);
         }}

@@ -25,7 +25,6 @@ import {
   PlayIcon,
   Plug2Icon,
   PlusIcon,
-  RefreshCwIcon,
   RobotIcon,
   ShieldCheckIcon,
   SlidersHorizontal,
@@ -43,16 +42,16 @@ import { toastManager } from "~/components/ui/toast";
 import { cn } from "~/lib/utils";
 import { j3Api } from "../j3Api";
 import { runJ3, useJ3Workspace } from "../j3Store";
-import { buildOpenBotMirrorGraphs } from "../openbotGraphPresets";
 import { useJ3Query } from "../useJ3Query";
 import { InfiniteCanvas, type InfiniteCanvasBounds } from "./InfiniteCanvas";
 import type { J3PaneProps } from "./J3PluginSurface";
 import { PaneHeader } from "./PaneParts";
 
-const NODE_WIDTH = 228;
+const NODE_WIDTH = 236;
 const NODE_HEIGHT = 86;
-const COL_STEP = 286;
-const ROW_STEP = 122;
+const COL_STEP = 308;
+const ROW_STEP = 128;
+const BAND_GAP = 96;
 const DRAG_THRESHOLD = 3;
 const DRAWER_HEIGHT_KEY = "j3:graphs:drawer-height";
 const DEFAULT_DRAWER_HEIGHT = 232;
@@ -344,6 +343,7 @@ interface CanvasNode {
   readonly node: J3GraphNode;
   readonly x: number;
   readonly y: number;
+  readonly bandOffsetY: number;
   readonly runState?: J3GraphNodeRunState | undefined;
   readonly activeRunId?: string | undefined;
 }
@@ -398,19 +398,20 @@ function layoutSingleGraph(
 
   const nodes: CanvasNode[] = [];
   for (const [col, colNodes] of byCol.entries()) {
-    const startY = offsetY + ((maxColHeight - colNodes.length) * ROW_STEP) / 2;
+    const startY = ((maxColHeight - colNodes.length) * ROW_STEP) / 2;
     colNodes.forEach((node, rowIdx) => {
       const key = `${graph.id}:${node.id}`;
       const local = localPositions[key];
-      const x = local?.x ?? node.position?.x ?? col * COL_STEP;
-      const y = local?.y ?? node.position?.y ?? Math.round(startY + rowIdx * ROW_STEP);
+      const localX = local?.x ?? node.position?.x ?? col * COL_STEP;
+      const localY = local?.y ?? node.position?.y ?? Math.round(startY + rowIdx * ROW_STEP);
       nodes.push({
         key,
         graphId: graph.id,
         graphName: graph.name,
         node,
-        x,
-        y,
+        x: localX,
+        y: offsetY + localY,
+        bandOffsetY: offsetY,
         runState: run?.nodeStates[node.id],
         activeRunId: run?.id,
       });
@@ -434,59 +435,29 @@ function layoutUnifiedGraphs(
 ): { readonly nodes: ReadonlyArray<CanvasNode>; readonly edges: ReadonlyArray<CanvasEdge> } {
   const nodes: CanvasNode[] = [];
   const edges: CanvasEdge[] = [];
-  const sharedAgentHub = new Map<string, string>();
   let cursorY = 0;
 
   for (const graph of graphs) {
-    const laid = layoutSingleGraph(graph, null, localPositions, cursorY);
-    const remap = new Map<string, string>();
+    const raw = layoutSingleGraph(graph, null, localPositions, 0);
+    if (raw.nodes.length === 0) continue;
+    const minLocalY = Math.min(...raw.nodes.map((n) => n.y));
+    const bandOffsetY = cursorY - minLocalY;
     let maxY = cursorY + NODE_HEIGHT;
 
-    for (const item of laid.nodes) {
-      const targetAgent =
-        item.node.kind === "agent"
-          ? typeof item.node.config.agentId === "string"
-            ? item.node.config.agentId
-            : (graph.agentId ?? item.node.label)
-          : null;
-      if (targetAgent && sharedAgentHub.has(targetAgent)) {
-        remap.set(item.key, sharedAgentHub.get(targetAgent)!);
-        continue;
-      }
-      if (targetAgent) sharedAgentHub.set(targetAgent, item.key);
-      nodes.push(item);
-      if (item.y + NODE_HEIGHT > maxY) maxY = item.y + NODE_HEIGHT;
-    }
-
-    for (const edge of laid.edges) {
-      edges.push({
-        ...edge,
-        fromKey: remap.get(edge.fromKey) ?? edge.fromKey,
-        toKey: remap.get(edge.toKey) ?? edge.toKey,
+    for (const item of raw.nodes) {
+      const shiftedY = item.y + bandOffsetY;
+      nodes.push({
+        ...item,
+        y: shiftedY,
+        bandOffsetY,
       });
+      if (shiftedY + NODE_HEIGHT > maxY) maxY = shiftedY + NODE_HEIGHT;
     }
-    cursorY = maxY + 64;
-  }
 
-  for (const hubKey of sharedAgentHub.values()) {
-    const idx = nodes.findIndex((n) => n.key === hubKey);
-    if (idx === -1) continue;
-    const hub = nodes[idx]!;
-    if (localPositions[hubKey] || hub.node.position) continue;
-    const incomingY = edges
-      .filter((e) => e.toKey === hubKey)
-      .map((e) => nodes.find((n) => n.key === e.fromKey)?.y)
-      .filter((y): y is number => y !== undefined);
-    if (incomingY.length > 1) {
-      const avgY = Math.round(incomingY.reduce((a, b) => a + b, 0) / incomingY.length);
-      const maxFeederX = Math.max(
-        hub.x,
-        ...edges
-          .filter((e) => e.toKey === hubKey)
-          .map((e) => (nodes.find((n) => n.key === e.fromKey)?.x ?? 0) + COL_STEP),
-      );
-      nodes[idx] = { ...hub, x: maxFeederX, y: avgY };
+    for (const edge of raw.edges) {
+      edges.push(edge);
     }
+    cursorY = maxY + BAND_GAP;
   }
 
   return { nodes, edges };
@@ -565,8 +536,8 @@ export function GraphsPane(props: J3PaneProps) {
     nodeId: string;
     startX: number;
     startY: number;
-    origX: number;
-    origY: number;
+    origLocalX: number;
+    origLocalY: number;
     zoom: number;
     moved: boolean;
   } | null>(null);
@@ -625,39 +596,6 @@ export function GraphsPane(props: J3PaneProps) {
   const svgMinY = (contentBounds?.minY ?? 0) - 260;
   const svgWidth = Math.max(960, (contentBounds?.maxX ?? 600) - svgMinX + 260);
   const svgHeight = Math.max(640, (contentBounds?.maxY ?? 400) - svgMinY + 260);
-
-  const mirrorOpenBot = async () => {
-    setBusy(true);
-    try {
-      const existingNames = new Set(graphs.map((g) => g.name));
-      const presets = buildOpenBotMirrorGraphs(agentId).filter((p) => !existingNames.has(p.name));
-      if (presets.length === 0) {
-        toastManager.add({
-          type: "info",
-          title: "OpenBot pipelines already mirrored",
-          description: "All OpenBot routines and unified hubs are already present.",
-        });
-        return;
-      }
-      for (const preset of presets) {
-        await j3Api.createGraph(preset);
-      }
-      await graphsQuery.reload();
-      toastManager.add({
-        type: "success",
-        title: `Mirrored ${presets.length} OpenBot pipelines`,
-        description: "Switch to All (Unified) view to see triggers & scripts converge.",
-      });
-    } catch (error) {
-      toastManager.add({
-        type: "error",
-        title: "Could not mirror OpenBot setup",
-        description: error instanceof Error ? error.message : String(error),
-      });
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const createQuickRoutine = async () => {
     setBusy(true);
@@ -988,8 +926,8 @@ export function GraphsPane(props: J3PaneProps) {
       nodeId: item.node.id,
       startX: event.clientX,
       startY: event.clientY,
-      origX: item.x,
-      origY: item.y,
+      origLocalX: item.x,
+      origLocalY: item.y - item.bandOffsetY,
       zoom,
       moved: false,
     };
@@ -1002,8 +940,8 @@ export function GraphsPane(props: J3PaneProps) {
     const dy = (event.clientY - active.startY) / active.zoom;
     if (!active.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
     active.moved = true;
-    const nextX = Math.round(active.origX + dx);
-    const nextY = Math.round(active.origY + dy);
+    const nextX = Math.round(active.origLocalX + dx);
+    const nextY = Math.round(active.origLocalY + dy);
     setLocalPositions((prev) => ({ ...prev, [item.key]: { x: nextX, y: nextY } }));
   };
 
@@ -1191,15 +1129,6 @@ export function GraphsPane(props: J3PaneProps) {
             size="xs"
             variant="ghost-muted"
             disabled={busy}
-            onClick={() => void mirrorOpenBot()}
-          >
-            <RefreshCwIcon className="size-3" />
-            OpenBot
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost-muted"
-            disabled={busy}
             onClick={() => void createQuickRoutine()}
           >
             <PlusIcon className="size-3" />
@@ -1210,34 +1139,27 @@ export function GraphsPane(props: J3PaneProps) {
 
       {graphsQuery.loading && graphs.length === 0 ? (
         <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
-          Loading node graphs...
+          Loading routines...
         </div>
       ) : graphs.length === 0 ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          <GitBranchIcon className="size-8 text-muted-foreground/40" />
-          <p className="max-w-xs text-sm text-muted-foreground">
-            Build endless DaVinci-style typed node graphs for your routines: cron triggers, Python
-            scripts, if-conditions, MCP tools, Playwright browser profiles, Inbox notifications, and
-            JSON-output agent hubs.
-          </p>
+          <GitBranchIcon className="size-7 text-muted-foreground/40" />
+          <div className="flex flex-col gap-1">
+            <p className="text-sm font-medium text-foreground">No routines yet</p>
+            <p className="max-w-xs text-xs text-muted-foreground">
+              Automate triggers, scripts, and checks for this agent.
+            </p>
+          </div>
           <div className="flex flex-wrap items-center justify-center gap-2">
+            <Button size="sm" disabled={busy} onClick={() => void createQuickRoutine()}>
+              <PlusIcon className="size-3.5" />
+              New routine
+            </Button>
             {agentId !== null && scopeMode === "agent" && allGraphs.length > 0 ? (
               <Button size="sm" variant="outline" onClick={() => setScopeMode("all")}>
-                Show all workspace graphs ({allGraphs.length})
+                View all ({allGraphs.length})
               </Button>
             ) : null}
-            <Button size="sm" disabled={busy} onClick={() => void mirrorOpenBot()}>
-              Mirror OpenBot setup
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void createQuickRoutine()}
-            >
-              <PlusIcon className="size-3.5" />
-              New graph
-            </Button>
           </div>
         </div>
       ) : (
@@ -1351,7 +1273,7 @@ export function GraphsPane(props: J3PaneProps) {
             }
           >
             {(camera) => {
-              const compactLod = camera.zoom < 0.65;
+              const compactLod = camera.zoom < 0.6;
               return (
                 <>
                   {/* Cubic Bezier noodle wires */}
@@ -1471,16 +1393,16 @@ export function GraphsPane(props: J3PaneProps) {
                           let ny: number | null = null;
                           if (event.key === "ArrowLeft") {
                             nx = item.x - step;
-                            ny = item.y;
+                            ny = item.y - item.bandOffsetY;
                           } else if (event.key === "ArrowRight") {
                             nx = item.x + step;
-                            ny = item.y;
+                            ny = item.y - item.bandOffsetY;
                           } else if (event.key === "ArrowUp") {
                             nx = item.x;
-                            ny = item.y - step;
+                            ny = item.y - item.bandOffsetY - step;
                           } else if (event.key === "ArrowDown") {
                             nx = item.x;
-                            ny = item.y + step;
+                            ny = item.y - item.bandOffsetY + step;
                           }
                           if (nx !== null && ny !== null) {
                             event.preventDefault();
@@ -1612,7 +1534,7 @@ export function GraphsPane(props: J3PaneProps) {
                             className={cn(
                               "min-w-0 flex-1 font-medium text-foreground",
                               compactLod
-                                ? "line-clamp-2 text-base leading-tight font-semibold"
+                                ? "line-clamp-2 text-sm leading-snug font-semibold"
                                 : "truncate text-xs",
                             )}
                           >
