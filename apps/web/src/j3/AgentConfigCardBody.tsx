@@ -729,18 +729,13 @@ export function AgentConfigCardBody(props: {
           <div data-thread-details-block>
             <div
               className={cn(
-                "flex h-8 min-w-0 items-center justify-between",
+                "flex h-8 min-w-0 items-center justify-between gap-2 overflow-hidden",
                 THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
               )}
             >
-              <span className="flex min-w-0 items-center gap-2.5">
+              <span className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
                 <RobotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                <span
-                  className={cn(
-                    "truncate text-inbox-title font-medium text-foreground/90",
-                    THREAD_DETAILS_PANEL_LABEL_CLASS,
-                  )}
-                >
+                <span className="min-w-0 flex-1 truncate text-inbox-title font-medium text-foreground/90">
                   {bot ? `@${bot.name}` : (thread?.title ?? "Chat")}
                 </span>
               </span>

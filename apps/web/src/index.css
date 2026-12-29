@@ -3132,3 +3132,42 @@ html[data-theme-id]:not([data-theme-id=""]) {
 .settings-slider {
   --primary: var(--action);
 }
+
+/* macOS-inspired archive animations (only active during the 210ms exit window; zero idle GPU cost). */
+@media (prefers-reduced-motion: no-preference) {
+  [data-j3-archiving="true"] {
+    pointer-events: none;
+    transform-origin: center bottom;
+    animation: j3-sidebar-archive-glide 210ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+  }
+
+  [data-j3-minimizing="true"] {
+    pointer-events: none;
+    transform-origin: 0% 100%;
+    animation: j3-chat-minimize-glide 210ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
+  }
+}
+
+@keyframes j3-sidebar-archive-glide {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.92);
+  }
+}
+
+@keyframes j3-chat-minimize-glide {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+    border-radius: 0;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-12%, 22%) scale(0.86);
+    border-radius: 18px;
+  }
+}

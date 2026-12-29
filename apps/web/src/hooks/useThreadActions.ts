@@ -29,6 +29,7 @@ import { type M, getMessages, useMessages, msg } from "gt-react";
 import { useRouter } from "@tanstack/react-router";
 
 import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
+import { playArchiveAnimation } from "../j3/archiveAnimation";
 import { useComposerDraftStore } from "../composerDraftStore";
 import { environmentSession, readEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -496,10 +497,17 @@ export function useThreadActions() {
       if (action.type !== "REPLACE") navigatedDuringArchive = true;
     });
     const action = ThreadUndo.begin("archive", scopedThreadKey(threadRef));
+    const clearArchiveAnimation = await playArchiveAnimation(
+      scopedThreadKey(threadRef),
+      shouldNavigateToDraft,
+    );
     const archiveResult = await archiveThreadMutation({
       environmentId: threadRef.environmentId,
       input: { threadId: threadRef.threadId },
-    }).finally(stopWatchingHistory);
+    }).finally(() => {
+      stopWatchingHistory();
+      clearArchiveAnimation();
+    });
     if (archiveResult._tag === "Failure") {
       action.finish();
       return archiveResult;

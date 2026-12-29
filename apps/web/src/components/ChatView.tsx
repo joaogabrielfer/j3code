@@ -363,6 +363,9 @@ import {
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
+import { DmBufferTimelineMessages } from "../j3/DmBufferTimelineMessages";
+import { useIsChatMinimizing } from "../j3/archiveAnimation";
+import { useJ3Workspace } from "../j3/j3Store";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -3941,13 +3944,21 @@ export default function ChatView(props: ChatViewProps) {
     ]
       .filter((part) => part !== null)
       .join(" · ") || null;
+  const activeDmBufferCount = useJ3Workspace((state) =>
+    isServerThread && activeThread
+      ? (state.workspace.dmBufferCounts?.find((entry) => entry.threadId === activeThread.id)
+          ?.count ?? 0)
+      : 0,
+  );
+  const isChatMinimizing = useIsChatMinimizing(activeThreadKey);
   // The end of the timeline holds the thread's present and next turns: what it is doing now,
-  // its lifecycle status, guest messages awaiting you, then your queued messages.
+  // its lifecycle status, guest messages awaiting you, buffered notes, then your queued messages.
   const timelineFooter =
     pendingHandoff === null &&
     !hasThreadNow &&
     threadStatusLine === null &&
     pendingGuestMessageCount === 0 &&
+    activeDmBufferCount === 0 &&
     !hasQueuedTurns &&
     missingWorkspace === null ? null : (
       <>
@@ -3973,6 +3984,15 @@ export default function ChatView(props: ChatViewProps) {
             threadRef={scopeThreadRef(activeThread.environmentId, activeThread.id)}
             onImageExpand={onExpandTimelineImageStable}
             onFileOpen={openFileAttachmentStable}
+          />
+        ) : null}
+        {activeDmBufferCount > 0 && isServerThread && activeThread ? (
+          <DmBufferTimelineMessages
+            threadId={activeThread.id}
+            environmentId={activeThread.environmentId}
+            threadRef={activeThreadRef}
+            skills={timelineSkills}
+            markdownCwd={gitCwd ?? undefined}
           />
         ) : null}
         {hasQueuedTurns ? queuedRunsControl : null}
@@ -4162,6 +4182,7 @@ export default function ChatView(props: ChatViewProps) {
         )}
         data-chat-column-maximized-away={rightPanelMaximized ? "true" : "false"}
         data-chat-column
+        data-j3-minimizing={isChatMinimizing ? "true" : undefined}
         style={
           {
             "--chat-header-height": embedded ? "0px" : "var(--workspace-topbar-height)",
