@@ -10,6 +10,7 @@ import {
   type J3OversightStance,
   type J3SiblingPolicy,
   type J3SwarmEffort,
+  type RuntimeMode,
   type ScheduledTask,
   type ThreadId,
   resolveJ3AgentPermissions,
@@ -52,6 +53,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Switch } from "~/components/ui/switch";
 import { useClientSettings } from "~/hooks/useSettings";
+import { useComposerDraftStore } from "~/composerDraftStore";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useThreadShell } from "~/state/entities";
@@ -225,6 +227,14 @@ export function AgentConfigCardBody(props: {
             ? "auto"
             : "propose",
     });
+    // Correlate workspace file/shell permissions with T3's thread execution runtimeMode.
+    const nextRuntimeMode: RuntimeMode =
+      nextPermissions.files === "allow" && nextPermissions.shell === "allow"
+        ? "full-access"
+        : nextPermissions.files === "allow"
+          ? "auto-accept-edits"
+          : "approval-required";
+    useComposerDraftStore.getState().setRuntimeMode(threadRef, nextRuntimeMode);
   };
 
   const toggleAllowedModel = (modelKey: string) => {

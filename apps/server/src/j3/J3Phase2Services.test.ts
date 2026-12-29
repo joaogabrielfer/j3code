@@ -1,8 +1,17 @@
 // oxlint-disable unicorn/require-post-message-target-origin -- channels.postMessage is not Window.postMessage.
+import {
+  DEFAULT_J3_AGENT_PERMISSIONS,
+  DEFAULT_J3_DELEGATION_POLICY,
+  ProjectId,
+  ThreadId,
+  resolveJ3AgentPermissions,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { AgentRegistryService, layer as agentLayer } from "./AgentRegistryService.ts";
 import {
   ChannelOrchestratorService,
@@ -14,10 +23,33 @@ import {
 import { InboxActivityService, layer as inboxLayer } from "./InboxActivityService.ts";
 import { MobileProjectionService, layer as mobileLayer } from "./MobileProjectionService.ts";
 import { layerMemory } from "./persistence/J3Database.ts";
+import { layer as refGraphLayer } from "./RefGraphService.ts";
+import * as RoomService from "./RoomService.ts";
+import { getJ3EffectivePolicy } from "./threadContext.ts";
 
-const baseLayer = Layer.mergeAll(agentLayer, inboxLayer).pipe(Layer.provideMerge(layerMemory));
+const baseLayer = Layer.mergeAll(agentLayer, inboxLayer, refGraphLayer).pipe(
+  Layer.provideMerge(layerMemory),
+);
 const orchLayer = channelLayer.pipe(Layer.provideMerge(baseLayer));
 const testLayer = mobileLayer.pipe(Layer.provideMerge(orchLayer));
+
+const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+  getThreadShell: (threadId: ThreadId) =>
+    Effect.succeed({
+      id: threadId,
+      title: "coder",
+      projectId: ProjectId.make("project:j3-test"),
+      archivedAt: null,
+      deletedAt: null,
+      latestRunId: null,
+      activeRunId: null,
+    } as unknown as OrchestrationV2ThreadShell),
+} as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+const roomServiceLayer = RoomService.layer.pipe(
+  Layer.provideMerge(orchLayer),
+  Layer.provideMerge(threadManagementLayer),
+);
 
 describe("parseChannelMentions", () => {
   it("parses @public pings and @whisper! mentions while ignoring codeblocks and emails", () => {
@@ -257,5 +289,110 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
         expect(reply.resolvedItem.status).toBe("resolved");
         expect(reply.dispatched.wakeAgentIds).toEqual([coder.id]);
       }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect(
+    "persists default permissions and delegation policy and merges them into effective permissions",
+    () =>
+      Effect.gen(function* () {
+        const rooms = yield* RoomService.RoomService;
+
+        const initial = yield* rooms.getDefaultAgentConfig();
+        expect(initial.permissions).toEqual(DEFAULT_J3_AGENT_PERMISSIONS);
+        expect(initial.delegation).toEqual(DEFAULT_J3_DELEGATION_POLICY);
+
+        const permissions = {
+          ...DEFAULT_J3_AGENT_PERMISSIONS,
+          files: "ask" as const,
+          spawnSubagents: "deny" as const,
+          globalMemory: "ask" as const,
+        };
+        const updated = yield* rooms.setDefaultAgentConfig({
+          permissions,
+          delegation: {
+            ...DEFAULT_J3_DELEGATION_POLICY,
+            mode: "subchats",
+            maxParallel: 2,
+            maxDepth: 2,
+            siblingPolicy: "off",
+          },
+        });
+        expect(updated.permissions).toEqual(permissions);
+        expect(updated.delegation.mode).toBe("subchats");
+        expect(updated.delegation.maxParallel).toBe(2);
+        expect(updated.delegation.maxDepth).toBe(2);
+        expect(updated.delegation.siblingPolicy).toBe("off");
+        expect(updated.delegation.permissions).toEqual(permissions);
+
+        const reread = yield* rooms.getDefaultAgentConfig();
+        expect(reread).toEqual(updated);
+        expect(resolveJ3AgentPermissions(undefined, reread.permissions)).toEqual(permissions);
+        expect(
+          resolveJ3AgentPermissions({ mode: "off", siblingPolicy: "off" }, reread.permissions),
+        ).toMatchObject({
+          files: "ask",
+          globalMemory: "ask",
+          spawnSubagents: "deny",
+          siblingThreads: "deny",
+        });
+
+        const { permissions: _omittedPermissions, ...delegationBase } = reread.delegation;
+        const threadPolicyInput = {
+          ...delegationBase,
+          mode: "off" as const,
+          siblingPolicy: "off" as const,
+        };
+        const threadPolicy = yield* rooms.setThreadPolicy(
+          "thread_phase2_policy",
+          threadPolicyInput,
+        );
+        expect(threadPolicy.t3ThreadId).toBe("thread_phase2_policy");
+        expect(getJ3EffectivePolicy("thread_phase2_policy")?.permissions).toMatchObject({
+          files: "ask",
+          globalMemory: "ask",
+          spawnSubagents: "deny",
+          siblingThreads: "deny",
+        });
+
+        const context = RoomService.botContextText(
+          { id: "thread_phase2_policy", name: "coder" },
+          true,
+          "user",
+          threadPolicyInput,
+          reread.permissions,
+        );
+        expect(context).toContain("<permissions>");
+        expect(context).toContain("- Global OptMem (mem_global): ask");
+      }).pipe(Effect.provide(roomServiceLayer)),
+  );
+
+  it.effect("includes subagent rooms and default agent config in the workspace snapshot", () =>
+    Effect.gen(function* () {
+      const agents = yield* AgentRegistryService;
+      const channels = yield* ChannelOrchestratorService;
+      const rooms = yield* RoomService.RoomService;
+
+      const coder = yield* agents.createAgent({ name: "coder", systemPrompt: "Code" });
+      const parent = yield* channels.createChannel({
+        kind: "group",
+        title: "Main Room",
+        agentIds: [coder.id],
+      });
+      const sub = yield* channels.spawnSubchat({
+        parentChannelId: parent.id,
+        title: "Investigate",
+        agentIds: [coder.id],
+      });
+
+      const snapshot = yield* rooms.snapshot();
+      expect(snapshot.rooms.map((room) => room.channel.id)).toEqual([parent.id]);
+      expect(snapshot.subagentRooms?.map((room) => room.channel.id)).toEqual([sub.id]);
+      expect(snapshot.subagentRooms?.[0]?.botIds).toEqual([coder.id]);
+      expect(snapshot.subagentRooms?.[0]?.thinkingBotIds).toEqual([]);
+      expect(snapshot.subagentRooms?.[0]?.unreadCount).toBe(0);
+      expect(snapshot.subagentRooms?.[0]?.mentionCount).toBe(0);
+      expect(snapshot.defaultPermissions).toEqual(DEFAULT_J3_AGENT_PERMISSIONS);
+      expect(snapshot.defaultDelegationPolicy).toEqual(DEFAULT_J3_DELEGATION_POLICY);
+    }).pipe(Effect.provide(roomServiceLayer)),
   );
 });
