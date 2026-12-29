@@ -13,16 +13,66 @@ export type J3PluginId = "artifacts" | "board" | "queue" | "memory" | "xray" | "
 
 /** Each plugin is a right-panel surface of its own, listed beside Browser, Terminal and Files. */
 export const J3_PLUGINS = [
-  { id: "artifacts", label: "Artifacts", shortcut: "N", icon: FileTextIcon, refs: ["art"] },
-  { id: "adr", label: "Decisions", shortcut: "E", icon: ScaleIcon, refs: ["adr"] },
-  { id: "board", label: "Board", shortcut: "O", icon: BlocksIcon, refs: ["board", "node"] },
-  { id: "queue", label: "Queue", shortcut: "Q", icon: ListTodoIcon, refs: ["task"] },
-  { id: "memory", label: "Memory", shortcut: "Y", icon: BrainIcon, refs: ["mem"] },
-  { id: "graphs", label: "Graphs", shortcut: "G", icon: GitBranchIcon, refs: ["flow"] },
-  { id: "xray", label: "X-Ray", shortcut: "X", icon: ScanIcon, refs: ["xray"] },
+  {
+    id: "artifacts",
+    label: "Artifacts",
+    description: "Specs, plans & versioned docs",
+    shortcut: "N",
+    icon: FileTextIcon,
+    refs: ["art"],
+  },
+  {
+    id: "adr",
+    label: "Decisions",
+    description: "Architecture & design records",
+    shortcut: "E",
+    icon: ScaleIcon,
+    refs: ["adr"],
+  },
+  {
+    id: "board",
+    label: "Board",
+    description: "Spatial ideas & node canvas",
+    shortcut: "O",
+    icon: BlocksIcon,
+    refs: ["board", "node"],
+  },
+  {
+    id: "queue",
+    label: "Queue",
+    description: "Tasks & agent handoffs",
+    shortcut: "Q",
+    icon: ListTodoIcon,
+    refs: ["task"],
+  },
+  {
+    id: "memory",
+    label: "Memory",
+    description: "OptMem notes & recall",
+    shortcut: "Y",
+    icon: BrainIcon,
+    refs: ["mem"],
+  },
+  {
+    id: "graphs",
+    label: "Graphs",
+    description: "Routines & pipeline graphs",
+    shortcut: "G",
+    icon: GitBranchIcon,
+    refs: ["flow"],
+  },
+  {
+    id: "xray",
+    label: "X-Ray",
+    description: "Context window & budget",
+    shortcut: "X",
+    icon: ScanIcon,
+    refs: ["xray"],
+  },
 ] as const satisfies ReadonlyArray<{
   readonly id: J3PluginId;
   readonly label: string;
+  readonly description: string;
   readonly shortcut: string;
   readonly icon: typeof FileTextIcon;
   readonly refs: ReadonlyArray<string>;

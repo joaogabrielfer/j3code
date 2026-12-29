@@ -138,6 +138,11 @@ const DEFAULT_BINDINGS = compile([
   },
   {
     shortcut: modShortcut("p"),
+    command: "commandPalette.toggle",
+    whenAst: whenNot(whenIdentifier("terminalFocus")),
+  },
+  {
+    shortcut: modShortcut("p", { altKey: true }),
     command: "filePicker.toggle",
     whenAst: whenNot(whenIdentifier("terminalFocus")),
   },

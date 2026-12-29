@@ -58,16 +58,14 @@ import {
   type Project,
   resolveEnvironmentMachineKind,
   type ScopedProjectRef,
+  ThreadId,
 } from "@t3tools/contracts";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
-  AlarmClockIcon,
   AppWindowIcon,
-  ArchiveIcon,
   ArrowLeftIcon,
   BotIcon,
-  BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
   ChevronRightIcon,
@@ -76,6 +74,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
+  HashIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
@@ -85,10 +84,8 @@ import {
   MonitorIcon,
   PinIcon,
   PinOffIcon,
-  PlugIcon,
   SquarePenIcon,
   TextSearchIcon,
-  UserPlusIcon,
   WorkflowIcon,
 } from "~/classicIcons";
 import { openThreadFind } from "./chat/threadFindStore";
@@ -96,17 +93,12 @@ import { preloadThreadPullRequestsPanel } from "./chat/rightPanelSurfacePreload"
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
 import {
-  readSidebarHistoryShelves,
-  subscribeSidebarHistoryShelves,
-} from "./sidebar/sidebarHistoryShelves";
-import {
   useDeferredValue,
   useEffect,
   useId,
   useReducer,
   useRef,
   useState,
-  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -130,7 +122,7 @@ import {
   copyPromptLink,
   promptLinkRepositoryOf,
 } from "./promptLinks/copyPromptLink";
-import { updateClientSettings, useClientSettings } from "../hooks/useSettings";
+import { useClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { readLocalApi } from "../localApi";
 import { desktopLocalBackendId } from "../connection/desktopLocal";
@@ -146,8 +138,6 @@ import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { useWorkflowEnvironmentIds } from "./workflows/useWorkflowEnvironmentIds";
-import { useStartTriage } from "../hooks/useStartTriage";
-import { pickTriageEnvironment } from "../lib/triageTarget";
 import { useNewProject } from "../hooks/useNewProject";
 import { useSetEnvironmentPinned } from "../hooks/useEnvironmentPin";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
@@ -294,10 +284,11 @@ import { EnvironmentMachineIcon } from "./EnvironmentMachineIcon";
 import { Checkbox } from "./ui/checkbox";
 import { ProjectFilePicker } from "./files/ProjectFilePicker";
 import { openLinkPullRequestDialog } from "./pullRequest/LinkPullRequestDialog";
-import { canShareWithGuestAtom } from "./chat/guestShareAvailability";
-import { openGuestShareDialog } from "./chat/guestShareDialogState";
-import { openUseInAnotherApp } from "./mcp/useInAnotherAppDialogStore";
 import { ProjectContentSearchDialog } from "./search/ProjectContentSearchDialog";
+import { j3Api } from "../j3/j3Api";
+import { runJ3, useJ3Workspace } from "../j3/j3Store";
+import { J3_PLUGINS } from "../j3/plugins/types";
+import { roomName } from "../j3/roomName";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { resolveShortcutCommand, threadJumpIndexFromCommand } from "../keybindings";
 import { CommandDialog, CommandDialogPopup, CommandFooterAction } from "./ui/command";
@@ -537,9 +528,9 @@ function OpenCommandPaletteDialog(props: {
     setHighlightedItemValue(null);
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
-  const boringSidebarEnabled = useClientSettings((settings) =>
-    settings.labsWarningAccepted ? settings.boringSidebarEnabled : null,
-  );
+  const j3Rooms = useJ3Workspace((state) => state.workspace.rooms);
+  const j3SubagentRooms = useJ3Workspace((state) => state.workspace.subagentRooms);
+  const j3Bots = useJ3Workspace((state) => state.workspace.bots);
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -553,7 +544,6 @@ function OpenCommandPaletteDialog(props: {
     label: "project unarchive",
   });
   const { scratchEnvironmentId, scratchWorkspaceRootFor, startScratchThread } = useScratchProject();
-  const startTriage = useStartTriage();
   const lookupRepository = useAtomQueryRunner(sourceControlEnvironment.repository, {
     reportFailure: false,
   });
@@ -606,9 +596,6 @@ function OpenCommandPaletteDialog(props: {
   const workflowsReachable = useWorkflowEnvironmentIds().length > 0;
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
-  );
-  const canShareActiveThreadWithGuest = useAtomValue(
-    canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
   );
   const activeThreadReferenceCopyTarget = useActiveCopyReferenceTarget({
     panelRef: referencePanelRef,
@@ -947,20 +934,6 @@ function OpenCommandPaletteDialog(props: {
     activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
   const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
   const scratchTargetEnvironmentId = scratchEnvironmentId(currentProjectEnvironmentId);
-  const supportsTriage = (environmentId: EnvironmentId | null) =>
-    environments.find((environment) => environment.environmentId === environmentId)?.serverConfig
-      ?.environment.capabilities.triage === true;
-  const triageEnvironmentId = pickTriageEnvironment({
-    onScreen: currentProjectEnvironmentId,
-    primary: primaryEnvironmentId,
-    connected: environments
-      .filter((environment) => environment.connection.phase === "connected")
-      .map((environment) => environment.environmentId),
-    supportsTriage,
-  });
-  const canTriage =
-    useAtomValue(serverEnvironment.prepareTriage.permissionAtom(triageEnvironmentId)) &&
-    supportsTriage(triageEnvironmentId);
   const currentProject = resolveCommandPaletteProject(
     projectByKey,
     currentProjectEnvironmentId,
@@ -1575,11 +1548,15 @@ function OpenCommandPaletteDialog(props: {
     if (defaultOption) startNewProject(defaultOption.environmentId, null);
   };
 
-  const historyShelves = useSyncExternalStore(
-    subscribeSidebarHistoryShelves,
-    readSidebarHistoryShelves,
-  );
   const actionItems: Array<CommandPaletteActionItem | CommandPaletteSubmenuItem> = [];
+  const activeRoomMatch = pathname.match(/^\/rooms\/([^/]+)/);
+  const activeRoomId = activeRoomMatch?.[1] ? decodeURIComponent(activeRoomMatch[1]) : null;
+  const activeJ3PanelRef =
+    activeThread !== null
+      ? scopeThreadRef(activeThread.environmentId, activeThread.id)
+      : activeRoomId !== null && primaryEnvironmentId !== null
+        ? { environmentId: primaryEnvironmentId, threadId: ThreadId.make(`room:${activeRoomId}`) }
+        : null;
 
   if (projects.length > 0) {
     const activeProjectTitle =
@@ -1591,16 +1568,16 @@ function OpenCommandPaletteDialog(props: {
       actionItems.push({
         kind: "action",
         value: "action:new-thread",
-        searchTerms: ["new thread", "chat", "create", "draft"],
+        searchTerms: ["new chat", "new thread", "chat", "create", "draft"],
         title: (
           <T>
-            New thread in{" "}
+            New chat in{" "}
             <span className="font-semibold">
               <Var>{activeProjectTitle}</Var>
             </span>
           </T>
         ),
-        searchTitle: gt`New thread in ${{ project: activeProjectTitle }}`,
+        searchTitle: gt`New chat in ${{ project: activeProjectTitle }}`,
         icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
         shortcutCommand: "chat.newLocal",
         run: async () => {
@@ -1617,8 +1594,8 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "submenu",
       value: "action:new-thread-in",
-      searchTerms: ["new thread", "project", "pick", "choose", "select"],
-      title: gt`New thread in...`,
+      searchTerms: ["new chat", "new thread", "project", "pick", "choose", "select"],
+      title: gt`New chat in...`,
       icon: <SquarePenIcon className={ITEM_ICON_CLASS} />,
       addonIcon: <SquarePenIcon className={ADDON_ICON_CLASS} />,
       groups: [{ value: NEW_THREAD_IN_GROUP, label: gt`Projects`, items: projectThreadItems }],
@@ -1629,24 +1606,93 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "action:new-thread-without-project",
-      searchTerms: ["new thread", "no project", "without project", "none", "chat"],
-      title: gt`New thread without a project`,
+      searchTerms: ["new scratch chat", "scratch", "new chat", "quick chat", "chat"],
+      title: gt`New scratch chat`,
       icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "chat.newWithoutProject",
       run: () => startScratchThread(scratchTargetEnvironmentId),
     });
   }
 
-  if (triageEnvironmentId !== null && canTriage) {
+  actionItems.push({
+    kind: "action",
+    value: "action:j3-new-room",
+    searchTerms: ["new room", "create room", "group chat", "channel", "bots"],
+    title: gt`New room`,
+    description: gt`Start a multi-agent group chat`,
+    icon: <HashIcon className={ITEM_ICON_CLASS} />,
+    run: async () => {
+      const created = await runJ3(gt`Could not create room`, () =>
+        j3Api.createChannel({ kind: "group", title: gt`New room`, agentIds: [] }),
+      );
+      if (created) {
+        await navigate({ to: "/rooms/$channelId", params: { channelId: created.id } });
+      }
+    },
+  });
+
+  if (activeJ3PanelRef !== null) {
+    for (const plugin of J3_PLUGINS) {
+      const PluginIcon = plugin.icon;
+      actionItems.push({
+        kind: "action",
+        value: `action:j3-plugin:${plugin.id}`,
+        searchTerms: [
+          plugin.label.toLowerCase(),
+          plugin.description.toLowerCase(),
+          "open",
+          "panel",
+          "plugin",
+          ...plugin.refs,
+        ],
+        title: gt`Open ${{ plugin: plugin.label }}`,
+        description: plugin.description,
+        icon: <PluginIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          useRightPanelStore.getState().openJ3Plugin(activeJ3PanelRef, plugin.id);
+        },
+      });
+    }
+  }
+
+  for (const room of [...j3Rooms, ...(j3SubagentRooms ?? [])]) {
+    const label = roomName(room.channel.title);
     actionItems.push({
       kind: "action",
-      value: "action:triage",
-      searchTerms: ["triage", "bug", "issue", "report", "broken", "debug", "help", "support"],
-      title: gt`Triage an issue`,
-      description: gt`An agent investigates a T3 Code problem and helps file an issue`,
-      icon: <BugIcon className={ITEM_ICON_CLASS} />,
-      run: () => startTriage(triageEnvironmentId),
+      value: `j3:room:${room.channel.id}`,
+      searchTerms: [label, `#${label}`, "room", "group", "channel", room.channel.kind],
+      title: `#${label}`,
+      description:
+        room.channel.kind === "subagent"
+          ? gt`Subagent room`
+          : gt`Room · ${{ count: room.botIds.length }} agents`,
+      icon: <HashIcon className={ITEM_ICON_CLASS} />,
+      secondary: room.channel.kind === "subagent",
+      run: async () => {
+        await navigate({ to: "/rooms/$channelId", params: { channelId: room.channel.id } });
+      },
     });
+  }
+
+  if (primaryEnvironmentId !== null) {
+    for (const bot of j3Bots) {
+      actionItems.push({
+        kind: "action",
+        value: `j3:bot:${bot.id}`,
+        searchTerms: [bot.name, `@${bot.name}`, "bot", "agent", "dm"],
+        title: `@${bot.name}`,
+        description: gt`Persistent agent`,
+        icon: <BotIcon className={ITEM_ICON_CLASS} />,
+        run: async () => {
+          await navigate({
+            to: "/$environmentId/$threadId",
+            params: buildThreadRouteParams(
+              scopeThreadRef(primaryEnvironmentId, ThreadId.make(bot.id)),
+            ),
+          });
+        },
+      });
+    }
   }
 
   const desktopBridge = window.desktopBridge;
@@ -1691,7 +1737,7 @@ function OpenCommandPaletteDialog(props: {
     actionItems.push({
       kind: "action",
       value: "find-current-thread",
-      title: gt`Find in current thread`,
+      title: gt`Find in current chat`,
       searchTerms: ["find", "search", "messages", "plans"],
       icon: <TextSearchIcon className={ITEM_ICON_CLASS} />,
       shortcutCommand: "chat.find",
@@ -1849,20 +1895,6 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  if (activeThread !== null && canShareActiveThreadWithGuest) {
-    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
-    actionItems.push({
-      kind: "action",
-      value: "action:share-thread-with-guest",
-      searchTerms: ["share", "guest", "invite", "link", "teammate"],
-      title: gt`Share with guest`,
-      icon: <UserPlusIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        openGuestShareDialog(threadRef);
-      },
-    });
-  }
-
   if (activeThread !== null) {
     const thread = activeThread;
     actionItems.push({
@@ -1993,22 +2025,6 @@ function OpenCommandPaletteDialog(props: {
 
   actionItems.push(themeEditorItem);
 
-  if (boringSidebarEnabled !== null) {
-    actionItems.push({
-      kind: "action",
-      value: "action:toggle-boring-sidebar",
-      title: boringSidebarEnabled ? gt`Turn off boring sidebar` : gt`Turn on boring sidebar`,
-      searchTerms: [
-        "toggle boring sidebar",
-        "group by project",
-        "project folders",
-        gt`Boring sidebar (group by project)`,
-      ],
-      icon: <FolderIcon className={ITEM_ICON_CLASS} />,
-      run: () => updateClientSettings({ boringSidebarEnabled: !boringSidebarEnabled }),
-    });
-  }
-
   if (environments.some((environment) => environment.serverConfig !== null)) {
     actionItems.push({
       kind: "action",
@@ -2054,34 +2070,6 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
-  actionItems.push({
-    kind: "action",
-    value: "action:use-in-another-app",
-    searchTerms: [
-      "mcp",
-      "connector",
-      "another app",
-      "poke",
-      "claude",
-      "chatgpt",
-      "grok",
-      "muse",
-      "instinct",
-      "openclaw",
-      "hermes",
-    ],
-    title: gt`Use T3 Code in another app (MCP)`,
-    icon: <PlugIcon className={ITEM_ICON_CLASS} />,
-    run: async () => {
-      openUseInAnotherApp(
-        currentProjectEnvironmentId ??
-          (paletteRouteTarget?.kind === "server"
-            ? paletteRouteTarget.threadRef.environmentId
-            : null),
-      );
-    },
-  });
-
   if (workflowsReachable) {
     actionItems.push({
       kind: "action",
@@ -2106,29 +2094,6 @@ function OpenCommandPaletteDialog(props: {
       await navigate({ to: "/usage" });
     },
   });
-
-  // The sidebar's Snoozed and Settled sections, while they have threads.
-  const revealHistoryShelf = historyShelves.reveal;
-  if (revealHistoryShelf && historyShelves.snoozed > 0) {
-    actionItems.push({
-      kind: "action",
-      value: "action:sidebar-snoozed",
-      searchTerms: ["snoozed", "snooze", "later", "sidebar", "threads"],
-      title: gt`Show snoozed threads`,
-      icon: <AlarmClockIcon className={ITEM_ICON_CLASS} />,
-      run: async () => revealHistoryShelf("snoozed"),
-    });
-  }
-  if (revealHistoryShelf && historyShelves.settled > 0) {
-    actionItems.push({
-      kind: "action",
-      value: "action:sidebar-settled",
-      searchTerms: ["settled", "done", "history", "archive", "sidebar", "threads"],
-      title: gt`Show settled threads`,
-      icon: <ArchiveIcon className={ITEM_ICON_CLASS} />,
-      run: async () => revealHistoryShelf("settled"),
-    });
-  }
 
   for (const direction of [1, -1] as const) {
     const title =

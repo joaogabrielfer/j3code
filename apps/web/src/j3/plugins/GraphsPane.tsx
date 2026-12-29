@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
 import type { J3Graph, J3GraphNode, J3GraphNodeRunState, J3GraphRun } from "@t3tools/contracts";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   CalendarClockIcon,
   CheckIcon,
@@ -144,6 +144,14 @@ export function GraphsPane(props: J3PaneProps & { readonly agentId: string | nul
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [panning, setPanning] = useState(false);
+  const pan = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
 
   const graphsQuery = useJ3Query("graphs:all", () => j3Api.listGraphs(), {
     visible: props.visible,
@@ -350,7 +358,47 @@ export function GraphsPane(props: J3PaneProps & { readonly agentId: string | nul
           </div>
 
           {activeGraph ? (
-            <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5 py-3">
+            <div
+              className={cn(
+                "flex min-h-0 flex-1 flex-col overflow-auto px-3.5 py-3",
+                panning && "cursor-grabbing select-none",
+              )}
+              onMouseDown={(event) => {
+                if (event.button === 1) event.preventDefault();
+              }}
+              onAuxClick={(event) => {
+                if (event.button === 1) event.preventDefault();
+              }}
+              onPointerDown={(event) => {
+                if (event.button !== 1) return;
+                event.preventDefault();
+                event.currentTarget.setPointerCapture(event.pointerId);
+                pan.current = {
+                  pointerId: event.pointerId,
+                  startX: event.clientX,
+                  startY: event.clientY,
+                  scrollLeft: event.currentTarget.scrollLeft,
+                  scrollTop: event.currentTarget.scrollTop,
+                };
+                setPanning(true);
+              }}
+              onPointerMove={(event) => {
+                const active = pan.current;
+                if (!active || active.pointerId !== event.pointerId) return;
+                event.currentTarget.scrollLeft =
+                  active.scrollLeft - (event.clientX - active.startX);
+                event.currentTarget.scrollTop = active.scrollTop - (event.clientY - active.startY);
+              }}
+              onPointerUp={(event) => {
+                if (pan.current?.pointerId !== event.pointerId) return;
+                pan.current = null;
+                setPanning(false);
+              }}
+              onPointerCancel={() => {
+                pan.current = null;
+                setPanning(false);
+              }}
+            >
               {/* Active graph header */}
               <div className="mb-3 flex items-start justify-between gap-3">
                 <div className="min-w-0">

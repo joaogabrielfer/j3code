@@ -89,11 +89,33 @@ const toOpError = (prefix: string) => (cause: unknown) =>
   });
 
 const NODE_WIDTH = 208;
+const WIDE_NODE_WIDTH = 264;
 const NODE_HEIGHT = 56;
-const HORIZONTAL_GAP = 36;
-const VERTICAL_GAP = 32;
-/** Two columns fit the side panel at its usual width. */
+const HORIZONTAL_GAP = 56;
+const VERTICAL_GAP = 64;
+const NOTE_GAP = 28;
+/** Two columns for edge-less boards; layered graphs place each rank on one centered row. */
 const COLUMNS = 2;
+
+function estimateNodeDimensions(node: J3BoardNode): {
+  readonly width: number;
+  readonly height: number;
+} {
+  const width = node.label.length > 52 ? WIDE_NODE_WIDTH : NODE_WIDTH;
+  const charsPerLine = Math.max(16, Math.floor((width - 56) / 7.8));
+  let lines = 0;
+  for (const segment of node.label.split("\n")) {
+    lines += Math.max(1, Math.ceil(segment.length / charsPerLine));
+  }
+  const statusHeight = node.status ? 16 : 0;
+  if (lines <= 1 && statusHeight === 0) {
+    return { width, height: NODE_HEIGHT };
+  }
+  return {
+    width,
+    height: Math.max(NODE_HEIGHT, 24 + lines * 20 + statusHeight),
+  };
+}
 
 const seedFrom = (input: string): number => {
   let hash = 2166136261;
@@ -224,66 +246,124 @@ const compileLayoutForBoard = (
     }
   }
 
+  const dimensionsById = new Map<string, { readonly width: number; readonly height: number }>();
+  for (const node of nodes) {
+    dimensionsById.set(node.id, estimateNodeDimensions(node));
+  }
+
+  const connectedIds = new Set<string>();
+  for (const edge of edges) {
+    if (!nodeById.has(edge.fromNodeId) || !nodeById.has(edge.toNodeId)) continue;
+    if (edge.fromNodeId === edge.toNodeId) continue;
+    connectedIds.add(edge.fromNodeId);
+    connectedIds.add(edge.toNodeId);
+  }
+
   const layoutById = new Map<string, J3BoardLayoutNode>();
-  const layerKeys = [...layers.keys()].sort((a, b) => a - b);
-  // Compute deterministic auto-grid slots for ALL nodes first (including pinned ones),
-  // then override pinned nodes' coordinates in place so dragging/pinning one node never
-  // shifts or reflows any sibling node.
   const addedAt = new Map(nodes.map((node, index) => [node.id, index]));
-  let firstRow = 0;
-  for (const layerIndex of layerKeys) {
-    const layerIds = (layers.get(layerIndex) ?? []).toSorted(
+  const hasEdges = connectedIds.size > 0;
+
+  if (!hasEdges) {
+    // Edge-less boards stay a clean 2-column grid with per-row height accumulation.
+    const ordered = [...sortedNodeIds].toSorted(
       (a, b) => (addedAt.get(a) ?? 0) - (addedAt.get(b) ?? 0),
     );
-    if (layerIds.length === 0) continue;
-
-    // Order each layer with children immediately after their parent group when possible.
-    const remaining = new Set(layerIds);
-    const ordered: Array<string> = [];
-    for (const id of layerIds) {
-      if (!remaining.has(id)) continue;
-      remaining.delete(id);
-      ordered.push(id);
-      const children = layerIds
-        .filter((candidate) => {
-          if (!remaining.has(candidate)) return false;
-          const candidateNode = nodeById.get(candidate);
-          return candidateNode?.parentGroupId === id;
-        })
-        .sort();
-      for (const child of children) {
-        remaining.delete(child);
-        ordered.push(child);
-      }
-    }
-
-    let slot = 0;
-    for (const id of ordered) {
-      const node = nodeById.get(id);
-      if (!node) continue;
-      const pin = pinnedById.get(id);
-      if (pin) {
+    let cursorY = 0;
+    for (let rowStart = 0; rowStart < ordered.length; rowStart += COLUMNS) {
+      const rowIds = ordered.slice(rowStart, rowStart + COLUMNS);
+      let cursorX = 0;
+      let rowHeight = NODE_HEIGHT;
+      for (const id of rowIds) {
+        const node = nodeById.get(id);
+        if (!node) continue;
+        const dims = dimensionsById.get(id) ?? { width: NODE_WIDTH, height: NODE_HEIGHT };
+        const pin = pinnedById.get(id);
         layoutById.set(id, {
           node,
-          x: pin.x,
-          y: pin.y,
-          width: NODE_WIDTH,
-          height: NODE_HEIGHT,
-          isPinned: true,
+          x: pin ? pin.x : cursorX,
+          y: pin ? pin.y : cursorY,
+          width: dims.width,
+          height: dims.height,
+          isPinned: Boolean(pin),
         });
-      } else {
+        cursorX += dims.width + HORIZONTAL_GAP;
+        if (dims.height > rowHeight) rowHeight = dims.height;
+      }
+      cursorY += rowHeight + NOTE_GAP;
+    }
+  } else {
+    // Connected nodes get centered Sugiyama topological rows; isolated note/group cards
+    // sit in a tidy side column so they never collide with the diagram's top layer.
+    const connectedLayers = new Map<number, Array<string>>();
+    const isolatedIds: Array<string> = [];
+    for (const id of sortedNodeIds) {
+      if (!connectedIds.has(id)) {
+        isolatedIds.push(id);
+        continue;
+      }
+      const layer = rank.get(id) ?? 0;
+      const list = connectedLayers.get(layer);
+      if (list) list.push(id);
+      else connectedLayers.set(layer, [id]);
+    }
+    isolatedIds.sort((a, b) => (addedAt.get(a) ?? 0) - (addedAt.get(b) ?? 0));
+
+    const layerKeys = [...connectedLayers.keys()].sort((a, b) => a - b);
+    const orderedRows = layerKeys.map((layerIndex) => {
+      const ids = (connectedLayers.get(layerIndex) ?? []).toSorted(
+        (a, b) => (addedAt.get(a) ?? 0) - (addedAt.get(b) ?? 0),
+      );
+      const totalWidth =
+        ids.reduce((acc, id) => acc + (dimensionsById.get(id)?.width ?? NODE_WIDTH), 0) +
+        Math.max(0, ids.length - 1) * HORIZONTAL_GAP;
+      const rowHeight = ids.reduce(
+        (acc, id) => Math.max(acc, dimensionsById.get(id)?.height ?? NODE_HEIGHT),
+        NODE_HEIGHT,
+      );
+      return { ids, totalWidth, rowHeight };
+    });
+
+    const maxRowWidth = orderedRows.reduce((acc, row) => Math.max(acc, row.totalWidth), NODE_WIDTH);
+    let cursorY = 0;
+    for (const row of orderedRows) {
+      let cursorX = Math.round((maxRowWidth - row.totalWidth) / 2);
+      for (const id of row.ids) {
+        const node = nodeById.get(id);
+        if (!node) continue;
+        const dims = dimensionsById.get(id) ?? { width: NODE_WIDTH, height: NODE_HEIGHT };
+        const pin = pinnedById.get(id);
         layoutById.set(id, {
           node,
-          x: (slot % COLUMNS) * (NODE_WIDTH + HORIZONTAL_GAP),
-          y: (firstRow + Math.floor(slot / COLUMNS)) * (NODE_HEIGHT + VERTICAL_GAP),
-          width: NODE_WIDTH,
-          height: NODE_HEIGHT,
-          isPinned: false,
+          x: pin ? pin.x : cursorX,
+          y: pin ? pin.y : cursorY,
+          width: dims.width,
+          height: dims.height,
+          isPinned: Boolean(pin),
         });
+        cursorX += dims.width + HORIZONTAL_GAP;
       }
-      slot += 1;
+      cursorY += row.rowHeight + VERTICAL_GAP;
     }
-    firstRow += Math.ceil(slot / COLUMNS);
+
+    if (isolatedIds.length > 0) {
+      const notesX = maxRowWidth + HORIZONTAL_GAP;
+      let notesY = 0;
+      for (const id of isolatedIds) {
+        const node = nodeById.get(id);
+        if (!node) continue;
+        const dims = dimensionsById.get(id) ?? { width: NODE_WIDTH, height: NODE_HEIGHT };
+        const pin = pinnedById.get(id);
+        layoutById.set(id, {
+          node,
+          x: pin ? pin.x : notesX,
+          y: pin ? pin.y : notesY,
+          width: dims.width,
+          height: dims.height,
+          isPinned: Boolean(pin),
+        });
+        notesY += dims.height + NOTE_GAP;
+      }
+    }
   }
 
   const layoutNodes: Array<J3BoardLayoutNode> = [];

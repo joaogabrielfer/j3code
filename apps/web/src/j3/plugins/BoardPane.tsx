@@ -40,6 +40,50 @@ const MIN_WIDTH = 168;
 const MIN_HEIGHT = 56;
 const DRAG_THRESHOLD = 3;
 
+/** Quadratic curve between two boxes, gently bowed when bypassing intermediate nodes or pairing. */
+function edgeGeometry(
+  from: PlacedNode,
+  to: PlacedNode,
+  allNodes: ReadonlyArray<PlacedNode>,
+  hasReverse: boolean,
+) {
+  const start = edgePoint(from, to);
+  const end = edgePoint(to, from);
+  const mx = (start.x + end.x) / 2;
+  const my = (start.y + end.y) / 2;
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const len = Math.hypot(dx, dy) || 1;
+  // Normal unit vector perpendicular to the chord.
+  const nx = -dy / len;
+  const ny = dx / len;
+
+  // Bow outward if another node intersects the straight chord, or if a reverse edge exists.
+  const crossesOther = allNodes.some((other) => {
+    if (other.node.id === from.node.id || other.node.id === to.node.id) return false;
+    const cx = other.x + other.width / 2;
+    const cy = other.y + other.height / 2;
+    const t = ((cx - start.x) * dx + (cy - start.y) * dy) / (len * len);
+    if (t <= 0.08 || t >= 0.92) return false;
+    const px = start.x + t * dx;
+    const py = start.y + t * dy;
+    return (
+      px >= other.x - 10 &&
+      px <= other.x + other.width + 10 &&
+      py >= other.y - 10 &&
+      py <= other.y + other.height + 10
+    );
+  });
+
+  const bend = hasReverse ? 28 : crossesOther ? (start.x <= end.x ? -52 : 52) : 0;
+  const cx = mx + nx * bend;
+  const cy = my + ny * bend;
+  // Point at t = 0.5 on quadratic Bezier: 0.25*start + 0.5*ctrl + 0.25*end.
+  const labelX = 0.25 * start.x + 0.5 * cx + 0.25 * end.x;
+  const labelY = 0.25 * start.y + 0.5 * cy + 0.25 * end.y;
+  return { start, end, cx, cy, labelX, labelY, curved: bend !== 0 };
+}
+
 type PlacedNode = J3BoardLayoutNode;
 
 /** Where the line between two boxes' centers leaves the first one. */
@@ -63,12 +107,20 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
   const [connectFrom, setConnectFrom] = useState<string | null>(null);
   const [moved, setMoved] = useState<{ id: string; x: number; y: number } | null>(null);
   const [localPins, setLocalPins] = useState<Record<string, { x: number; y: number }>>({});
+  const [panning, setPanning] = useState(false);
   const drag = useRef<{ id: string; startX: number; startY: number; x: number; y: number } | null>(
     null,
   );
+  const pan = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    scrollLeft: number;
+    scrollTop: number;
+  } | null>(null);
   const arrowId = useId();
   const { data, error, loading, reload } = useJ3Query(
-    boardId,
+    `board:${boardId}`,
     () => j3Api.getBoardLayout(boardId),
     { visible },
   );
@@ -120,8 +172,8 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
     const start = drag.current;
     drag.current = null;
     if (start === null) return;
-    const x = start.x + event.clientX - start.startX;
-    const y = start.y + event.clientY - start.startY;
+    const x = Math.max(0, Math.round(start.x + event.clientX - start.startX));
+    const y = Math.max(0, Math.round(start.y + event.clientY - start.startY));
     if (moved === null) {
       if (connectFrom !== null && connectFrom !== node.node.id) {
         const fromNodeId = connectFrom;
@@ -153,9 +205,46 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
       <div
-        className="scrollbar-gutter-both min-h-0 flex-1 overflow-auto"
+        className={cn(
+          "scrollbar-gutter-both min-h-0 flex-1 overflow-auto",
+          panning && "cursor-grabbing select-none",
+        )}
         onKeyDown={(event) => {
           if (event.key === "Escape") setConnectFrom(null);
+        }}
+        onMouseDown={(event) => {
+          if (event.button === 1) event.preventDefault();
+        }}
+        onAuxClick={(event) => {
+          if (event.button === 1) event.preventDefault();
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 1) return;
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          pan.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            scrollLeft: event.currentTarget.scrollLeft,
+            scrollTop: event.currentTarget.scrollTop,
+          };
+          setPanning(true);
+        }}
+        onPointerMove={(event) => {
+          const active = pan.current;
+          if (!active || active.pointerId !== event.pointerId) return;
+          event.currentTarget.scrollLeft = active.scrollLeft - (event.clientX - active.startX);
+          event.currentTarget.scrollTop = active.scrollTop - (event.clientY - active.startY);
+        }}
+        onPointerUp={(event) => {
+          if (pan.current?.pointerId !== event.pointerId) return;
+          pan.current = null;
+          setPanning(false);
+        }}
+        onPointerCancel={() => {
+          pan.current = null;
+          setPanning(false);
         }}
       >
         {error ? (
@@ -191,22 +280,48 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
                 const from = byId.get(edge.fromNodeId);
                 const to = byId.get(edge.toNodeId);
                 if (!from || !to) return null;
-                const start = edgePoint(from, to);
-                const end = edgePoint(to, from);
+                const hasReverse = data.edges.some(
+                  (other) =>
+                    other.fromNodeId === edge.toNodeId && other.toNodeId === edge.fromNodeId,
+                );
+                const geom = edgeGeometry(from, to, nodes, hasReverse);
+                const d = geom.curved
+                  ? `M ${geom.start.x - left} ${geom.start.y - top} Q ${geom.cx - left} ${geom.cy - top} ${geom.end.x - left} ${geom.end.y - top}`
+                  : `M ${geom.start.x - left} ${geom.start.y - top} L ${geom.end.x - left} ${geom.end.y - top}`;
                 return (
-                  <line
+                  <path
                     key={edge.id}
-                    x1={start.x - left}
-                    y1={start.y - top}
-                    x2={end.x - left}
-                    y2={end.y - top}
+                    d={d}
+                    fill="none"
                     stroke="currentColor"
-                    strokeWidth={1.25}
+                    strokeWidth={1.35}
                     markerEnd={`url(#${arrowId})`}
                   />
                 );
               })}
             </svg>
+            {data?.edges.map((edge) => {
+              if (!edge.label?.trim()) return null;
+              const from = byId.get(edge.fromNodeId);
+              const to = byId.get(edge.toNodeId);
+              if (!from || !to) return null;
+              const hasReverse = data.edges.some(
+                (other) => other.fromNodeId === edge.toNodeId && other.toNodeId === edge.fromNodeId,
+              );
+              const geom = edgeGeometry(from, to, nodes, hasReverse);
+              return (
+                <span
+                  key={`label:${edge.id}`}
+                  className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-md border border-border/60 bg-background/95 px-1.5 py-0.5 text-2xs font-medium text-foreground/85 shadow-xs whitespace-nowrap"
+                  style={{
+                    left: geom.labelX - left,
+                    top: geom.labelY - top,
+                  }}
+                >
+                  {edge.label}
+                </span>
+              );
+            })}
             {nodes.map((item) => {
               const { node } = item;
               const meta = KINDS.find((entry) => entry.id === node.kind) ?? KINDS[0];
@@ -244,7 +359,11 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
                     const dx = event.clientX - start.startX;
                     const dy = event.clientY - start.startY;
                     if (moved === null && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
-                    setMoved({ id: node.id, x: start.x + dx, y: start.y + dy });
+                    setMoved({
+                      id: node.id,
+                      x: Math.max(0, start.x + dx),
+                      y: Math.max(0, start.y + dy),
+                    });
                   }}
                   onPointerUp={(event) => endDrag(event, item)}
                   onPointerCancel={() => {

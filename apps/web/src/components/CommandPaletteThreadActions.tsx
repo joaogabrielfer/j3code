@@ -59,21 +59,22 @@ const ICONS: Record<string, LucideIcon> = {
   trash: Trash2Icon,
 };
 
-// The palette has its own rows for these, and no inline title editor for rename.
+// The palette has its own rows for these, no inline rename, and J3 omits snooze/settle.
 const SKIPPED: ReadonlySet<ThreadActionMenuId> = new Set([
   "rename",
   "project-settings",
   "copy-thread",
+  "settle",
+  "unsettle",
+  "snooze",
+  "unsnooze",
 ]);
 
-// Palette rows stand on their own, so these say what they act on. The thread's own menu need not.
+// Palette rows stand on their own, so these say what they act on. The chat's own menu need not.
 const TITLES: Partial<Record<ThreadActionMenuId, string | Msg>> = {
-  pin: msg("Pin thread"),
-  unpin: msg("Unpin thread"),
-  settle: msg("Settle thread"),
-  unsettle: msg("Un-settle thread"),
-  unsnooze: msg("Wake thread"),
-  archive: msg("Archive thread"),
+  pin: msg("Pin chat"),
+  unpin: msg("Unpin chat"),
+  archive: msg("Archive chat"),
 };
 
 // Submenus that only shorten the thread menu. The palette lists what they hold.
