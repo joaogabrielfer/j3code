@@ -497,6 +497,8 @@ const T3_MCP_TOOL_DEFINITIONS = {
   artifact_read: tool(["Read", "Reading", "Read", "artifacts"], "artifact"),
   artifact_create: tool(["Create", "Creating", "Created", "an artifact"], "artifact"),
   artifact_patch: tool(["Update", "Updating", "Updated", "an artifact"], "artifact"),
+  artifact_export: tool(["Export", "Exporting", "Exported", "an artifact"], "artifact"),
+  artifact_history: tool(["Read", "Reading", "Read", "artifact history"], "artifact"),
   board_read: tool(["Read", "Reading", "Read", "the board"], "board"),
   board_edit: tool(["Edit", "Editing", "Edited", "the board"], "board"),
   queue_list: tool(["List", "Listing", "Listed", "queue tasks"], "task-queue"),
