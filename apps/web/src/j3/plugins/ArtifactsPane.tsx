@@ -1,6 +1,6 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
 import type { J3Artifact, J3ArtifactKind, J3ArtifactRevision } from "@t3tools/contracts";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import {
   ArrowLeftIcon,
@@ -8,9 +8,7 @@ import {
   CheckIcon,
   ChevronDownIcon,
   Code2Icon,
-  Columns2Icon,
   DownloadIcon,
-  EyeIcon,
   FileDiffIcon,
   FileTextIcon,
   GlobeIcon,
@@ -34,15 +32,20 @@ import {
 } from "~/components/ui/menu";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { toastManager } from "~/components/ui/toast";
+import { useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
-import { wrapSandboxedHtml } from "../InlineStructuredCard";
+import {
+  detectHostColorScheme,
+  readHostThemeVars,
+  wrapSandboxedHtml,
+} from "../InlineStructuredCard";
 import { j3Api } from "../j3Api";
 import { errorText, runJ3 } from "../j3Store";
 import { useJ3Query } from "../useJ3Query";
 import type { J3PaneProps } from "./J3PluginSurface";
 import { PANE_ROW_CLASS, PaneBody, PaneEmpty, PaneHeader, RowActions } from "./PaneParts";
 
-type ArtifactViewMode = "preview" | "split" | "edit";
+type ArtifactViewMode = "preview" | "edit";
 
 const refOf = (artifact: Pick<J3Artifact, "kind" | "slug">) =>
   `${artifact.kind === "adr" ? "adr" : "art"}:${artifact.slug}`;
@@ -217,13 +220,7 @@ export function ArtifactsPane(
         slug={currentSlug}
         channelId={channelId}
         visible={visible}
-        initialViewMode={
-          drafting?.slug === currentSlug
-            ? drafting.kind === "html" || drafting.kind === "design"
-              ? "split"
-              : "edit"
-            : "preview"
-        }
+        initialViewMode={drafting?.slug === currentSlug ? "edit" : "preview"}
         onBack={() => {
           setDrafting(null);
           props.onBack();
@@ -363,22 +360,76 @@ async function park(channelId: string, refUri: string) {
   if (parked) toastManager.add({ type: "success", title: "Parked on the shelf" });
 }
 
+function buildArtifactBridgeScript(meta: {
+  readonly id: string;
+  readonly slug: string;
+  readonly title: string;
+  readonly version: number;
+}): string {
+  const safeMeta = JSON.stringify(meta).replace(/</g, "\\u003c");
+  return `<script>
+(() => {
+  const pending = new Map();
+  let seq = 0;
+  const applyTheme = (vars, colorScheme) => {
+    const style = document.documentElement.style;
+    if (colorScheme === "dark" || colorScheme === "light") {
+      style.colorScheme = colorScheme;
+    }
+    if (vars && typeof vars === "object") {
+      for (const [key, value] of Object.entries(vars)) {
+        if (typeof key === "string" && key.startsWith("--") && typeof value === "string") {
+          style.setProperty(key, value);
+        }
+      }
+    }
+  };
+  window.addEventListener("message", (event) => {
+    const data = event.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type === "j3:theme") {
+      applyTheme(data.vars, data.colorScheme);
+      return;
+    }
+    if (data.type === "j3:state:response" && typeof data.requestId === "string") {
+      const entry = pending.get(data.requestId);
+      if (!entry) return;
+      pending.delete(data.requestId);
+      if (data.ok) entry.resolve(data.state);
+      else entry.reject(new Error(typeof data.error === "string" ? data.error : "State request failed"));
+    }
+  });
+  const request = (action, payload) => new Promise((resolve, reject) => {
+    const requestId = "r" + (++seq);
+    pending.set(requestId, { resolve, reject });
+    try {
+      window.parent.postMessage({ type: "j3:state:request", requestId, action, payload }, "*");
+    } catch (err) {
+      pending.delete(requestId);
+      reject(err);
+    }
+  });
+  window.j3 = {
+    ...(window.j3 || {}),
+    artifact: ${safeMeta},
+    state: {
+      get: () => request("get"),
+      set: (patch) => request("set", patch),
+      submit: (payload) => request("submit", payload),
+    },
+  };
+})();
+</script>`;
+}
+
 function ArtifactPreviewSurface(props: {
   readonly kind: J3ArtifactKind;
-  readonly title: string;
   readonly content: string;
   readonly onOpenRef: (refUri: string) => void;
   readonly onStartEdit?: (() => void) | undefined;
 }) {
   if (props.content.trim() === "") {
-    if (!props.onStartEdit) {
-      return (
-        <div className="flex h-full min-h-40 items-center justify-center rounded-lg border border-dashed border-border bg-muted/20 p-4 text-xs text-muted-foreground">
-          Preview updates as you write.
-        </div>
-      );
-    }
-    return (
+    return props.onStartEdit ? (
       <button
         type="button"
         onClick={props.onStartEdit}
@@ -386,19 +437,8 @@ function ArtifactPreviewSurface(props: {
       >
         Empty. Click to write.
       </button>
-    );
-  }
-
-  if (props.kind === "html" || props.kind === "design") {
-    return (
-      <div className="h-full min-h-80 w-full overflow-hidden rounded-lg border border-border/80 bg-background">
-        <iframe
-          sandbox="allow-scripts"
-          title={props.title}
-          srcDoc={wrapSandboxedHtml(props.content)}
-          className="h-full min-h-80 w-full border-0 bg-background"
-        />
-      </div>
+    ) : (
+      <p className="text-sm text-muted-foreground">Empty.</p>
     );
   }
 
@@ -479,6 +519,12 @@ function ArtifactDocument(props: {
   readonly onOpenRef: (refUri: string) => void;
 }) {
   const { slug, channelId } = props;
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const { resolvedTheme } = useTheme();
+  const [initialTheme] = useState(() => ({
+    vars: readHostThemeVars(),
+    colorScheme: detectHostColorScheme(),
+  }));
   const [viewMode, setViewMode] = useState<ArtifactViewMode>(props.initialViewMode);
   const [draft, setDraft] = useState<{ title: string; content: string; version: number } | null>(
     null,
@@ -501,6 +547,115 @@ function ArtifactDocument(props: {
     },
     { visible: props.visible && data !== null, everyMs: 60_000 },
   );
+
+  const sendThemeToIframe = () => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(
+      {
+        type: "j3:theme",
+        vars: readHostThemeVars(),
+        colorScheme: detectHostColorScheme(),
+      },
+      "*",
+    );
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- pushes host theme updates into the sandboxed HTML artifact iframe
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(
+      {
+        type: "j3:theme",
+        vars: readHostThemeVars(),
+        colorScheme: resolvedTheme === "light" ? "light" : "dark",
+      },
+      "*",
+    );
+  }, [resolvedTheme]);
+
+  const artifactSlug = data?.slug ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles window.j3.state postMessage RPC calls from the artifact iframe
+  useEffect(() => {
+    if (artifactSlug === null) return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      const msgData = event.data as {
+        readonly type?: unknown;
+        readonly requestId?: unknown;
+        readonly action?: unknown;
+        readonly payload?: unknown;
+      } | null;
+      if (
+        !msgData ||
+        typeof msgData !== "object" ||
+        msgData.type !== "j3:state:request" ||
+        typeof msgData.requestId !== "string" ||
+        (msgData.action !== "get" && msgData.action !== "set" && msgData.action !== "submit")
+      ) {
+        return;
+      }
+      const { requestId, action, payload } = msgData;
+      const targetWindow = iframeRef.current?.contentWindow;
+      const stateUrl = `/api/j3/artifacts/${encodeURIComponent(artifactSlug)}/state`;
+      const reply = (ok: boolean, result: unknown) => {
+        if (!targetWindow) return;
+        if (ok) {
+          targetWindow.postMessage(
+            { type: "j3:state:response", requestId, ok: true, state: result },
+            "*",
+          );
+        } else {
+          targetWindow.postMessage(
+            { type: "j3:state:response", requestId, ok: false, error: errorText(result) },
+            "*",
+          );
+        }
+      };
+
+      void (async () => {
+        try {
+          if (action === "get") {
+            const response = await fetch(stateUrl);
+            if (response.status === 404) {
+              reply(true, {});
+              return;
+            }
+            if (!response.ok) {
+              reply(false, `Failed to load state (${response.status})`);
+              return;
+            }
+            const json = (await response.json().catch(() => ({}))) as { state?: unknown };
+            reply(true, json && typeof json === "object" && "state" in json ? json.state : json);
+            return;
+          }
+          const response = await fetch(stateUrl, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              patch: action === "set" ? payload : undefined,
+              event: action === "submit" ? payload : undefined,
+            }),
+          });
+          if (!response.ok) {
+            reply(false, `Failed to update state (${response.status})`);
+            return;
+          }
+          const json = (await response.json().catch(() => ({}))) as { state?: unknown };
+          const nextState = json && typeof json === "object" && "state" in json ? json.state : json;
+          if (action === "submit") {
+            toastManager.add({ type: "success", title: "Artifact state submitted" });
+          }
+          reply(true, nextState);
+        } catch (cause) {
+          reply(false, cause);
+        }
+      })();
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [artifactSlug]);
 
   if (data === null) {
     return (
@@ -539,6 +694,30 @@ function ArtifactDocument(props: {
     await reload();
   };
 
+  const convertKind = async () => {
+    const nextKind: J3ArtifactKind =
+      data.kind === "html" || data.kind === "design" ? "markdown" : "html";
+    const converted = await runJ3("Could not convert artifact", () =>
+      j3Api.patchArtifact({
+        idOrSlug: data.id,
+        expectedVersion: data.version,
+        kind: nextKind,
+        content: shown.content,
+        author: "you",
+      }),
+    );
+    if (converted === null) return;
+    setDraft(null);
+    setSelectedRevision(null);
+    setShowDiff(false);
+    setViewMode("preview");
+    toastManager.add({
+      type: "success",
+      title: nextKind === "html" ? "Converted to HTML" : "Converted to Markdown",
+    });
+    await reload();
+  };
+
   const exportToFile = async () => {
     try {
       const { writtenPath } = await j3Api.exportArtifactToFile(data.id);
@@ -556,9 +735,94 @@ function ArtifactDocument(props: {
   const isHtmlKind = data.kind === "html" || data.kind === "design";
   const viewingOldRevision = selectedRevision !== null && selectedRevision.version !== data.version;
   const previewContent = viewingOldRevision ? selectedRevision.content : shown.content;
+  const showingEdgeToEdgeHtml =
+    isHtmlKind &&
+    viewMode === "preview" &&
+    !(showDiff && viewingOldRevision) &&
+    previewContent.trim() !== "";
+  const htmlSrcDoc = showingEdgeToEdgeHtml
+    ? wrapSandboxedHtml(previewContent, {
+        variant: "page",
+        themeVars: initialTheme.vars,
+        colorScheme: initialTheme.colorScheme,
+        headInjection: buildArtifactBridgeScript({
+          id: data.id,
+          slug: data.slug,
+          title: shown.title,
+          version: viewingOldRevision ? selectedRevision.version : data.version,
+        }),
+      })
+    : "";
+
+  const notices = (
+    <>
+      {outdated ? (
+        <div
+          className={cn(
+            "flex shrink-0 items-center gap-2 bg-warning-surface px-3 py-1.5 text-xs text-warning-foreground",
+            showingEdgeToEdgeHtml ? "border-b border-border/60 px-4" : "mb-3 rounded-lg",
+          )}
+        >
+          <span className="min-w-0 flex-1">
+            {data.updatedBy} saved v{data.version} while you were editing. Saving replaces it.
+          </span>
+          <Button size="xs" variant="ghost" onClick={() => setDraft(null)}>
+            Use v{data.version}
+          </Button>
+        </div>
+      ) : null}
+      {viewingOldRevision ? (
+        <div
+          className={cn(
+            "flex shrink-0 flex-wrap items-center gap-2 border-border bg-muted/60 px-3 py-1.5 text-xs text-foreground",
+            showingEdgeToEdgeHtml ? "border-b px-4" : "mb-3 rounded-lg border",
+          )}
+        >
+          <span className="min-w-0 flex-1">
+            Viewing v{selectedRevision.version} by {selectedRevision.author} (latest is v
+            {data.version}).
+          </span>
+          <Button
+            size="xs"
+            variant={showDiff ? "secondary" : "outline"}
+            aria-pressed={showDiff}
+            onClick={() => {
+              setShowDiff((prev) => !prev);
+              setViewMode("preview");
+            }}
+          >
+            <FileDiffIcon className="size-3" />
+            Diff
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              edit({ content: selectedRevision.content });
+              setSelectedRevision(null);
+              setShowDiff(false);
+              setViewMode("edit");
+            }}
+          >
+            Restore
+          </Button>
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() => {
+              setSelectedRevision(null);
+              setShowDiff(false);
+            }}
+          >
+            Back to v{data.version}
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
 
   return (
-    <>
+    <div className="flex min-h-0 flex-1 flex-col">
       <PaneHeader>
         <BackButton onBack={props.onBack} />
         <input
@@ -593,6 +857,17 @@ function ArtifactDocument(props: {
               <HistoryIcon />v{viewingOldRevision ? selectedRevision.version : data.version}
             </MenuTrigger>
             <MenuPopup align="end" className="max-w-72">
+              {viewingOldRevision ? (
+                <MenuItem
+                  onClick={() => {
+                    setShowDiff((prev) => !prev);
+                    setViewMode("preview");
+                  }}
+                >
+                  <FileDiffIcon />
+                  {showDiff ? "Hide diff" : "Show diff"}
+                </MenuItem>
+              ) : null}
               {(history.data?.revisions ?? []).map((revision) => (
                 <MenuItem
                   key={revision.version}
@@ -618,6 +893,23 @@ function ArtifactDocument(props: {
             </MenuPopup>
           </Menu>
         )}
+        <SharedTooltipTrigger
+          label={viewMode === "edit" ? "Preview" : "Edit"}
+          render={
+            <Button
+              size="icon-xs"
+              variant={viewMode === "edit" ? "secondary" : "ghost-muted"}
+              aria-label={viewMode === "edit" ? "Preview" : "Edit"}
+              aria-pressed={viewMode === "edit"}
+              onClick={() => {
+                setViewMode((prev) => (prev === "edit" ? "preview" : "edit"));
+                setShowDiff(false);
+              }}
+            />
+          }
+        >
+          {viewMode === "edit" ? <CheckIcon /> : <PencilIcon />}
+        </SharedTooltipTrigger>
         <Menu>
           <MenuTrigger
             render={<Button size="icon-xs" variant="ghost-muted" aria-label="More actions" />}
@@ -625,6 +917,10 @@ function ArtifactDocument(props: {
             <MoreHorizontalIcon />
           </MenuTrigger>
           <MenuPopup align="end">
+            <MenuItem onClick={() => void convertKind()}>
+              {isHtmlKind ? <FileTextIcon /> : <GlobeIcon />}
+              {isHtmlKind ? "Convert to Markdown" : "Convert to HTML"}
+            </MenuItem>
             <MenuItem onClick={() => void park(channelId, refOf(data))}>
               <BookmarkIcon />
               Park on the shelf
@@ -661,189 +957,76 @@ function ArtifactDocument(props: {
         </Menu>
       </PaneHeader>
 
-      <div className="mb-2 flex shrink-0 items-center gap-2 border-b border-border/60 px-4 pb-2">
-        <div
-          role="tablist"
-          aria-label="Artifact view mode"
-          className="inline-flex shrink-0 items-center rounded-lg border border-border/70 bg-muted/60 p-0.5"
-        >
-          {(
-            [
-              { id: "preview", label: "Preview", Icon: EyeIcon },
-              { id: "split", label: "Split", Icon: Columns2Icon },
-              { id: "edit", label: "Edit", Icon: PencilIcon },
-            ] as const
-          ).map(({ id, label, Icon: ModeIcon }) => {
-            const active = viewMode === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  setViewMode(id);
-                  if (id !== "preview") setShowDiff(false);
-                }}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none",
-                  active
-                    ? "bg-background text-foreground shadow-xs"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                <ModeIcon className="size-3" />
-                {label}
-              </button>
-            );
-          })}
+      {showingEdgeToEdgeHtml ? (
+        <div className="flex min-h-0 flex-1 flex-col">
+          {error !== null ? (
+            <p
+              role="alert"
+              className="shrink-0 border-b border-border/60 bg-warning-surface px-4 py-2 text-xs text-warning-foreground"
+            >
+              {error}
+            </p>
+          ) : null}
+          {notices}
+          <iframe
+            ref={iframeRef}
+            sandbox="allow-scripts allow-forms"
+            title={shown.title}
+            srcDoc={htmlSrcDoc}
+            onLoad={sendThemeToIframe}
+            className="min-h-0 w-full flex-1 border-0 bg-background"
+          />
         </div>
-
-        {viewingOldRevision ? (
-          <div className="ms-auto flex items-center gap-1">
-            <Button
-              size="xs"
-              variant={showDiff ? "secondary" : "outline"}
-              aria-pressed={showDiff}
-              onClick={() => {
-                setShowDiff((prev) => !prev);
-                setViewMode("preview");
-              }}
-            >
-              <FileDiffIcon className="size-3" />
-              Diff
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost-muted"
-              onClick={() => {
-                edit({ content: selectedRevision.content });
-                setSelectedRevision(null);
-                setShowDiff(false);
-                setViewMode("edit");
-              }}
-            >
-              Restore
-            </Button>
-          </div>
-        ) : null}
-      </div>
-
-      <PaneBody error={error}>
-        {outdated ? (
-          <div className="mb-3 flex items-center gap-2 rounded-lg bg-warning-surface px-3 py-1.5 text-xs text-warning-foreground">
-            <span className="min-w-0 flex-1">
-              {data.updatedBy} saved v{data.version} while you were editing. Saving replaces it.
-            </span>
-            <Button size="xs" variant="ghost" onClick={() => setDraft(null)}>
-              Use v{data.version}
-            </Button>
-          </div>
-        ) : null}
-        {viewingOldRevision ? (
-          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/60 px-3 py-1.5 text-xs text-foreground">
-            <span className="min-w-0 flex-1">
-              Viewing v{selectedRevision.version} by {selectedRevision.author} (latest is v
-              {data.version}).
-            </span>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => {
-                setSelectedRevision(null);
-                setShowDiff(false);
-              }}
-            >
-              Back to v{data.version}
-            </Button>
-          </div>
-        ) : null}
-
-        {showDiff && viewingOldRevision ? (
-          <ArtifactDiffView
-            oldLabel={`v${selectedRevision.version}`}
-            newLabel={`v${data.version}`}
-            oldContent={selectedRevision.content}
-            newContent={data.content}
-          />
-        ) : viewMode === "edit" ? (
-          <textarea
-            aria-label="Content"
-            value={shown.content}
-            autoFocus
-            placeholder={
-              isHtmlKind
-                ? "Write HTML, CSS, or JavaScript"
-                : data.kind === "code"
-                  ? "Write code"
-                  : "Write in Markdown"
-            }
-            onChange={(event) => {
-              if (viewingOldRevision) {
-                setSelectedRevision(null);
-                setShowDiff(false);
-              }
-              edit({ content: event.target.value });
-            }}
-            onKeyDown={(event) => {
-              if (event.key === "s" && (event.metaKey || event.ctrlKey)) {
-                event.preventDefault();
-                void save();
-              }
-            }}
-            className="min-h-80 w-full flex-1 resize-none bg-transparent font-mono text-xs leading-relaxed outline-none placeholder:text-placeholder"
-          />
-        ) : viewMode === "split" ? (
-          <div className="@container flex min-h-96 flex-1 flex-col">
-            <div className="grid min-h-96 flex-1 grid-cols-1 gap-3 @[540px]:grid-cols-2">
-              <textarea
-                aria-label="Content"
-                value={shown.content}
-                placeholder={
-                  isHtmlKind
-                    ? "Write HTML, CSS, or JavaScript"
-                    : data.kind === "code"
-                      ? "Write code"
-                      : "Write in Markdown"
-                }
-                onChange={(event) => {
-                  if (viewingOldRevision) {
-                    setSelectedRevision(null);
-                    setShowDiff(false);
-                  }
-                  edit({ content: event.target.value });
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "s" && (event.metaKey || event.ctrlKey)) {
-                    event.preventDefault();
-                    void save();
-                  }
-                }}
-                className="min-h-60 w-full flex-1 resize-none rounded-lg border border-border/80 bg-muted/30 p-3 font-mono text-xs leading-relaxed outline-none placeholder:text-placeholder focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-              />
-              <div className="min-h-60 min-w-0 flex-1 overflow-auto">
-                <ArtifactPreviewSurface
-                  kind={data.kind}
-                  title={shown.title}
-                  content={shown.content}
-                  onOpenRef={props.onOpenRef}
-                />
-              </div>
-            </div>
-          </div>
-        ) : (
-          <div className="flex min-h-80 flex-1 flex-col">
-            <ArtifactPreviewSurface
-              kind={data.kind}
-              title={shown.title}
-              content={previewContent}
-              onOpenRef={props.onOpenRef}
-              onStartEdit={viewingOldRevision ? undefined : () => setViewMode("edit")}
+      ) : (
+        <PaneBody error={error}>
+          {notices}
+          {showDiff && viewingOldRevision ? (
+            <ArtifactDiffView
+              oldLabel={`v${selectedRevision.version}`}
+              newLabel={`v${data.version}`}
+              oldContent={selectedRevision.content}
+              newContent={data.content}
             />
-          </div>
-        )}
-      </PaneBody>
-    </>
+          ) : viewMode === "edit" ? (
+            <textarea
+              aria-label="Content"
+              value={shown.content}
+              autoFocus
+              placeholder={
+                isHtmlKind
+                  ? "Write HTML, CSS, or JavaScript"
+                  : data.kind === "code"
+                    ? "Write code"
+                    : "Write in Markdown"
+              }
+              onChange={(event) => {
+                if (viewingOldRevision) {
+                  setSelectedRevision(null);
+                  setShowDiff(false);
+                }
+                edit({ content: event.target.value });
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "s" && (event.metaKey || event.ctrlKey)) {
+                  event.preventDefault();
+                  void save();
+                }
+              }}
+              className="min-h-80 w-full flex-1 resize-none bg-transparent font-mono text-xs leading-relaxed outline-none placeholder:text-placeholder"
+            />
+          ) : (
+            <div className="flex min-h-80 flex-1 flex-col">
+              <ArtifactPreviewSurface
+                kind={data.kind}
+                content={previewContent}
+                onOpenRef={props.onOpenRef}
+                onStartEdit={viewingOldRevision ? undefined : () => setViewMode("edit")}
+              />
+            </div>
+          )}
+        </PaneBody>
+      )}
+    </div>
   );
 }
 

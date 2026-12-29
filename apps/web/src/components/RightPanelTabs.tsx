@@ -6,12 +6,18 @@ import {
   preloadThreadPullRequestsPanel,
 } from "./chat/rightPanelSurfacePreload";
 import type { MessageResolver } from "../i18n/messages";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { parseScopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   threadRuntimeIsActive,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/shell";
-import { useProjects, useQuietThreadShell, useServerConfigs } from "~/state/entities";
+import {
+  useProjects,
+  useQuietThreadShell,
+  useQuietThreadShells,
+  useServerConfigs,
+} from "~/state/entities";
+import { useJ3Workspace } from "~/j3/j3Store";
 import type {
   ContextMenuItem,
   EnvironmentId,
@@ -72,13 +78,19 @@ import {
 } from "react";
 
 import { isElectron } from "~/env";
-import type { J3InstalledPlugin } from "@t3tools/contracts";
-import { Plug2Icon } from "~/classicIcons";
+import type { J3Artifact, J3InstalledPlugin } from "@t3tools/contracts";
+import { FileTextIcon, Globe2 as J3GlobeIcon, Plug2Icon, ScaleIcon } from "~/classicIcons";
+import { j3Api } from "~/j3/j3Api";
 import { useInstalledJ3Plugins } from "~/j3/plugins/ExternalPluginPane";
 import { J3_PLUGINS, j3Plugin, type J3PluginId } from "~/j3/plugins/types";
+import { useJ3Query } from "~/j3/useJ3Query";
 import type { DesktopPreviewOverlay } from "~/previewStateStore";
 import { linkedThreadTitle } from "~/linkedThreadSurface";
-import { isPreviewFileSurface, type RightPanelSurface } from "~/rightPanelStore";
+import {
+  isPreviewFileSurface,
+  type RightPanelSurface,
+  useRightPanelStore,
+} from "~/rightPanelStore";
 import { cn } from "~/lib/utils";
 import { issueStatePresentation } from "~/components/issue/issuePresentation";
 import { issueEnvironment } from "~/state/issues";
@@ -143,6 +155,7 @@ export interface RightPanelTabsProps {
   inlineSize?: PreviewPanelInlineSize;
   layoutControls?: ReactNode;
   selectionScope?: string | null;
+  projectId?: string | null;
   surfaces: readonly RightPanelSurface[];
   environmentId: EnvironmentId | null;
   activeSurfaceId: string | null;
@@ -182,6 +195,8 @@ export interface RightPanelTabsProps {
   onAddSideChat?: (() => void) | undefined;
   /** Opens one of the J3 plugins; absent where they are not offered. */
   onAddJ3Plugin?: ((pluginId: J3PluginId) => void) | undefined;
+  /** Opens a J3 reference (e.g. an artifact) straight into its right-panel tab. */
+  onOpenJ3Ref?: ((refUri: string) => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -346,6 +361,8 @@ function j3PluginActions(
 
 function RightPanelEmptyState(props: {
   open: boolean;
+  projectId?: string | null;
+  selectionScope?: string | null;
   onAddBrowser: () => void;
   onAddBrowserInProfile: (profileId: string) => void;
   browserProfiles: ReadonlyArray<{ readonly id: string; readonly name: string }>;
@@ -361,6 +378,8 @@ function RightPanelEmptyState(props: {
   onAddSideChat?: (() => void) | undefined;
   /** Opens one of the J3 plugins; absent where they are not offered. */
   onAddJ3Plugin?: ((pluginId: J3PluginId) => void) | undefined;
+  /** Opens a J3 reference straight into its right-panel tab. */
+  onOpenJ3Ref?: ((refUri: string) => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -376,8 +395,73 @@ function RightPanelEmptyState(props: {
   const messages = useMessages();
   const [highlight, setHighlight] = useState(-1);
 
-  const { plugins: installedPlugins } = useInstalledJ3Plugins(null, props.open);
-  const workspaceActions = j3PluginActions(props.onAddJ3Plugin, installedPlugins);
+  const projectId = props.projectId ?? null;
+  const scopedRef = props.selectionScope ? parseScopedThreadKey(props.selectionScope) : null;
+  const allThreads = useQuietThreadShells();
+  const rooms = useJ3Workspace((state) => state.workspace.rooms);
+  const { plugins: installedPlugins } = useInstalledJ3Plugins(projectId, props.open);
+  const canOpenJ3 = props.onOpenJ3Ref !== undefined || props.onAddJ3Plugin !== undefined;
+  const artifactsQuery = useJ3Query(
+    `right-panel-artifacts:${projectId ?? "all"}`,
+    () => j3Api.listArtifacts().catch(() => [] as ReadonlyArray<J3Artifact>),
+    { visible: props.open && canOpenJ3 },
+  );
+  const projectChannelIds = new Set<string>();
+  if (projectId) {
+    projectChannelIds.add(projectId);
+    for (const thread of allThreads) {
+      if (String(thread.projectId) === projectId) {
+        projectChannelIds.add(`thread_${thread.id}`);
+      }
+    }
+    for (const room of rooms) {
+      if (room.channel.projectId === projectId) {
+        projectChannelIds.add(room.channel.id);
+      }
+    }
+  }
+  const activeChannelId = scopedRef
+    ? String(scopedRef.threadId).startsWith("room:")
+      ? String(scopedRef.threadId).slice("room:".length)
+      : `thread_${scopedRef.threadId}`
+    : null;
+  if (activeChannelId) projectChannelIds.add(activeChannelId);
+
+  const recentArtifacts = canOpenJ3
+    ? [...(artifactsQuery.data ?? [])]
+        .filter((artifact) =>
+          projectId || activeChannelId ? projectChannelIds.has(artifact.channelId) : true,
+        )
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+        .slice(0, 4)
+    : [];
+  const openArtifact = (artifact: J3Artifact) => {
+    const refUri = `${artifact.kind === "adr" ? "adr" : "art"}:${artifact.slug}`;
+    if (props.onOpenJ3Ref) {
+      props.onOpenJ3Ref(refUri);
+      return;
+    }
+    const targetPlugin: J3PluginId = artifact.kind === "adr" ? "adr" : "artifacts";
+    if (scopedRef) {
+      useRightPanelStore.getState().openJ3Plugin(scopedRef, targetPlugin, refUri);
+      return;
+    }
+    props.onAddJ3Plugin?.(targetPlugin);
+  };
+  const builtinWorkspaceActions = j3PluginActions(props.onAddJ3Plugin, []);
+  const customPluginActions = props.onAddJ3Plugin
+    ? installedPlugins.map((plugin) => ({
+        label: plugin.name,
+        subtitle: plugin.description,
+        group: "workspace" as const,
+        icon: Plug2Icon,
+        shortcut: "",
+        available: true,
+        disabledReason: "",
+        onClick: () => props.onAddJ3Plugin?.(`ext:${plugin.id}`),
+      }))
+    : [];
+  const workspaceActions = [...builtinWorkspaceActions, ...customPluginActions];
 
   const toolActions = [
     {
@@ -468,7 +552,8 @@ function RightPanelEmptyState(props: {
   ] as const;
 
   const actions = [...workspaceActions, ...toolActions] as const;
-  const availableWorkspaceActions = workspaceActions.filter((action) => action.available);
+  const availableWorkspaceActions = builtinWorkspaceActions.filter((action) => action.available);
+  const availableCustomPlugins = customPluginActions.filter((action) => action.available);
   const availableToolActions = toolActions.filter((action) => action.available);
 
   type SurfaceAction = (typeof actions)[number];
@@ -590,6 +675,79 @@ function RightPanelEmptyState(props: {
                 </div>
               ))}
             </div>
+          </section>
+        ) : null}
+        {availableCustomPlugins.length > 0 || recentArtifacts.length > 0 ? (
+          <section className="flex flex-col gap-2">
+            <h2 className="px-0.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+              {gt`Project & artifacts`}
+            </h2>
+            {availableCustomPlugins.length > 0 ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                {availableCustomPlugins.map((action) => (
+                  <div
+                    key={action.label}
+                    className="group relative"
+                    onMouseEnter={() => setHighlight(availableActions.indexOf(action))}
+                    onMouseLeave={() =>
+                      setHighlight((current) =>
+                        current === availableActions.indexOf(action) ? -1 : current,
+                      )
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={action.onClick}
+                      className={cn(
+                        "flex w-full cursor-pointer flex-col gap-0.5 rounded-lg border border-border/55 bg-card/45 px-2.5 py-2 text-left transition-colors group-hover:border-border group-hover:bg-accent/55 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none",
+                        isHighlighted(action) &&
+                          "border-border bg-accent/55 forced-colors:outline-2 forced-colors:outline-solid forced-colors:-outline-offset-2",
+                      )}
+                    >
+                      <span className="flex w-full items-center gap-2">
+                        {actionIcon(action, "size-3.5 text-foreground/85")}
+                        <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
+                          {action.label}
+                        </span>
+                      </span>
+                      {action.subtitle ? (
+                        <span className="line-clamp-1 text-xs text-muted-foreground">
+                          {action.subtitle}
+                        </span>
+                      ) : null}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
+            {recentArtifacts.length > 0 ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                {recentArtifacts.map((artifact) => {
+                  const Icon =
+                    artifact.kind === "adr"
+                      ? ScaleIcon
+                      : artifact.kind === "html" || artifact.kind === "design"
+                        ? J3GlobeIcon
+                        : FileTextIcon;
+                  return (
+                    <button
+                      key={artifact.id}
+                      type="button"
+                      onClick={() => openArtifact(artifact)}
+                      className="flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg border border-border/45 bg-card/30 px-2.5 text-left text-sm transition-colors hover:border-border/70 hover:bg-accent/55 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                    >
+                      <Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                      <span className="min-w-0 flex-1 truncate text-foreground">
+                        {artifact.title}
+                      </span>
+                      <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                        v{artifact.version}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
           </section>
         ) : null}
         {availableToolActions.length > 0 ? (
@@ -1369,7 +1527,13 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
     });
   };
 
-  const { plugins: installedPlugins } = useInstalledJ3Plugins(null, props.open !== false);
+  const scopedRef = props.selectionScope ? parseScopedThreadKey(props.selectionScope) : null;
+  const scopedThread = useQuietThreadShell(scopedRef);
+  const resolvedProjectId = props.projectId ?? scopedThread?.projectId ?? null;
+  const { plugins: installedPlugins } = useInstalledJ3Plugins(
+    resolvedProjectId,
+    props.open !== false,
+  );
   const addSurfaceActions = [
     {
       label: msg("Browser"),
@@ -1933,6 +2097,24 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         {props.activeSurfaceId === null || showNewTabLauncher ? (
           <RightPanelEmptyState
             open={props.open ?? true}
+            projectId={resolvedProjectId}
+            selectionScope={props.selectionScope ?? null}
+            onOpenJ3Ref={
+              props.onOpenJ3Ref
+                ? (refUri) => {
+                    setShowNewTabLauncher(false);
+                    props.onOpenJ3Ref?.(refUri);
+                  }
+                : scopedRef && props.onAddJ3Plugin
+                  ? (refUri) => {
+                      setShowNewTabLauncher(false);
+                      const targetPlugin: J3PluginId = refUri.startsWith("adr:")
+                        ? "adr"
+                        : "artifacts";
+                      useRightPanelStore.getState().openJ3Plugin(scopedRef, targetPlugin, refUri);
+                    }
+                  : undefined
+            }
             onAddBrowser={() => {
               setShowNewTabLauncher(false);
               props.onAddBrowser();

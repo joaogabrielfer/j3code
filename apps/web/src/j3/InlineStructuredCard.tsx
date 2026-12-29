@@ -1,39 +1,193 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
-import { useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { CheckIcon, Code2Icon, CopyIcon, EyeIcon, GlobeIcon, LayersIcon } from "~/classicIcons";
 import { Button } from "../components/ui/button";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
+import { useTheme } from "../hooks/useTheme";
 import { cn } from "../lib/utils";
 
 const FULL_HTML_DOC_REGEX = /^\s*(?:<!doctype\s+html|<html[\s>])/i;
+const WIDGET_DEFAULT_HEIGHT = 180;
+const WIDGET_MIN_HEIGHT = 80;
+const WIDGET_MAX_HEIGHT = 520;
 
-export function wrapSandboxedHtml(content: string): string {
-  if (FULL_HTML_DOC_REGEX.test(content)) return content;
+export const HOST_THEME_VARS = [
+  "--background",
+  "--foreground",
+  "--card",
+  "--card-foreground",
+  "--muted",
+  "--muted-foreground",
+  "--border",
+  "--primary",
+  "--primary-foreground",
+  "--info",
+  "--info-foreground",
+  "--success",
+  "--success-foreground",
+  "--warning",
+  "--warning-foreground",
+  "--destructive",
+] as const;
+
+export function readHostThemeVars(): Record<string, string> {
+  if (typeof window === "undefined" || typeof document === "undefined") return {};
+  const computed = window.getComputedStyle(document.documentElement);
+  const vars: Record<string, string> = {};
+  for (const name of HOST_THEME_VARS) {
+    const value = computed.getPropertyValue(name).trim();
+    if (value) vars[name] = value;
+  }
+  return vars;
+}
+
+export function detectHostColorScheme(): "dark" | "light" {
+  if (typeof window === "undefined" || typeof document === "undefined") return "dark";
+  const root = document.documentElement;
+  if (root.classList.contains("light") || root.dataset.theme === "light") return "light";
+  if (root.classList.contains("dark") || root.dataset.theme === "dark") return "dark";
+  const declared = window.getComputedStyle(root).colorScheme;
+  if (declared.includes("light") && !declared.includes("dark")) return "light";
+  return "dark";
+}
+
+export interface WrapSandboxedHtmlOptions {
+  readonly headInjection?: string | undefined;
+  readonly variant?: "page" | "widget" | undefined;
+  readonly themeVars?: Readonly<Record<string, string>> | undefined;
+  readonly colorScheme?: "dark" | "light" | undefined;
+}
+
+function buildThemeStyleTag(
+  vars: Readonly<Record<string, string>>,
+  colorScheme: "dark" | "light",
+  variant: "page" | "widget",
+  fullDoc: boolean,
+): string {
+  const declarations = Object.entries(vars)
+    .map(([name, value]) => `  ${name}: ${value.replace(/<\//gi, "<\\/")};`)
+    .join("\n");
+  const rootBlock = `:root {
+  color-scheme: ${colorScheme};
+  font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+${declarations}
+}`;
+  const responsiveBlock = `html, body { max-width: 100%; overflow-x: hidden; }
+p, li, td, th, a, code { overflow-wrap: anywhere; word-break: break-word; }
+pre, table { max-width: 100%; overflow-x: auto; }
+pre code { overflow-wrap: normal; word-break: normal; }
+img, svg, canvas, video { max-width: 100%; }`;
+  if (fullDoc) {
+    return `<style data-j3-theme>\n${rootBlock}\n${responsiveBlock}\n</style>`;
+  }
+  const bg = variant === "widget" ? "var(--card, Canvas)" : "var(--background, Canvas)";
+  const fg =
+    variant === "widget"
+      ? "var(--card-foreground, var(--foreground, CanvasText))"
+      : "var(--foreground, CanvasText)";
+  const padding = variant === "widget" ? "12px" : "0";
+  return `<style data-j3-theme>
+${rootBlock}
+*, *::before, *::after { box-sizing: border-box; }
+${responsiveBlock}
+html, body {
+  margin: 0;
+  padding: ${padding};
+  line-height: 1.5;
+  background: ${bg};
+  color: ${fg};
+}
+</style>`;
+}
+
+function injectIntoHead(html: string, themeStyle: string, headInjection: string): string {
+  const combinedHeadEnd = headInjection ? `${headInjection}\n` : "";
+  if (/<head[\s>]/i.test(html)) {
+    let next = html.replace(/<head([^>]*)>/i, (match) => `${match}\n${themeStyle}`);
+    if (combinedHeadEnd) {
+      if (/<\/head>/i.test(next)) {
+        next = next.replace(/<\/head>/i, () => `${combinedHeadEnd}</head>`);
+      } else {
+        next = next.replace(/<head([^>]*)>/i, (match) => `${match}\n${combinedHeadEnd}`);
+      }
+    }
+    return next;
+  }
+  if (/<html[\s>]/i.test(html)) {
+    return html.replace(
+      /<html([^>]*)>/i,
+      (match) => `${match}\n<head>\n${themeStyle}\n${combinedHeadEnd}</head>`,
+    );
+  }
+  return `${themeStyle}\n${combinedHeadEnd}${html}`;
+}
+
+export function wrapSandboxedHtml(content: string, options?: WrapSandboxedHtmlOptions): string {
+  const variant = options?.variant ?? "page";
+  const themeVars = options?.themeVars ?? readHostThemeVars();
+  const colorScheme = options?.colorScheme ?? detectHostColorScheme();
+  const headInjection = options?.headInjection ?? "";
+  const fullDoc = FULL_HTML_DOC_REGEX.test(content);
+  const themeStyle = buildThemeStyleTag(themeVars, colorScheme, variant, fullDoc);
+  if (fullDoc) {
+    return injectIntoHead(content, themeStyle, headInjection);
+  }
   return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<style>
-  :root {
-    color-scheme: dark light;
-    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  }
-  *, *::before, *::after { box-sizing: border-box; }
-  body {
-    margin: 0;
-    padding: 16px;
-    line-height: 1.5;
-    background: Canvas;
-    color: CanvasText;
-  }
-</style>
+${themeStyle}
+${headInjection}
 </head>
 <body>
 ${content}
 </body>
 </html>`;
+}
+
+function buildWidgetAutoHeightScript(widgetId: string): string {
+  const safeId = JSON.stringify(widgetId).replace(/</g, "\\u003c");
+  return `<script>
+(() => {
+  const id = ${safeId};
+  let last = 0;
+  const report = () => {
+    const body = document.body;
+    const h = Math.ceil(Math.max(
+      body ? body.scrollHeight : 0,
+      body ? body.offsetHeight : 0,
+      document.documentElement ? document.documentElement.scrollHeight : 0
+    ));
+    if (h > 0 && Math.abs(h - last) > 1) {
+      last = h;
+      try { window.parent.postMessage({ type: "j3:html:height", id, height: h }, "*"); } catch {}
+    }
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", report, { once: true });
+  }
+  window.addEventListener("load", () => { report(); setTimeout(report, 60); });
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(report);
+    if (document.documentElement) ro.observe(document.documentElement);
+    document.addEventListener("DOMContentLoaded", () => {
+      if (document.body) ro.observe(document.body);
+      report();
+    }, { once: true });
+  }
+  if (typeof MutationObserver !== "undefined") {
+    const mo = new MutationObserver(report);
+    const start = () => {
+      if (document.body) mo.observe(document.body, { childList: true, subtree: true, attributes: true, characterData: true });
+    };
+    if (document.body) start();
+    else document.addEventListener("DOMContentLoaded", start, { once: true });
+  }
+  report();
+})();
+</script>`;
 }
 
 type StatusTone = "success" | "warning" | "error" | "info" | "neutral";
@@ -437,8 +591,41 @@ export function InlineHtmlWidgetCard(props: {
   readonly fallback?: ReactNode;
 }) {
   const [showCode, setShowCode] = useState(false);
+  const [frameHeight, setFrameHeight] = useState(WIDGET_DEFAULT_HEIGHT);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const widgetId = useId();
+  const { resolvedTheme } = useTheme();
   const { copyToClipboard, isCopied } = useCopyToClipboard({ timeout: 1500 });
   const heading = props.title?.trim() || "Interactive view";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for height reports posted by the sandboxed widget iframe
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.source !== iframeRef.current?.contentWindow) return;
+      const data = event.data as {
+        readonly type?: unknown;
+        readonly id?: unknown;
+        readonly height?: unknown;
+      } | null;
+      if (
+        !data ||
+        typeof data !== "object" ||
+        data.type !== "j3:html:height" ||
+        data.id !== widgetId ||
+        typeof data.height !== "number" ||
+        !Number.isFinite(data.height)
+      ) {
+        return;
+      }
+      const clamped = Math.max(
+        WIDGET_MIN_HEIGHT,
+        Math.min(WIDGET_MAX_HEIGHT, Math.ceil(data.height)),
+      );
+      setFrameHeight((prev) => (prev === clamped ? prev : clamped));
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [widgetId]);
 
   if (props.isStreaming && !showCode) {
     return (
@@ -452,11 +639,18 @@ export function InlineHtmlWidgetCard(props: {
     );
   }
 
+  const colorScheme = resolvedTheme === "light" ? "light" : "dark";
+  const srcDoc = wrapSandboxedHtml(props.html, {
+    variant: "widget",
+    colorScheme,
+    headInjection: buildWidgetAutoHeightScript(widgetId),
+  });
+
   return (
     <div
       dir="ltr"
       data-j3-html-widget
-      className="my-[0.65rem] overflow-hidden rounded-xl border border-border/80 bg-card/85 text-start shadow-xs"
+      className="my-[0.65rem] overflow-hidden rounded-xl border border-border/80 bg-card text-start shadow-xs"
     >
       <div
         data-thread-find-ignore=""
@@ -498,12 +692,13 @@ export function InlineHtmlWidgetCard(props: {
           </pre>
         )
       ) : (
-        <div className="h-72 min-h-48 w-full resize-y overflow-hidden bg-background">
+        <div className="w-full overflow-hidden bg-card" style={{ height: frameHeight }}>
           <iframe
+            ref={iframeRef}
             sandbox="allow-scripts"
             title={heading}
-            srcDoc={wrapSandboxedHtml(props.html)}
-            className="h-full w-full border-0 bg-background"
+            srcDoc={srcDoc}
+            className="h-full w-full border-0 bg-card"
           />
         </div>
       )}

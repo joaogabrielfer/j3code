@@ -109,6 +109,7 @@ export function RoomComposer(props: {
   const { room } = props;
   const botName = useBotHandle();
   const allBots = useJ3Workspace((state) => state.workspace.bots);
+  const allRooms = useJ3Workspace((state) => state.workspace.rooms);
   const userHandle = useJ3Workspace((state) => state.workspace.userHandle);
   const providers = useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? [];
   const bots = allBots.filter((bot) => room.botIds.includes(bot.id));
@@ -200,21 +201,64 @@ export function RoomComposer(props: {
             replacement: `agent:${bot.name} `,
           }));
       }
+      if (ns === "user") {
+        const handle = userHandle ?? "user";
+        if (rest === "" || handle.toLowerCase().includes(rest) || "user".includes(rest)) {
+          return [
+            {
+              id: `uri:user:${handle}`,
+              kind: "uri",
+              iconKind: "agent",
+              trigger: `/user:${handle}`,
+              label: "Passive user mention (no ping)",
+              replacement: `user:${handle} `,
+            },
+          ];
+        }
+        return [];
+      }
       if (ns === "project") {
         const secondColon = rest.indexOf(":");
         if (secondColon !== -1) {
           const projSlug = rest.slice(0, secondColon);
-          const agentQ = rest.slice(secondColon + 1);
-          return allBots
-            .filter((bot) => bot.name.toLowerCase().includes(agentQ))
+          const targetQ = rest.slice(secondColon + 1);
+          const botMatches: RoomMenuCandidate[] = allBots
+            .filter((bot) => bot.name.toLowerCase().includes(targetQ))
             .map((bot) => ({
-              id: `uri:project:${projSlug}:${bot.id}`,
+              id: `uri:project:${projSlug}:bot:${bot.id}`,
               kind: "uri",
               iconKind: "agent",
               trigger: `/project:${projSlug}:${bot.name}`,
               label: "Passive project agent reference",
               replacement: `project:${projSlug}:${bot.name} `,
             }));
+          const matchedProject = visibleProjects.find((p) => slugOf(p.title) === projSlug);
+          const groupRooms = allRooms.filter((r) => r.channel.kind === "group");
+          const scopedRooms = matchedProject
+            ? groupRooms.filter((r) => r.channel.projectId === matchedProject.id)
+            : [];
+          const candidateRooms = scopedRooms.length > 0 ? scopedRooms : groupRooms;
+          const roomMatches: RoomMenuCandidate[] = candidateRooms
+            .filter((r) => {
+              const rSlug = slugOf(r.channel.title) || r.channel.title.toLowerCase();
+              return (
+                targetQ === "" ||
+                rSlug.includes(targetQ) ||
+                r.channel.title.toLowerCase().includes(targetQ)
+              );
+            })
+            .map((r) => {
+              const rSlug = slugOf(r.channel.title) || r.channel.title.toLowerCase();
+              return {
+                id: `uri:project:${projSlug}:room:${r.channel.id}`,
+                kind: "uri",
+                iconKind: "all",
+                trigger: `/project:${projSlug}:${rSlug}`,
+                label: `Room: #${roomName(r.channel.title)}`,
+                replacement: `project:${projSlug}:${rSlug} `,
+              };
+            });
+          return [...botMatches, ...roomMatches];
         }
         return visibleProjects
           .filter((p) => slugOf(p.title).includes(rest) || p.title.toLowerCase().includes(rest))
@@ -286,6 +330,14 @@ export function RoomComposer(props: {
     }
 
     const namespaces: RoomMenuCandidate[] = [
+      {
+        id: "ns:user",
+        kind: "uri",
+        iconKind: "agent",
+        trigger: "/user:",
+        label: "Mention user without pinging",
+        replacement: "/user:",
+      },
       {
         id: "ns:agent",
         kind: "uri",
@@ -505,13 +557,13 @@ export function RoomComposer(props: {
                 >
                   <div data-composer-prompt="">
                     <TextFieldDictationCover speech={speech} inset="flush">
-                      <div className="-m-1 grid grid-cols-[minmax(0,1fr)] font-(family-name:--font-composer,var(--font-sans)) text-(length:--font-size-prompt,var(--text-sm)) font-normal max-sm:pointer-coarse:text-(length:--font-size-prompt-touch)">
+                      <div className="-m-1 grid max-h-40 min-h-6 grid-cols-[minmax(0,1fr)] overflow-y-auto font-(family-name:--font-composer,var(--font-sans)) text-(length:--font-size-prompt,var(--text-sm)) font-normal [scrollbar-width:none] max-sm:pointer-coarse:text-(length:--font-size-prompt-touch)">
                         {/* Mirrored highlight layer: sizes the field AND renders live @ping / URI colors with identical metrics. */}
                         <div
                           ref={highlightRef}
                           aria-hidden="true"
                           data-testid="composer-editor"
-                          className="composer-tiptap pointer-events-none col-start-1 row-start-1 max-h-52 overflow-y-auto p-1 font-normal leading-5 whitespace-pre-wrap wrap-break-word text-foreground [scrollbar-width:none]"
+                          className="composer-tiptap pointer-events-none col-start-1 row-start-1 m-0 box-border min-h-6 w-full overflow-hidden border-0 p-1 font-(family-name:--font-composer,var(--font-sans)) text-(length:--font-size-prompt,var(--text-sm)) leading-5 font-normal whitespace-pre-wrap break-words wrap-break-word text-foreground max-sm:pointer-coarse:text-(length:--font-size-prompt-touch)"
                         >
                           {highlightedSegments.map((seg) =>
                             seg.className || seg.backgroundStyle ? (
@@ -541,11 +593,6 @@ export function RoomComposer(props: {
                           readOnly={speech.freezesEditor}
                           aria-label="Message the room"
                           placeholder={`Message #${roomName(room.channel.title)} (@ ping, / refs & skills)`}
-                          onScroll={(event) => {
-                            if (highlightRef.current) {
-                              highlightRef.current.scrollTop = event.currentTarget.scrollTop;
-                            }
-                          }}
                           onSelect={(event) => setCursor(event.currentTarget.selectionStart)}
                           onChange={(event) => {
                             setText(event.target.value);
@@ -612,7 +659,7 @@ export function RoomComposer(props: {
                               submit();
                             }
                           }}
-                          className="composer-tiptap col-start-1 row-start-1 block h-full w-full resize-none overflow-y-auto bg-transparent p-1 font-normal leading-5 whitespace-pre-wrap wrap-break-word text-transparent caret-foreground outline-none selection:bg-primary/25 placeholder:text-placeholder [scrollbar-width:none]"
+                          className="composer-tiptap col-start-1 row-start-1 m-0 block box-border min-h-6 w-full resize-none overflow-hidden border-0 bg-transparent p-1 font-(family-name:--font-composer,var(--font-sans)) text-(length:--font-size-prompt,var(--text-sm)) leading-5 font-normal whitespace-pre-wrap break-words wrap-break-word text-transparent caret-foreground outline-none selection:bg-primary/25 placeholder:text-placeholder max-sm:pointer-coarse:text-(length:--font-size-prompt-touch)"
                         />
                       </div>
                     </TextFieldDictationCover>

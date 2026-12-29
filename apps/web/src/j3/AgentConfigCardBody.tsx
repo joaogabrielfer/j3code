@@ -71,6 +71,13 @@ import {
   permissionsEqual,
 } from "./AgentPermissionsControls";
 import { memoryTreeOf, parsePolicy, runJ3, threadChannelId, useJ3Workspace } from "./j3Store";
+import "./j3Menus.css";
+import {
+  ModelGroupPicker,
+  buildExactModelKeySet,
+  formatAllowedModelsSummary,
+  toggleAllowedModelEntry,
+} from "./ModelGroupPicker";
 import { SharedMediaSubmenu, SharedMediaSummaryRows } from "./SharedMediaSection";
 import { useJ3Query } from "./useJ3Query";
 
@@ -265,11 +272,9 @@ export function AgentConfigCardBody(props: {
     useComposerDraftStore.getState().setRuntimeMode(threadRef, nextRuntimeMode);
   };
 
-  const toggleAllowedModel = (modelKey: string) => {
-    const exists = policy.allowedWorkers.includes(modelKey);
-    const nextAllowed = exists
-      ? policy.allowedWorkers.filter((key) => key !== modelKey)
-      : [...policy.allowedWorkers, modelKey];
+  const toggleAllowedModel = (instanceId: string, slug: string) => {
+    const exactKeys = buildExactModelKeySet(enabledProviders);
+    const nextAllowed = toggleAllowedModelEntry(policy.allowedWorkers, instanceId, slug, exactKeys);
     savePolicy({
       ...policy,
       allowedWorkers: nextAllowed,
@@ -334,12 +339,36 @@ export function AgentConfigCardBody(props: {
   const maxSubagents = Math.max(1, Math.min(12, policy.maxParallel));
   const sliderPercent = ((maxSubagents - 1) / 11) * 100;
 
-  const modelSummary =
-    policy.allowedWorkers.length === 0
-      ? "Agent picks"
-      : policy.allowedWorkers.length === 1
-        ? (policy.allowedWorkers[0]?.split("/").slice(1).join("/") ?? policy.allowedWorkers[0])
-        : `${policy.allowedWorkers.length} models`;
+  const modelSummary = formatAllowedModelsSummary(policy.allowedWorkers, enabledProviders);
+
+  const uniqueBrowserProfiles: Array<{ readonly id: string; readonly name: string }> = [];
+  const seenBrowserProfileIds = new Set<string>();
+  let defaultBrowserProfileId: string | null = null;
+  let seenDefaultName = false;
+  for (const profile of browserProfiles) {
+    if (seenBrowserProfileIds.has(profile.id)) continue;
+    const isDefault = profile.id === "default" || profile.name.trim().toLowerCase() === "default";
+    if (isDefault && seenDefaultName) continue;
+    seenBrowserProfileIds.add(profile.id);
+    if (isDefault) {
+      seenDefaultName = true;
+      if (defaultBrowserProfileId === null) {
+        defaultBrowserProfileId = profile.id;
+      }
+    }
+    uniqueBrowserProfiles.push({ id: profile.id, name: profile.name });
+  }
+  const browserProfileOptions: ReadonlyArray<readonly [value: string, label: string]> =
+    defaultBrowserProfileId !== null
+      ? uniqueBrowserProfiles.map((profile) => [profile.id, profile.name] as const)
+      : [
+          ["", "Agent default"] as const,
+          ...uniqueBrowserProfiles.map((profile) => [profile.id, profile.name] as const),
+        ];
+  const activeBrowserProfileValue =
+    boundBrowserProfileId !== null && seenBrowserProfileIds.has(boundBrowserProfileId)
+      ? boundBrowserProfileId
+      : (defaultBrowserProfileId ?? "");
 
   const swarmSummary = effort === "solo" ? "Solo" : `${effortLabel(effort)} · max ${maxSubagents}`;
 
@@ -417,7 +446,7 @@ export function AgentConfigCardBody(props: {
                 onClick={() => go("swarm", "back")}
                 className={cn(
                   THREAD_DETAILS_PANEL_ROW_CLASS,
-                  "flex cursor-pointer items-center gap-2",
+                  "flex cursor-pointer items-center gap-2 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                 )}
               >
                 <ArrowLeftIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
@@ -425,56 +454,12 @@ export function AgentConfigCardBody(props: {
               </button>
             </div>
           </div>
-          <div data-workspace-rows>
-            <div data-thread-details-block>
-              <button
-                type="button"
-                onClick={setAgentPicksModels}
-                className={cn(
-                  THREAD_DETAILS_PANEL_ROW_CLASS,
-                  "flex cursor-pointer items-center justify-between",
-                )}
-              >
-                <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Agent picks</span>
-                {policy.allowedWorkers.length === 0 ? (
-                  <CheckIcon aria-hidden className="ms-auto size-3.5 text-foreground" />
-                ) : null}
-              </button>
-            </div>
-          </div>
-          {enabledProviders.map((provider) => (
-            <div key={provider.instanceId} data-workspace-rows>
-              <div data-thread-details-block>
-                <div className="px-2.5 pt-1 pb-0.5 text-2xs font-medium text-muted-foreground">
-                  {provider.displayName ?? provider.driver}
-                </div>
-                {provider.models.map((model) => {
-                  const key = `${provider.instanceId}/${model.slug}`;
-                  const checked = policy.allowedWorkers.includes(key);
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => toggleAllowedModel(key)}
-                      className={cn(
-                        THREAD_DETAILS_PANEL_ROW_CLASS,
-                        "flex cursor-pointer items-center justify-between",
-                      )}
-                    >
-                      <span className="min-w-0 truncate text-xs font-normal text-foreground/85">
-                        {model.name}
-                      </span>
-                      <span className="ms-auto flex size-4 shrink-0 items-center justify-center">
-                        {checked ? (
-                          <CheckIcon aria-hidden className="size-3.5 text-foreground" />
-                        ) : null}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          ))}
+          <ModelGroupPicker
+            providers={enabledProviders}
+            allowedWorkers={policy.allowedWorkers}
+            onToggleModel={toggleAllowedModel}
+            onSelectAgentPicks={setAgentPicksModels}
+          />
         </section>
       </div>
     );
@@ -688,58 +673,64 @@ export function AgentConfigCardBody(props: {
                   onClick={() => setMoreOpen((open) => !open)}
                   className={cn(
                     THREAD_DETAILS_PANEL_ROW_CLASS,
-                    "flex cursor-pointer items-center justify-between text-muted-foreground",
+                    "flex cursor-pointer items-center justify-between text-muted-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
                   )}
                 >
                   <span className="text-xs font-medium">More options</span>
-                  {moreOpen ? (
-                    <ChevronDownIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
-                  ) : (
-                    <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
-                  )}
+                  <ChevronRightIcon
+                    aria-hidden
+                    data-j3-collapsible-chevron={moreOpen ? "open" : "closed"}
+                    className={THREAD_DETAILS_PANEL_CHEVRON_CLASS}
+                  />
                 </button>
-                {moreOpen ? (
-                  <div className="flex flex-col gap-0.5 pt-0.5">
-                    <MenuSelectRow<J3IsolationDefault>
-                      icon={FolderGit2Icon}
-                      label="Checkout"
-                      value={policy.isolation}
-                      options={[
-                        ["shared", "Shared"],
-                        ["worktree", "Own worktree"],
-                        ["auto", "Agent picks"],
-                      ]}
-                      onChange={(isolation) => savePolicy({ ...policy, isolation })}
-                    />
-                    <MenuSelectRow<J3SiblingPolicy>
-                      icon={GitForkIcon}
-                      label="New threads"
-                      value={policy.siblingPolicy}
-                      options={[
-                        ["off", "Never"],
-                        ["propose", "Ask first"],
-                        ["auto", "Freely"],
-                      ]}
-                      onChange={(siblingPolicy) =>
-                        savePolicy({
-                          ...policy,
-                          siblingPolicy,
-                          mode: siblingPolicy === "off" ? "subchats" : "subchats_and_siblings",
-                        })
-                      }
-                    />
-                    <MenuSelectRow<J3OversightStance>
-                      icon={ShieldCheckIcon}
-                      label="Review"
-                      value={policy.oversight === "inbox" ? "review" : policy.oversight}
-                      options={[
-                        ["review", "Agent checks"],
-                        ["autonomous", "Trust"],
-                      ]}
-                      onChange={(oversight) => savePolicy({ ...policy, oversight })}
-                    />
+                <div
+                  data-j3-collapsible={moreOpen ? "open" : "closed"}
+                  aria-hidden={!moreOpen}
+                  inert={!moreOpen}
+                >
+                  <div data-j3-collapsible-inner="">
+                    <div className="flex flex-col gap-0.5 pt-0.5">
+                      <MenuSelectRow<J3IsolationDefault>
+                        icon={FolderGit2Icon}
+                        label="Checkout"
+                        value={policy.isolation}
+                        options={[
+                          ["shared", "Shared"],
+                          ["worktree", "Own worktree"],
+                          ["auto", "Agent picks"],
+                        ]}
+                        onChange={(isolation) => savePolicy({ ...policy, isolation })}
+                      />
+                      <MenuSelectRow<J3SiblingPolicy>
+                        icon={GitForkIcon}
+                        label="New threads"
+                        value={policy.siblingPolicy}
+                        options={[
+                          ["off", "Never"],
+                          ["propose", "Ask first"],
+                          ["auto", "Freely"],
+                        ]}
+                        onChange={(siblingPolicy) =>
+                          savePolicy({
+                            ...policy,
+                            siblingPolicy,
+                            mode: siblingPolicy === "off" ? "subchats" : "subchats_and_siblings",
+                          })
+                        }
+                      />
+                      <MenuSelectRow<J3OversightStance>
+                        icon={ShieldCheckIcon}
+                        label="Review"
+                        value={policy.oversight === "inbox" ? "review" : policy.oversight}
+                        options={[
+                          ["review", "Agent checks"],
+                          ["autonomous", "Trust"],
+                        ]}
+                        onChange={(oversight) => savePolicy({ ...policy, oversight })}
+                      />
+                    </div>
                   </div>
-                ) : null}
+                </div>
               </div>
             </div>
           )}
@@ -1144,38 +1135,20 @@ export function AgentConfigCardBody(props: {
                 onCheckedChange={(checked) => setMuted(!checked)}
               />
             </label>
-            {browserProfiles.length > 0 ? (
-              <div
-                className={cn(
-                  "flex h-8 min-w-0 items-center justify-between gap-2 rounded-lg",
-                  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-2.5">
-                  <Globe2 aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                  <span
-                    className={cn(
-                      "truncate text-inbox-title font-medium text-foreground/80",
-                      THREAD_DETAILS_PANEL_LABEL_CLASS,
-                    )}
-                  >
-                    Browser profile
-                  </span>
-                </span>
-                <select
-                  aria-label="Default browser profile"
-                  value={boundBrowserProfileId ?? ""}
-                  onChange={(event) => setBrowserProfileId(event.target.value || null)}
-                  className="h-6 max-w-32 cursor-pointer rounded-md border border-border/60 bg-background/80 px-1.5 text-2xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                >
-                  <option value="">Default</option>
-                  {browserProfiles.map((profile) => (
-                    <option key={profile.id} value={profile.id}>
-                      {profile.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+            {browserProfileOptions.length > 0 ? (
+              <MenuSelectRow<string>
+                icon={Globe2}
+                label="Browser profile"
+                value={activeBrowserProfileValue}
+                options={browserProfileOptions}
+                onChange={(value) => {
+                  if (!value || value === defaultBrowserProfileId) {
+                    setBrowserProfileId(null);
+                  } else {
+                    setBrowserProfileId(value);
+                  }
+                }}
+              />
             ) : null}
           </div>
         </div>
@@ -1274,7 +1247,7 @@ function MenuSelectRow<Value extends string>(props: {
             type="button"
             className={cn(
               THREAD_DETAILS_PANEL_ROW_CLASS,
-              "flex cursor-pointer items-center justify-between",
+              "flex cursor-pointer items-center justify-between outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
             )}
           />
         }
@@ -1283,8 +1256,8 @@ function MenuSelectRow<Value extends string>(props: {
           <Icon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
           <span className={cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>{props.label}</span>
         </span>
-        <span className="ms-auto flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground">
-          <span>{activeLabel}</span>
+        <span className="ms-auto flex min-w-0 max-w-32 shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground">
+          <span className="truncate">{activeLabel}</span>
           <ChevronDownIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
         </span>
       </MenuTrigger>
