@@ -31,7 +31,7 @@ export const SETTINGS_PAGE_SUMMARIES: Readonly<Record<SettingsPath, string | Com
   "/settings/snap-shot": msg("Capture shortcut"),
   "/settings/providers": ProvidersSummary,
   "/settings/tools": msg("MCP servers"),
-  "/settings/threads": msg("Model, permissions, snooze"),
+  "/settings/threads": msg("Models, usage limits"),
   "/settings/browser": msg("Profiles, zoom"),
   "/settings/devices": msg("Device sources, agent access"),
   "/settings/scheduled-tasks": msg("Prompts on a schedule"),
@@ -44,7 +44,7 @@ export const SETTINGS_PAGE_SUMMARIES: Readonly<Record<SettingsPath, string | Com
   "/settings/maintenance": msg("Background activity, storage"),
   "/settings/labs": msg("Experiments"),
   "/settings/about": AboutSummary,
-  "/settings/archived": msg("Archived threads"),
+  "/settings/archived": msg("Archived chats"),
   "/settings/diagnostics": msg("Logs, telemetry"),
 };
 

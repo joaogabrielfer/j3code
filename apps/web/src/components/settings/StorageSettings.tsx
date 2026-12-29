@@ -53,6 +53,59 @@ import {
 import { settingsScopeEnvironmentLabel } from "./settingsScopeAxis";
 import { commitNumberFieldOnEnter } from "./commitNumberFieldOnEnter";
 
+export function DefaultProjectsDirectoryRow() {
+  const setting = useSearchableSetting();
+  const gt = useGT();
+  const { targets } = useSettingsScope();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const mixed = useScopedSettingsMixed(["defaultProjectsDirectory"]);
+  const edited = useRef(false);
+  const draft = useRef("");
+  const scopeKey = targets.map((target) => target.environmentId).join(",");
+
+  return (
+    <SettingsRow
+      {...setting("storage-default-projects-location")}
+      description={gt`Base folder used when creating new projects or promoting quick side-chats (for example, ~/projects).`}
+      serverScoped
+      settingKeys={["defaultProjectsDirectory"]}
+      resetAction={
+        mixed || settings.defaultProjectsDirectory !== "" ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset default projects directory`}
+            onClick={() => updateSettings({ defaultProjectsDirectory: "" })}
+          />
+        ) : null
+      }
+      control={
+        <Input
+          key={`${scopeKey}:${mixed}:${settings.defaultProjectsDirectory}`}
+          aria-label={gt`Default projects directory`}
+          autoCapitalize="none"
+          spellCheck={false}
+          placeholder={mixed ? gt`Mixed` : gt`e.g. ~/projects`}
+          defaultValue={mixed ? "" : settings.defaultProjectsDirectory}
+          onFocus={(event) => {
+            draft.current = event.target.value;
+          }}
+          onChange={(event) => {
+            edited.current = true;
+            draft.current = resolvePastedPath(draft.current, event.target.value);
+            event.target.value = draft.current;
+          }}
+          onBlur={(event) => {
+            const value = event.target.value.trim();
+            if (edited.current && (mixed || value !== settings.defaultProjectsDirectory))
+              updateSettings({ defaultProjectsDirectory: value });
+            edited.current = false;
+          }}
+        />
+      }
+    />
+  );
+}
+
 export function WorktreesDirectoryRow() {
   const setting = useSearchableSetting();
   const gt = useGT();
@@ -74,7 +127,7 @@ export function WorktreesDirectoryRow() {
   return (
     <SettingsRow
       {...setting("storage-worktrees-location")}
-      description={gt`Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the T3 home folder.`}
+      description={gt`Folder where new worktrees are created, on any drive, such as D:\\worktrees or ~/worktrees. Existing worktrees stay where they are. Leave empty to use the J3 home folder.`}
       serverScoped
       settingKeys={["worktreesDirectory"]}
       resetAction={
@@ -632,7 +685,7 @@ export function WorktreeCleanupSection() {
   const messages = useMessages();
   const setting = useSearchableSetting();
   const gt = useGT();
-  const { scope, environments, connectedEnvironments, targets, target } = useSettingsScope();
+  const { scope, connectedEnvironments, targets, target } = useSettingsScope();
   const scopedSettings = useScopedSettings();
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
   const settings = {
@@ -791,37 +844,6 @@ export function WorktreeCleanupSection() {
               // The keep-when search result lands on this section, not its row.
               targetIds={["storage-worktrees", setting("storage-worktree-keep-when").id]}
             >
-              {connectedEnvironments.length > 0 &&
-                connectedEnvironments.every(
-                  (environment) =>
-                    environment.serverConfig?.environment.capabilities.settledWorktreeCleanup ===
-                    true,
-                ) && (
-                  <SettingsRow
-                    title={gt`Delete settled worktrees`}
-                    managedPaths={lockablePath("worktreeSettledAfterDays")}
-                    status={[
-                      ruleStatus("worktreeSettledAfterDays"),
-                      environments.length > connectedEnvironments.length
-                        ? gt`Offline machines will not get this setting`
-                        : undefined,
-                    ]
-                      .filter(Boolean)
-                      .join(". ")}
-                    description={gt`Remove worktrees this many days after their thread settles. Set 0 days to remove them at the next cleanup. Branches and thread history are kept.`}
-                    serverScoped={!isProjectScope}
-                    control={
-                      <RetentionControl
-                        label={gt`Delete settled worktrees`}
-                        value={settings.worktreeSettledAfterDays}
-                        minimum={0}
-                        onChange={(worktreeSettledAfterDays, onFailed) =>
-                          updateWorktree({ worktreeSettledAfterDays }, { onFailed })
-                        }
-                      />
-                    }
-                  />
-                )}
               <SettingsRow
                 title={gt`Delete unchanged worktrees`}
                 status={ruleStatus("worktreeUnchanged")}

@@ -110,7 +110,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/keybindings": msg("Keybindings"),
   "/settings/snap-shot": msg("SnapShots"),
   "/settings/providers": msg("Providers"),
-  "/settings/threads": msg("Threads"),
+  "/settings/threads": msg("Chats"),
   "/settings/browser": msg("Browser"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
@@ -214,20 +214,22 @@ export function keybindingSearchAnchorId<Command extends KeybindingCommand>(comm
 
 const untranslated = ((message) => message) as MessageResolver;
 
-const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.toSorted((left, right) =>
-  commandLabel(left).localeCompare(commandLabel(right)),
-).map((command) => {
-  const defaultKeys = DEFAULT_KEYBINDINGS.filter((binding) => binding.command === command).map(
-    (binding) => binding.key,
-  );
-  return {
-    id: keybindingSearchAnchorId(command),
-    title: commandLabel(command, untranslated),
-    to: "/settings/keybindings" as const,
-    searchTerms: [command, ...defaultKeys],
-    secondary: true,
-  };
-});
+const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.filter(
+  (command) => command !== "thread.settle",
+)
+  .toSorted((left, right) => commandLabel(left).localeCompare(commandLabel(right)))
+  .map((command) => {
+    const defaultKeys = DEFAULT_KEYBINDINGS.filter((binding) => binding.command === command).map(
+      (binding) => binding.key,
+    );
+    return {
+      id: keybindingSearchAnchorId(command),
+      title: commandLabel(command, untranslated),
+      to: "/settings/keybindings" as const,
+      searchTerms: [command, ...defaultKeys],
+      secondary: true,
+    };
+  });
 
 export function sourceControlHostSettingsSearchId(kind: string) {
   return `source-control-host-${kind}` as const;
@@ -300,11 +302,19 @@ const SETTINGS_SEARCH_ITEMS = [
       msg("Delete worktrees with deleted threads"),
       msg("Delete merged worktrees"),
       msg("Delete inactive worktrees"),
-      msg("Delete settled worktrees"),
       msg("Delete unchanged worktrees"),
       msg(
-        "disk storage automatic delete deleted archived threads old inactive merged settled unchanged worktrees retention days project inherit off custom",
+        "disk storage automatic delete deleted archived threads old inactive merged unchanged worktrees retention days project inherit off custom",
       ),
+    ],
+  },
+  {
+    id: "storage-default-projects-location",
+    title: msg("Default projects directory"),
+    to: "/settings/general",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("base folder path directory home new projects quick side chats promote location"),
     ],
   },
   {
@@ -361,15 +371,6 @@ const SETTINGS_SEARCH_ITEMS = [
     environmentOnly: true,
   },
   {
-    id: "default-permissions",
-    title: msg("Permissions"),
-    to: "/settings/threads",
-    scope: "project-defaults",
-    searchTerms: [
-      msg("new thread default runtime mode supervised approvals auto accept edits full access"),
-    ],
-  },
-  {
     id: "color-scheme",
     title: msg("Color scheme"),
     to: "/settings/appearance",
@@ -423,7 +424,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
     searchTerms: [
       msg(
-        "customize show hide panel card environment editor scripts branch pull request git changes servers automations lineage usage limits 5 hour weekly quota tokens context window",
+        "customize show hide panel card environment editor scripts branch pull request git changes servers usage limits 5 hour weekly quota tokens context window",
       ),
     ],
   },
@@ -539,32 +540,6 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("sort projects sidebar manual created recent")],
   },
   {
-    id: "snooze-options",
-    title: msg("Snooze options"),
-    to: "/settings/threads",
-    searchTerms: [msg("snooze presets times later tonight tomorrow next week remind")],
-    environmentOnly: true,
-    scope: "environment-defaults",
-  },
-  {
-    id: "snooze-limited-threads",
-    title: msg("Snooze until limits reset"),
-    to: "/settings/threads",
-    searchTerms: [msg("usage quota rate limit reset wake recover continue")],
-  },
-  {
-    id: "auto-resume-limited-threads",
-    title: msg("Resume after usage limits"),
-    to: "/settings/threads",
-    searchTerms: [msg("usage quota rate limit reset recover continue")],
-  },
-  {
-    id: "working-shelf",
-    title: msg("Working section"),
-    to: "/settings/general",
-    searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
-  },
-  {
     id: "boring-sidebar",
     title: msg("Boring sidebar (group by project)"),
     to: "/settings/labs",
@@ -640,13 +615,6 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "guest-links",
-    title: msg("Guest links"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
-  },
-  {
     id: "workflows-beta",
     title: msg("Workflows"),
     to: "/settings/labs",
@@ -677,15 +645,6 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/labs",
     scope: "environment-defaults",
     searchTerms: [msg("beta mcp server gateway sign in oauth token claude codex connector proxy")],
-  },
-  {
-    id: "simlock-hosts",
-    title: msg("Simlock device hosts (alpha)"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg("beta alpha simlock callstack simulator emulator ios android pool lease gateway"),
-    ],
   },
   {
     id: "worktree-fast-checkout",
@@ -837,51 +796,17 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("test voice speech model transcription recognition")],
   },
   {
-    id: "auto-settle-inactive-threads",
-    title: msg("Auto-settle inactive threads"),
-    to: "/settings/threads",
-    searchTerms: [msg("sidebar inactivity days no activity automatically")],
-    requiresThreadAutoSettlement: true,
-    scope: "project-defaults",
-  },
-  {
     id: "compact-idle-threads",
-    title: msg("Compact idle threads"),
+    title: msg("Compact idle chats"),
     to: "/settings/providers",
     scope: "environment-defaults",
     searchTerms: [msg("claude context compaction idle cache tokens usage summary resume")],
   },
   {
-    id: "auto-settle-merged-threads",
-    title: msg("Auto-settle merged threads"),
-    to: "/settings/threads",
-    searchTerms: [msg("pull request merge closed automatically sidebar")],
-    requiresThreadAutoSettlement: true,
-    scope: "project-defaults",
-  },
-  {
-    id: "keep-threads-with-pull-requests",
-    title: msg("Keep threads with a PR"),
-    to: "/settings/threads",
-    targetId: "auto-settle-inactive-threads",
-    searchTerms: [msg("pull request inactivity auto-settle merge close sidebar")],
-    requiresThreadAutoSettlement: true,
-    scope: "project-defaults",
-  },
-  {
-    id: "days-before-auto-settle",
-    title: msg("Days of inactivity before auto-settle"),
-    to: "/settings/threads",
-    targetId: "auto-settle-inactive-threads",
-    searchTerms: [msg("thread timeout activity sidebar")],
-    requiresThreadAutoSettlement: true,
-    scope: "project-defaults",
-  },
-  {
     id: "thread-notifications",
-    title: msg("Thread notifications"),
+    title: msg("Chat notifications"),
     to: "/settings/general",
-    searchTerms: [msg("notification sound alert completion input approval desktop")],
+    searchTerms: [msg("notification sound alert completion input approval desktop chat")],
   },
   {
     id: "in-app-notifications",
@@ -1002,7 +927,7 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "continue-threads-after-server-update",
-    title: msg("Continue threads after restarts"),
+    title: msg("Continue chats after restarts"),
     to: "/settings/maintenance",
     scope: "project-defaults",
     searchTerms: [
@@ -1195,16 +1120,6 @@ const SETTINGS_SEARCH_ITEMS = [
       msg("Resource timeline"),
       msg("Live process tree"),
       msg("Instrumented application I/O"),
-    ],
-  },
-  {
-    id: "agent-feedback",
-    title: msg("Agent feedback"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    agentFeedbackOnly: true,
-    searchTerms: [
-      msg("report bug problem t3 team send feedback agents tools automatic when i ask"),
     ],
   },
   {
@@ -1739,9 +1654,9 @@ const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "archive",
-    title: msg("Archived threads"),
+    title: msg("Archived chats"),
     to: "/settings/archived",
-    searchTerms: [msg("restore reopen deleted history projects")],
+    searchTerms: [msg("restore reopen deleted history projects chats")],
   },
 ] as const satisfies ReadonlyArray<SettingsSearchItem>;
 

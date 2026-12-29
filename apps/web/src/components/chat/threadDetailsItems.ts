@@ -21,12 +21,6 @@ export const THREAD_DETAILS_ITEMS = [
     label: msg({ context: "thread details item: running dev servers" })`Servers`,
     defaultVisible: true,
   },
-  { id: "automations", label: msg("Automations"), defaultVisible: false },
-  {
-    id: "lineage",
-    label: msg({ context: "thread details item: parent and child agents" })`Lineage`,
-    defaultVisible: false,
-  },
   { id: "sideChats", label: msg("Side chats"), defaultVisible: false },
   { id: "tasks", label: msg("Agent tasks"), defaultVisible: false },
   { id: "usage", label: msg("Usage limits"), defaultVisible: true },
@@ -38,7 +32,11 @@ export const THREAD_DETAILS_ITEMS = [
   },
 ] as const;
 
-export type ThreadDetailsItemId = (typeof THREAD_DETAILS_ITEMS)[number]["id"];
+// Retired T3-only ids stay in the type so existing consumers and saved settings keep compiling.
+type RetiredThreadDetailsItemId = "automations" | "lineage";
+export type ThreadDetailsItemId =
+  | (typeof THREAD_DETAILS_ITEMS)[number]["id"]
+  | RetiredThreadDetailsItemId;
 export type ThreadDetailsVisibility = Readonly<Record<ThreadDetailsItemId, boolean>>;
 
 type ThreadDetailsItem = (typeof THREAD_DETAILS_ITEMS)[number];
@@ -101,8 +99,7 @@ export const THREAD_DETAILS_BLOCKS = [
     group: null,
     label: msg({ context: "thread details item: running dev servers" })`Servers`,
   },
-  { id: "automations", group: null, label: msg("Automations") },
-  { id: "relationships", group: null, label: msg("Lineage and side chats") },
+  { id: "relationships", group: null, label: msg("Side chats") },
   { id: "tasks", group: null, label: msg("Agent tasks") },
   { id: "usage", group: null, label: msg("Usage limits") },
   { id: "context", group: null, label: msg("Context window") },
@@ -113,9 +110,22 @@ export const THREAD_DETAILS_BLOCKS = [
   },
 ] as const;
 
-export type ThreadDetailsBlockId = (typeof THREAD_DETAILS_BLOCKS)[number]["id"];
+type RetiredThreadDetailsBlockId = "automations";
+export type ThreadDetailsBlockId =
+  | (typeof THREAD_DETAILS_BLOCKS)[number]["id"]
+  | RetiredThreadDetailsBlockId;
 
-const DEFAULT_BLOCK_ORDER = THREAD_DETAILS_BLOCKS.map((block) => block.id);
+const DEFAULT_BLOCK_ORDER: ReadonlyArray<ThreadDetailsBlockId> = (() => {
+  const active = THREAD_DETAILS_BLOCKS.map((block) => block.id as ThreadDetailsBlockId);
+  const relationshipIndex = active.indexOf("relationships");
+  return relationshipIndex === -1
+    ? active
+    : [
+        ...active.slice(0, relationshipIndex),
+        "automations" as const,
+        ...active.slice(relationshipIndex),
+      ];
+})();
 
 /** Saved order first; a block it never mentions, such as one added later, keeps its default neighbor. */
 export function resolveThreadDetailsOrder(

@@ -4,6 +4,7 @@ import {
   DEFAULT_J3_DELEGATION_POLICY,
   type J3AgentPermissions,
   type J3DelegationPolicy,
+  type J3DmDeliveryMode,
   type J3GlobalMemoryPermission,
   type J3PermissionDecision,
   type J3SwarmEffort,
@@ -376,6 +377,13 @@ const SWARM_EFFORTS: ReadonlyArray<readonly [J3SwarmEffort, string]> = [
   ["deep", "Deep"],
 ];
 
+const DM_DELIVERY_OPTIONS: ReadonlyArray<readonly [J3DmDeliveryMode, string]> = [
+  ["wake", "Wake"],
+  ["buffer", "Buffer"],
+];
+
+const DEFAULT_DM_DELIVERY: J3DmDeliveryMode = DEFAULT_J3_DELEGATION_POLICY.dmDelivery ?? "wake";
+
 /** Settings panel widget for customizing default agent permissions and swarm defaults globally. */
 export function AgentPermissionDefaultsSettings() {
   const defaultPermissions = useJ3Workspace(
@@ -387,10 +395,12 @@ export function AgentPermissionDefaultsSettings() {
 
   const effort: J3SwarmEffort = defaultDelegation.swarmEffort ?? "balanced";
   const maxSubagents = Math.max(1, Math.min(12, defaultDelegation.maxParallel));
+  const dmDelivery: J3DmDeliveryMode = defaultDelegation.dmDelivery ?? DEFAULT_DM_DELIVERY;
   const isFactoryDefault =
     permissionsEqual(defaultPermissions, DEFAULT_J3_AGENT_PERMISSIONS) &&
     effort === (DEFAULT_J3_DELEGATION_POLICY.swarmEffort ?? "balanced") &&
-    maxSubagents === DEFAULT_J3_DELEGATION_POLICY.maxParallel;
+    maxSubagents === DEFAULT_J3_DELEGATION_POLICY.maxParallel &&
+    dmDelivery === DEFAULT_DM_DELIVERY;
 
   const savePermissions = (nextPermissions: J3AgentPermissions) => {
     const nextDelegation: J3DelegationPolicy = {
@@ -492,6 +502,20 @@ export function AgentPermissionDefaultsSettings() {
               {maxSubagents}
             </span>
           </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-foreground/90">Default DM delivery</div>
+            <div className="text-2xs text-muted-foreground">
+              Whether direct messages wake an agent immediately or buffer until its next turn.
+            </div>
+          </div>
+          <SegmentedPermissionControl<J3DmDeliveryMode>
+            label="Default DM delivery"
+            value={dmDelivery}
+            options={DM_DELIVERY_OPTIONS}
+            onChange={(nextDelivery) => saveDelegation({ dmDelivery: nextDelivery })}
+          />
         </div>
       </div>
     </div>

@@ -326,14 +326,17 @@ export function buildKeybindingRows(
   sendShortcut: ClientSettings["sendShortcut"] = "enter",
   resolve: MessageResolver = mSource,
 ): ReadonlyArray<KeybindingRow> {
+  const visibleKeybindings = keybindings.filter(
+    (binding) => !HIDDEN_KEYBINDING_COMMANDS.has(binding.command),
+  );
   // Multiline sending can use either shortcut; settings have no active composer prompt.
   const modifierModes =
     sendShortcut === "mod-enter-multiline" ? [false, true] : [sendShortcut === "mod-enter"];
-  const previewLabels = keybindings.map(() => new Set<string>());
+  const previewLabels = visibleKeybindings.map(() => new Set<string>());
   for (const composerRequiresModifier of modifierModes) {
     const laterBindings = new Set<string>();
-    for (let index = keybindings.length - 1; index >= 0; index--) {
-      const binding = keybindings[index]!;
+    for (let index = visibleKeybindings.length - 1; index >= 0; index--) {
+      const binding = visibleKeybindings[index]!;
       const when = whenAstToExpression(binding.whenAst);
       if (when === "false") continue;
       const shortcut = shortcutForContext(binding, { composerRequiresModifier });
@@ -347,8 +350,8 @@ export function buildKeybindingRows(
     }
   }
   const rowsById = new Map<string, KeybindingRow>();
-  for (const [index, binding] of keybindings.entries()) {
-    const defaultBinding = defaultBindingForBinding(binding, keybindings);
+  for (const [index, binding] of visibleKeybindings.entries()) {
+    const defaultBinding = defaultBindingForBinding(binding, visibleKeybindings);
     const key = shortcutToKeybindingInput(binding.shortcut);
     const when = whenAstToExpression(binding.whenAst);
     const id = keybindingRowId(binding.command, key, when);
@@ -370,9 +373,9 @@ export function buildKeybindingRows(
     });
   }
   // List commands with no shortcut so search finds them and they can be assigned in place.
-  const boundCommands = new Set(keybindings.map((binding) => binding.command));
+  const boundCommands = new Set(visibleKeybindings.map((binding) => binding.command));
   for (const command of STATIC_KEYBINDING_COMMANDS) {
-    if (boundCommands.has(command)) continue;
+    if (HIDDEN_KEYBINDING_COMMANDS.has(command) || boundCommands.has(command)) continue;
     const id = keybindingRowId(command, "", "");
     rowsById.set(id, {
       id,
@@ -540,14 +543,19 @@ export function buildKeybindingCommandOptions(
   keybindings: ResolvedKeybindingsConfig,
   resolve: MessageResolver = mSource,
 ): ReadonlyArray<KeybindingCommandOption> {
-  const commands = new Set<KeybindingCommand>(STATIC_KEYBINDING_COMMANDS);
+  const commands = new Set<KeybindingCommand>(
+    STATIC_KEYBINDING_COMMANDS.filter((command) => !HIDDEN_KEYBINDING_COMMANDS.has(command)),
+  );
   for (const binding of keybindings) {
+    if (HIDDEN_KEYBINDING_COMMANDS.has(binding.command)) continue;
     commands.add(binding.command);
   }
   return [...commands].toSorted((left, right) =>
     compareCommands(left, right, (command) => commandLabel(command, resolve)),
   );
 }
+
+const HIDDEN_KEYBINDING_COMMANDS: ReadonlySet<KeybindingCommand> = new Set(["thread.settle"]);
 
 const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "workspace.focusNext": msg("Focus Next Workspace Area"),
@@ -603,7 +611,7 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "composer.branch": msg("Composer: Branch"),
   "chat.new": msg("Chat: New"),
   "chat.newLocal": msg("Chat: New Local"),
-  "chat.newWithoutProject": msg("Chat: New Without Project"),
+  "chat.newWithoutProject": msg("Chat: New Scratch Chat"),
   "chat.find": msg("Chat: Find"),
   "chat.citeSelection": msg("Chat: Cite Selection"),
   "editor.openFavorite": msg("Editor: Open Favorite"),
@@ -614,7 +622,6 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "thread.previous": msg("Thread: Previous"),
   "thread.next": msg("Thread: Next"),
   "thread.toggleRead": msg("Thread: Toggle Read/Unread"),
-  "thread.settle": msg("Thread: Settle"),
   "thread.pin": msg("Thread: Pin"),
   "thread.popout": msg("Thread: Pop Out into Window"),
   "thread.regenerateTitle": msg("Thread: Regenerate Title"),
