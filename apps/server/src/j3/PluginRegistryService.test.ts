@@ -173,9 +173,20 @@ describe("PluginRegistryService", () => {
             expect(html).toContain('pluginId = "hello"');
             expect(html).toContain("j3:plugin:sendToChat");
             expect(html).toContain("j3:plugin:openRef");
+            expect(html).toContain("j3:plugin:storage:get");
+            expect(html).toContain("j3:plugin:storage:set");
+            expect(html).toContain("j3:plugin:storage:result");
             expect(html).toContain("j3:theme");
+            expect(html).toContain("data.vars");
+            expect(html).toContain('params.get("refUri")');
             expect(html).toContain("document.documentElement");
             expect(html).toContain("window.parent.postMessage");
+            expect(html).toContain("<style data-j3-theme-fallback>");
+            expect(html).toContain("--background:#fafafa");
+            expect(html).toContain("prefers-color-scheme:dark");
+            expect(html.indexOf("<style data-j3-theme-fallback>")).toBeLessThan(
+              html.indexOf("</head>"),
+            );
             expect(html.indexOf("<script data-j3-bridge>")).toBeLessThan(html.indexOf("</head>"));
 
             const cssAsset = yield* registry.readPluginAsset("hello", "styles.css");

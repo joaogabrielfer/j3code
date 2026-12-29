@@ -434,6 +434,7 @@ export type J3CreateArtifactInput = typeof J3CreateArtifactInput.Type;
 export const J3PatchArtifactInput = Schema.Struct({
   idOrSlug: TrimmedNonEmptyString,
   expectedVersion: Schema.Number,
+  kind: Schema.optionalKey(J3ArtifactKind),
   title: Schema.optionalKey(TrimmedNonEmptyString),
   content: Schema.String,
   author: Schema.optionalKey(TrimmedNonEmptyString),

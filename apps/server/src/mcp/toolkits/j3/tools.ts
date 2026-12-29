@@ -597,6 +597,21 @@ const ChannelAddMember = writing(
     success: Ok,
   }),
 );
+const ChannelJoin = writing(
+  "Join a group room",
+  Tool.make("channel_join", {
+    ...shared,
+    description:
+      "Join an existing #room by room ID or #title. Auto-registers this thread as a room-capable agent and asks the user for permission when required.",
+    parameters: Schema.Struct({
+      room: TrimmedNonEmptyString,
+    }),
+    success: Schema.Struct({
+      channelId: Schema.String,
+      title: Schema.String,
+    }),
+  }),
+);
 const ChannelDelete = writing(
   "Delete a room",
   Tool.make("channel_delete", {
@@ -806,6 +821,7 @@ export const J3Toolkit = Toolkit.make(
   ChannelCreate,
   ChannelSpawnSubchat,
   ChannelAddMember,
+  ChannelJoin,
   ChannelDelete,
   ChannelMoveProject,
   BotMake,

@@ -107,17 +107,27 @@ const normalizeBackendUrl = (raw: string | undefined): string | null => {
   }
 };
 
+const THEME_FALLBACK_STYLE = `<style data-j3-theme-fallback>
+:root{color-scheme:light dark;--background:#fafafa;--foreground:#18181b;--card:#ffffff;--card-foreground:#18181b;--muted:#f4f4f5;--muted-foreground:#71717a;--border:#e4e4e7;--primary:#4f46e5;--primary-foreground:#ffffff;--info:#2563eb;--success:#16a34a;--warning:#d97706;--destructive:#dc2626}
+@media (prefers-color-scheme:dark){:root{--background:#000000;--foreground:#f1f3f7;--card:#09090b;--card-foreground:#f1f3f7;--muted:#18181b;--muted-foreground:#a1a1aa;--border:rgba(255,255,255,0.08);--primary:#5b5bd6;--primary-foreground:#ffffff;--info:#60a5fa;--success:#4ade80;--warning:#fbbf24;--destructive:#f87171}}
+body{background:var(--background);color:var(--foreground)}
+</style>`;
+
 const BRIDGE_SCRIPT_TEMPLATE = `<script data-j3-bridge>
 (function () {
   "use strict";
   var pluginId = __J3_PLUGIN_ID__;
   var root = document.documentElement;
+  var pendingStorage = {};
+  var storageSeq = 0;
+  var memoryStorage = {};
   function readContext() {
     var params = new URLSearchParams(window.location.search);
     return {
       pluginId: pluginId,
       channelId: params.get("channelId"),
-      projectId: params.get("projectId")
+      projectId: params.get("projectId"),
+      refUri: params.get("refUri")
     };
   }
   function post(message) {
@@ -127,12 +137,75 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script data-j3-bridge>
   }
   function applyTheme(data) {
     if (!data || typeof data !== "object") return;
-    var source = data.variables || data.cssVariables || data.theme || data;
+    var source = data.vars || data.variables || data.cssVariables || data.theme || data;
     if (!source || typeof source !== "object") return;
     Object.keys(source).forEach(function (key) {
       if (key === "type") return;
       var value = source[key];
       if (typeof value === "string") root.style.setProperty(key, value);
+    });
+  }
+  function scopedStorageKey(key) {
+    return "j3:plugin:" + pluginId + ":" + String(key == null ? "" : key);
+  }
+  function parseStored(raw) {
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw !== "string") return raw;
+    try {
+      return JSON.parse(raw);
+    } catch (error) {
+      return raw;
+    }
+  }
+  function localGet(key) {
+    var scoped = scopedStorageKey(key);
+    try {
+      var raw = window.localStorage.getItem(scoped);
+      if (raw !== null) return parseStored(raw);
+    } catch (error) {}
+    return Object.prototype.hasOwnProperty.call(memoryStorage, scoped)
+      ? memoryStorage[scoped]
+      : null;
+  }
+  function localSet(key, value) {
+    var scoped = scopedStorageKey(key);
+    var serialized = value === undefined ? null : JSON.stringify(value);
+    if (serialized === null) {
+      delete memoryStorage[scoped];
+      try { window.localStorage.removeItem(scoped); } catch (error) {}
+      return null;
+    }
+    try { memoryStorage[scoped] = JSON.parse(serialized); } catch (error) { memoryStorage[scoped] = value; }
+    try { window.localStorage.setItem(scoped, serialized); } catch (error) {}
+    return value;
+  }
+  function storageRequest(action, key, value) {
+    return new Promise(function (resolve) {
+      if (!window.parent || window.parent === window) {
+        resolve(action === "get" ? localGet(key) : localSet(key, value));
+        return;
+      }
+      storageSeq += 1;
+      var requestId = pluginId + ":" + storageSeq;
+      var timer = setTimeout(function () {
+        delete pendingStorage[requestId];
+        resolve(action === "get" ? localGet(key) : localSet(key, value));
+      }, 1200);
+      pendingStorage[requestId] = {
+        resolve: function (result) {
+          clearTimeout(timer);
+          resolve(result);
+        }
+      };
+      var message = {
+        type: action === "get" ? "j3:plugin:storage:get" : "j3:plugin:storage:set",
+        requestId: requestId,
+        key: scopedStorageKey(key)
+      };
+      if (action === "set") {
+        message.value = value === undefined ? null : JSON.stringify(value);
+      }
+      post(message);
     });
   }
   window.j3 = {
@@ -152,12 +225,35 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script data-j3-bridge>
     openRef: function (refUri) {
       post({ type: "j3:plugin:openRef", refUri: String(refUri == null ? "" : refUri) });
     },
+    storage: {
+      get: function (key) {
+        return storageRequest("get", key);
+      },
+      set: function (key, value) {
+        return storageRequest("set", key, value).then(function () {
+          return value;
+        });
+      }
+    },
     getContext: readContext
   };
   window.addEventListener("message", function (event) {
     var data = event.data;
-    if (!data || data.type !== "j3:theme") return;
-    applyTheme(data);
+    if (!data || typeof data !== "object") return;
+    if (data.type === "j3:theme") {
+      applyTheme(data);
+      return;
+    }
+    if (data.type === "j3:plugin:storage:result" || data.type === "j3:storage:result") {
+      var pending = pendingStorage[data.requestId];
+      if (!pending) return;
+      delete pendingStorage[data.requestId];
+      if (data.error) {
+        pending.resolve(null);
+        return;
+      }
+      pending.resolve(parseStored(data.value));
+    }
   });
 })();
 </script>`;
@@ -169,9 +265,14 @@ const buildBridgeScript = (pluginId: string): string => {
 
 const injectBridgeIntoHtml = (html: string, pluginId: string): string => {
   const script = buildBridgeScript(pluginId);
-  const headCloseIndex = html.toLowerCase().indexOf("</head>");
-  if (headCloseIndex === -1) return `${script}${html}`;
-  return `${html.slice(0, headCloseIndex)}${script}${html.slice(headCloseIndex)}`;
+  const headOpen = /<head[^>]*>/i.exec(html);
+  const withFallback =
+    headOpen !== null
+      ? `${html.slice(0, headOpen.index + headOpen[0].length)}${THEME_FALLBACK_STYLE}${html.slice(headOpen.index + headOpen[0].length)}`
+      : `${THEME_FALLBACK_STYLE}${html}`;
+  const headCloseIndex = withFallback.toLowerCase().indexOf("</head>");
+  if (headCloseIndex === -1) return `${script}${withFallback}`;
+  return `${withFallback.slice(0, headCloseIndex)}${script}${withFallback.slice(headCloseIndex)}`;
 };
 
 const decodeAssetPath = (assetPath: string): string => {

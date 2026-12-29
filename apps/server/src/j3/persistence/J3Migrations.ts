@@ -403,6 +403,21 @@ const migration006GraphsAndRoutines: J3Migration = {
     }),
 };
 
+const migration007ArtifactState: J3Migration = {
+  id: 7,
+  name: "007_j3_artifact_state",
+  run: (sql) =>
+    sql`
+      CREATE TABLE IF NOT EXISTS j3_artifact_state (
+        artifact_id TEXT PRIMARY KEY,
+        state_json TEXT NOT NULL DEFAULT '{}',
+        state_version INTEGER NOT NULL DEFAULT 0,
+        events_json TEXT NOT NULL DEFAULT '[]',
+        updated_at TEXT NOT NULL
+      )
+    `.pipe(Effect.asVoid),
+};
+
 export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
   migration001Foundation,
   migration002PoliciesAndShelf,
@@ -410,6 +425,7 @@ export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
   migration004UserProfileAndDmBuffer,
   migration005UnifyMemoryTreeIds,
   migration006GraphsAndRoutines,
+  migration007ArtifactState,
 ];
 
 export const J3_MIGRATION_HEAD = J3_MIGRATIONS[J3_MIGRATIONS.length - 1]?.id ?? 0;

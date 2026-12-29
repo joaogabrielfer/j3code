@@ -8,6 +8,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import {
   J3OperationError,
   type J3Artifact,
@@ -22,6 +23,14 @@ import { InboxActivityService } from "./InboxActivityService.ts";
 import { RefGraphService } from "./RefGraphService.ts";
 import { J3Database } from "./persistence/J3Database.ts";
 import { setJ3ThreadContextPart } from "./threadContext.ts";
+
+export interface ArtifactStateRecord {
+  readonly artifactId: string;
+  readonly state: Record<string, unknown>;
+  readonly stateVersion: number;
+  readonly events: ReadonlyArray<unknown>;
+  readonly updatedAt: string | null;
+}
 
 export interface ArtifactServiceShape {
   readonly listArtifacts: (
@@ -38,6 +47,16 @@ export interface ArtifactServiceShape {
   readonly listRevisions: (
     artifactId: string,
   ) => Effect.Effect<ReadonlyArray<J3ArtifactRevision>, J3OperationError>;
+  readonly getArtifactState: (
+    idOrSlug: string,
+  ) => Effect.Effect<ArtifactStateRecord, J3OperationError>;
+  readonly patchArtifactState: (
+    idOrSlug: string,
+    input: {
+      readonly patch?: Record<string, unknown>;
+      readonly event?: unknown;
+    },
+  ) => Effect.Effect<ArtifactStateRecord, J3OperationError>;
   readonly exportArtifactToFile: (
     idOrSlug: string,
     targetPath?: string,
@@ -78,9 +97,53 @@ interface RevisionRow {
   readonly created_at: string;
 }
 
+interface ArtifactStateRow {
+  readonly artifact_id: string;
+  readonly state_json: string;
+  readonly state_version: number;
+  readonly events_json: string;
+  readonly updated_at: string;
+}
+
 interface MessageIdRow {
   readonly id: string;
 }
+
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const mergeState = (
+  base: Record<string, unknown>,
+  patch: Record<string, unknown>,
+): Record<string, unknown> => {
+  const merged: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(patch)) {
+    const current = merged[key];
+    merged[key] =
+      isPlainRecord(current) && isPlainRecord(value) ? mergeState(current, value) : value;
+  }
+  return merged;
+};
+
+const parseStateJson = (raw: string): Record<string, unknown> => {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return isPlainRecord(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+};
+
+const parseEventsJson = (raw: string): ReadonlyArray<unknown> => {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
 
 const mapArtifactRow = (row: ArtifactRow): J3Artifact => ({
   id: row.id,
@@ -101,6 +164,14 @@ const mapRevisionRow = (row: RevisionRow): J3ArtifactRevision => ({
   content: row.content,
   author: row.author,
   createdAt: row.created_at,
+});
+
+const mapArtifactStateRow = (row: ArtifactStateRow): ArtifactStateRecord => ({
+  artifactId: row.artifact_id,
+  state: parseStateJson(row.state_json),
+  stateVersion: row.state_version,
+  events: parseEventsJson(row.events_json),
+  updatedAt: row.updated_at,
 });
 
 export const artifactRefUri = (kind: J3ArtifactKind, slug: string): string =>
@@ -305,15 +376,17 @@ export const layer = Layer.effect(
 
       const nextVersion = existing.version + 1;
       const nextTitle = input.title ?? existing.title;
+      const nextKind = input.kind ?? existing.kind;
       const author = input.author ?? "system";
       const nextSyncFilePath =
         input.syncFilePath !== undefined ? input.syncFilePath : existing.syncFilePath;
       const now = DateTime.formatIso(yield* DateTime.now);
-      const refUri = artifactRefUri(existing.kind, existing.slug);
+      const refUri = artifactRefUri(nextKind, existing.slug);
 
       const updatedRows = yield* sql<{ readonly id: string }>`
         UPDATE j3_artifacts
-        SET title = ${nextTitle},
+        SET kind = ${nextKind},
+            title = ${nextTitle},
             content = ${input.content},
             version = ${nextVersion},
             sync_file_path = ${nextSyncFilePath},
@@ -347,6 +420,7 @@ export const layer = Layer.effect(
 
       return {
         ...existing,
+        kind: nextKind,
         title: nextTitle,
         content: input.content,
         version: nextVersion,
@@ -368,6 +442,75 @@ export const layer = Layer.effect(
         ORDER BY version DESC
       `.pipe(Effect.mapError(toOpError("Failed to list artifact revisions")));
       return rows.map(mapRevisionRow);
+    });
+
+    const getArtifactState: ArtifactServiceShape["getArtifactState"] = Effect.fn(
+      "ArtifactService.getArtifactState",
+    )(function* (idOrSlug) {
+      const artifact = yield* getArtifact(idOrSlug);
+      if (!artifact) {
+        return yield* new J3OperationError({
+          message: `Artifact not found: ${idOrSlug}`,
+        });
+      }
+      const rows = yield* sql<ArtifactStateRow>`
+        SELECT * FROM j3_artifact_state
+        WHERE artifact_id = ${artifact.id}
+        LIMIT 1
+      `.pipe(Effect.mapError(toOpError("Failed to get artifact state")));
+      const row = rows[0];
+      if (!row) {
+        return {
+          artifactId: artifact.id,
+          state: {},
+          stateVersion: 0,
+          events: [],
+          updatedAt: null,
+        };
+      }
+      return mapArtifactStateRow(row);
+    });
+
+    const patchArtifactState: ArtifactServiceShape["patchArtifactState"] = Effect.fn(
+      "ArtifactService.patchArtifactState",
+    )(function* (idOrSlug, input) {
+      const artifact = yield* getArtifact(idOrSlug);
+      if (!artifact) {
+        return yield* new J3OperationError({
+          message: `Artifact not found: ${idOrSlug}`,
+        });
+      }
+      const existing = yield* getArtifactState(artifact.id);
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const nextState =
+        input.patch !== undefined ? mergeState(existing.state, input.patch) : existing.state;
+      const nextEvents =
+        input.event !== undefined
+          ? [...existing.events, { at: now, payload: input.event }].slice(-100)
+          : existing.events;
+      const nextVersion = existing.stateVersion + 1;
+
+      yield* sql`
+        INSERT INTO j3_artifact_state (
+          artifact_id, state_json, state_version, events_json, updated_at
+        ) VALUES (
+          ${artifact.id}, ${encodeUnknownJson(nextState)}, ${nextVersion},
+          ${encodeUnknownJson(nextEvents)}, ${now}
+        )
+        ON CONFLICT(artifact_id) DO UPDATE SET
+          state_json = excluded.state_json,
+          state_version = excluded.state_version,
+          events_json = excluded.events_json,
+          updated_at = excluded.updated_at
+      `.pipe(Effect.mapError(toOpError("Failed to update artifact state")));
+
+      return {
+        artifactId: artifact.id,
+        state: nextState,
+        stateVersion: nextVersion,
+        events: nextEvents,
+        updatedAt: now,
+      };
     });
 
     const exportArtifactToFile: ArtifactServiceShape["exportArtifactToFile"] = Effect.fn(
@@ -477,6 +620,8 @@ export const layer = Layer.effect(
       createArtifact,
       patchArtifact,
       listRevisions,
+      getArtifactState,
+      patchArtifactState,
       exportArtifactToFile,
       distillChannel,
     };

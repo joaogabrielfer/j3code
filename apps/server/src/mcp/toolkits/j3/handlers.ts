@@ -30,6 +30,7 @@ import {
   setJ3ThreadContextPart,
 } from "../../../j3/threadContext.ts";
 import { ThreadWorkspaceService } from "../../../project/ThreadWorkspaceService.ts";
+import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { J3Toolkit } from "./tools.ts";
@@ -59,6 +60,13 @@ const callerPermissions = Effect.fn("J3Tools.callerPermissions")(function* () {
   return getJ3EffectivePolicy(threadId)?.permissions ?? DEFAULT_J3_AGENT_PERMISSIONS;
 });
 
+const askPermission = (permission: string, action: string) =>
+  McpClientInput.askApproval({
+    key: "j3_permission",
+    state: `j3:${permission}:${action}`,
+    message: `Allow this agent to ${action}?`,
+  });
+
 const requirePermission = Effect.fn("J3Tools.requirePermission")(function* (
   permission: "manageRoomsAndSharing" | "modifyOtherAgents" | "spawnSubagents",
   action: string,
@@ -70,6 +78,16 @@ const requirePermission = Effect.fn("J3Tools.requirePermission")(function* (
     return yield* invalid(
       `Permission denied: ${permission} is disabled for this agent, so it cannot ${action}.`,
     );
+  }
+  const approval = yield* askPermission(permission, action);
+  if (approval === "accepted") return;
+  if (approval === "asked") {
+    return yield* invalid(
+      `Approval requested: waiting for the user to allow this agent to ${action}.`,
+    );
+  }
+  if (approval === "declined" || approval === "unconfirmed") {
+    return yield* invalid(`User declined permission to ${action}.`);
   }
   return yield* invalid(
     `Approval required: ${permission} is set to ask for this agent, so it cannot ${action} without user approval. Ask the user to allow it in Agent Config -> Permissions.`,
@@ -101,6 +119,17 @@ const memoryTreeId = Effect.fn("J3Tools.memoryTreeId")(function* (
     );
   }
   if (globalMemory === "ask") {
+    const action = "write to Global OptMem (tree mem_global)";
+    const approval = yield* askPermission("globalMemory", action);
+    if (approval === "accepted") return GLOBAL_MEMORY_TREE_ID;
+    if (approval === "asked") {
+      return yield* invalid(
+        `Approval requested: waiting for the user to allow this agent to ${action}.`,
+      );
+    }
+    if (approval === "declined" || approval === "unconfirmed") {
+      return yield* invalid(`User declined permission to ${action}.`);
+    }
     return yield* invalid(
       "Approval required: globalMemory is set to ask for this agent. Ask the user for permission to write Global OptMem (tree mem_global), or have the user enable Global OptMem write in Agent Config -> Permissions.",
     );
@@ -823,6 +852,34 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
         memberId: target.id,
       });
       return { ok: true as const };
+    }).pipe(failing),
+  ),
+  channel_join: McpToolAccess.actsAsCaller(({ room }) =>
+    Effect.gen(function* () {
+      const ownThreadId = yield* callerId;
+      yield* requirePermission("manageRoomsAndSharing", `join room ${room}`);
+      const rooms = yield* RoomService;
+      const channels = yield* ChannelOrchestratorService;
+      const allGroupRooms = yield* channels.listChannels({ kind: "group" });
+      const clean = room.replace(/^#/, "").trim().toLowerCase();
+      const found = allGroupRooms.find(
+        (candidate) => candidate.id === room || candidate.title.toLowerCase() === clean,
+      );
+      if (!found) {
+        return yield* invalid(
+          `No room matches "${room}". Available rooms: ${
+            allGroupRooms.map((r) => `#${r.title}`).join(", ") || "none"
+          }.`,
+        );
+      }
+      // Ensure this thread is registered so room pings and member lookups resolve it cleanly.
+      const ownAgent = yield* rooms.makeBot(ownThreadId);
+      yield* channels.addMember({
+        channelId: found.id,
+        memberKind: "agent",
+        memberId: ownAgent.id,
+      });
+      return { channelId: found.id, title: found.title };
     }).pipe(failing),
   ),
   channel_delete: McpToolAccess.actsAsCaller(({ room }) =>

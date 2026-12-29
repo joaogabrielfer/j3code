@@ -1005,7 +1005,7 @@ export const layer = Layer.effect(
         return sql<GraphRow>`
           SELECT * FROM j3_graphs
           WHERE agent_id = ${agentId} AND project_id = ${projectId}
-          ORDER BY updated_at DESC
+          ORDER BY created_at ASC, id ASC
         `.pipe(
           Effect.map((rows) => rows.map(mapGraphRow)),
           Effect.mapError(toOpError("Failed to list graphs")),
@@ -1015,7 +1015,7 @@ export const layer = Layer.effect(
         return sql<GraphRow>`
           SELECT * FROM j3_graphs
           WHERE agent_id = ${agentId}
-          ORDER BY updated_at DESC
+          ORDER BY created_at ASC, id ASC
         `.pipe(
           Effect.map((rows) => rows.map(mapGraphRow)),
           Effect.mapError(toOpError("Failed to list graphs")),
@@ -1025,14 +1025,14 @@ export const layer = Layer.effect(
         return sql<GraphRow>`
           SELECT * FROM j3_graphs
           WHERE project_id = ${projectId}
-          ORDER BY updated_at DESC
+          ORDER BY created_at ASC, id ASC
         `.pipe(
           Effect.map((rows) => rows.map(mapGraphRow)),
           Effect.mapError(toOpError("Failed to list graphs")),
         );
       }
       return sql<GraphRow>`
-        SELECT * FROM j3_graphs ORDER BY updated_at DESC
+        SELECT * FROM j3_graphs ORDER BY created_at ASC, id ASC
       `.pipe(
         Effect.map((rows) => rows.map(mapGraphRow)),
         Effect.mapError(toOpError("Failed to list graphs")),

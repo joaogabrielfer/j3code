@@ -1,3 +1,4 @@
+// oxlint-disable unicorn/require-post-message-target-origin -- ChannelOrchestratorService.postMessage is not Window.postMessage.
 import {
   CommandId,
   ProviderDriverKind,
@@ -69,6 +70,7 @@ import {
   isOrchestrationV2WorkActive,
   latestProviderTurnForAttempt,
   orchestratorMcpThreadReadOnly,
+  resolveJ3AgentPermissions,
   resolveProjectProviderInstanceEnabled,
   liveQuestionRequestIds,
   SECRET_REQUEST_UNSAVED_NOTE,
@@ -84,7 +86,9 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
-import { getJ3EffectivePolicy } from "../j3/threadContext.ts";
+import { ChannelOrchestratorService } from "../j3/ChannelOrchestratorService.ts";
+import { hasExplicitJ3ThreadPolicy, isJ3ThreadPolicyCacheSynced } from "../j3/RoomService.ts";
+import { getJ3DefaultPolicy, getJ3EffectivePolicy } from "../j3/threadContext.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -128,11 +132,13 @@ import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as McpClientInput from "./McpClientInput.ts";
 import {
   clientModeCeiling,
   type McpInvocationScope,
@@ -304,7 +310,36 @@ const J3_ACTIVE_SUBAGENT_STATUSES: ReadonlySet<OrchestrationV2Subagent["status"]
   "waiting",
 ]);
 
-function j3DelegationDenial(effective: J3EffectivePolicy): OrchestratorMcpFailure | null {
+type J3PolicyDenial = OrchestratorMcpFailure | "ask" | null;
+
+const J3_SPAWN_SUBAGENTS_ASK_ACTION = "delegate a task to a subagent";
+const J3_SPAWN_SUBAGENTS_ASK_REFUSAL =
+  "Spawning subagents requires user approval for this agent (spawnSubagents: ask). Ask the user before delegating.";
+const J3_SIBLING_THREADS_ASK_ACTION = "spawn a sibling thread";
+const J3_SIBLING_THREADS_ASK_REFUSAL =
+  "Spawning sibling threads requires user confirmation (siblingThreads: ask). Ask the user first.";
+
+const askJ3Permission = Effect.fn("OrchestratorMcpService.askJ3Permission")(function* (
+  permission: string,
+  action: string,
+  refusal: string,
+): Effect.fn.Return<void, OrchestratorMcpFailure> {
+  const approval = yield* McpClientInput.askApproval({
+    key: "j3_permission",
+    state: `j3:${permission}:${action}`,
+    message: `Allow this agent to ${action}?`,
+  });
+  if (approval === "accepted") return;
+  if (approval === "asked") {
+    return yield* failure("capability_denied", `Waiting for user approval to ${action}.`);
+  }
+  if (approval === "declined" || approval === "unconfirmed") {
+    return yield* failure("capability_denied", `User declined permission to ${action}.`);
+  }
+  return yield* failure("capability_denied", refusal);
+});
+
+function j3DelegationDenial(effective: J3EffectivePolicy): J3PolicyDenial {
   const { policy, permissions } = effective;
   if (policy.mode === "off" || permissions.spawnSubagents === "deny") {
     return failure(
@@ -312,16 +347,11 @@ function j3DelegationDenial(effective: J3EffectivePolicy): OrchestratorMcpFailur
       "Subagent delegation is disabled by this agent's permissions (spawnSubagents: deny).",
     );
   }
-  if (permissions.spawnSubagents === "ask") {
-    return failure(
-      "capability_denied",
-      "Spawning subagents requires user approval for this agent (spawnSubagents: ask). Ask the user before delegating.",
-    );
-  }
+  if (permissions.spawnSubagents === "ask") return "ask";
   return null;
 }
 
-function j3SiblingThreadDenial(effective: J3EffectivePolicy): OrchestratorMcpFailure | null {
+function j3SiblingThreadDenial(effective: J3EffectivePolicy): J3PolicyDenial {
   const { policy, permissions } = effective;
   if (permissions.siblingThreads === "deny" || policy.siblingPolicy === "off") {
     return failure(
@@ -333,12 +363,23 @@ function j3SiblingThreadDenial(effective: J3EffectivePolicy): OrchestratorMcpFai
     permissions.siblingThreads === "ask" ||
     (policy.siblingPolicy === "propose" && permissions.siblingThreads !== "allow")
   ) {
-    return failure(
-      "capability_denied",
-      "Spawning sibling threads requires user confirmation (siblingThreads: ask). Ask the user first.",
-    );
+    return "ask";
   }
   return null;
+}
+
+function defaultJ3EffectivePolicy(): J3EffectivePolicy {
+  const defaults = getJ3DefaultPolicy();
+  const permissions = resolveJ3AgentPermissions(defaults.delegation, defaults.permissions);
+  return { policy: { ...defaults.delegation, permissions }, permissions };
+}
+
+function j3PolicyMatchesDefault(effective: J3EffectivePolicy): boolean {
+  const fallback = defaultJ3EffectivePolicy();
+  return (
+    JSON.stringify({ ...effective.policy, permissions: effective.permissions }) ===
+    JSON.stringify({ ...fallback.policy, permissions: fallback.permissions })
+  );
 }
 
 function j3WorkerModelAllowed(
@@ -346,13 +387,82 @@ function j3WorkerModelAllowed(
   selection: { readonly instanceId: string; readonly model: string },
 ): boolean {
   if (allowedWorkers.length === 0) return true;
-  const full = `${selection.instanceId}/${selection.model}`.toLowerCase();
-  const bare = selection.model.toLowerCase();
-  return allowedWorkers.some((entry) => {
-    const normalized = entry.trim().toLowerCase();
-    return normalized === full || normalized === bare;
+  const instanceId = selection.instanceId.trim().toLowerCase();
+  const model = selection.model.trim().toLowerCase();
+  const full = `${instanceId}/${model}`;
+  const matches = (entry: string) => {
+    if (entry === full || entry === model) return true;
+    for (const candidate of [full, model]) {
+      if (candidate.endsWith(`/${entry}`) || entry.endsWith(`/${candidate}`)) return true;
+    }
+    return false;
+  };
+  return allowedWorkers.some((allowed) => {
+    const entry = allowed.trim().toLowerCase();
+    return entry.length > 0 && entry !== "*" ? matches(entry) : entry === "*";
   });
 }
+
+const j3EffectivePolicyForThread = Effect.fn("OrchestratorMcpService.j3EffectivePolicyForThread")(
+  function* (threadId: ThreadId, projectId: ProjectId) {
+    const effective = getJ3EffectivePolicy(threadId);
+    const folders = Option.getOrUndefined(
+      yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders),
+    );
+    if (folders === undefined) return effective;
+    const scratch = yield* folders
+      .isScratchProject(projectId)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (!scratch) return effective;
+    const base = effective ?? defaultJ3EffectivePolicy();
+    const explicitOverride = isJ3ThreadPolicyCacheSynced()
+      ? hasExplicitJ3ThreadPolicy(String(threadId))
+      : effective !== null;
+    if (explicitOverride || (effective !== null && !j3PolicyMatchesDefault(effective))) {
+      return base;
+    }
+    if (base.permissions.spawnSubagents !== "allow") return base;
+    const permissions = { ...base.permissions, spawnSubagents: "ask" as const };
+    return { policy: { ...base.policy, permissions }, permissions };
+  },
+);
+
+const recordJ3SubagentStart = Effect.fn("OrchestratorMcpService.recordJ3SubagentStart")(
+  function* (input: {
+    readonly parentThreadId: ThreadId;
+    readonly childThreadId: ThreadId;
+    readonly title: string;
+    readonly role: string | undefined;
+  }) {
+    const channels = Option.getOrUndefined(yield* Effect.serviceOption(ChannelOrchestratorService));
+    if (channels === undefined) return;
+    const parentChannelId = `thread_${input.parentThreadId}`;
+    const existing = (yield* channels.listChannels({ kind: "subagent" })).find(
+      (channel) => channel.parentChannelId === parentChannelId,
+    );
+    const channel =
+      existing ??
+      (yield* channels.createChannel({
+        kind: "subagent",
+        title: "subagents",
+        parentChannelId,
+        userJoined: false,
+        pingByDefault: false,
+      }));
+    yield* channels.addMember({
+      channelId: channel.id,
+      memberKind: "agent",
+      memberId: String(input.childThreadId),
+    });
+    yield* channels.postMessage({
+      channelId: channel.id,
+      body: `[${input.role ?? "subagent"}] ${input.title} -> started`,
+      senderKind: "agent",
+      senderId: String(input.parentThreadId),
+      deliveryMode: "ambient",
+    });
+  },
+);
 
 export function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
   if (!isThreadManagementError(error)) return failure("orchestration_error", errorMessage(error));
@@ -1716,11 +1826,20 @@ const make = Effect.gen(function* () {
   const assertJ3DelegationAllowed = Effect.fn("OrchestratorMcpService.assertJ3DelegationAllowed")(
     function* (
       threadId: ThreadId,
+      projectId: ProjectId,
     ): Effect.fn.Return<J3EffectivePolicy | null, OrchestratorMcpFailure> {
-      const effective = getJ3EffectivePolicy(threadId);
+      const effective = yield* j3EffectivePolicyForThread(threadId, projectId);
       if (effective === null) return null;
       const denial = j3DelegationDenial(effective);
-      if (denial !== null) return yield* denial;
+      if (denial === "ask") {
+        yield* askJ3Permission(
+          "spawnSubagents",
+          J3_SPAWN_SUBAGENTS_ASK_ACTION,
+          J3_SPAWN_SUBAGENTS_ASK_REFUSAL,
+        );
+      } else if (denial !== null) {
+        return yield* denial;
+      }
       const { subagents } = yield* loadThreadRecords(threadId, ["subagents"], {
         omitSettledSubagents: true,
       });
@@ -3364,9 +3483,12 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
-        const effectiveJ3 = yield* assertJ3DelegationAllowed(scope.thread.threadId);
+        const parentThread = yield* loadThreadRecords(scope.thread.threadId, []);
+        const effectiveJ3 = yield* assertJ3DelegationAllowed(
+          scope.thread.threadId,
+          parentThread.thread.projectId,
+        );
         if (effectiveJ3 !== null && effectiveJ3.policy.allowedWorkers.length > 0) {
-          const parentThread = yield* loadThreadRecords(scope.thread.threadId, []);
           const selection = {
             instanceId:
               input.target.providerInstanceId ?? parentThread.thread.modelSelection.instanceId,
@@ -3390,7 +3512,10 @@ const make = Effect.gen(function* () {
           : readTask(scope, taskId, false, true);
       }
       const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
-      const effectiveJ3 = yield* assertJ3DelegationAllowed(scope.thread.threadId);
+      const effectiveJ3 = yield* assertJ3DelegationAllowed(
+        scope.thread.threadId,
+        parent.thread.projectId,
+      );
       if (
         input.target?.projectId !== undefined &&
         input.target.projectId !== parent.thread.projectId
@@ -3582,6 +3707,14 @@ const make = Effect.gen(function* () {
               threadId: childThreadId,
               runId: childRunEvent.event.payload.id,
             });
+          }
+          if (childThreadId !== null) {
+            yield* recordJ3SubagentStart({
+              parentThreadId: scope.thread.threadId,
+              childThreadId,
+              title: title ?? firstLineTitle(input.task) ?? "task",
+              role: input.role,
+            }).pipe(Effect.ignore({ log: true }));
           }
           return yield* input.mode === "wait"
             ? awaitTask(scope, taskId, key, input.timeoutMs, restore)
@@ -3819,7 +3952,15 @@ const make = Effect.gen(function* () {
         const effectiveJ3 = getJ3EffectivePolicy(scope.thread.threadId);
         if (effectiveJ3 !== null) {
           const denial = j3SiblingThreadDenial(effectiveJ3);
-          if (denial !== null) return yield* denial;
+          if (denial === "ask") {
+            yield* askJ3Permission(
+              "siblingThreads",
+              J3_SIBLING_THREADS_ASK_ACTION,
+              J3_SIBLING_THREADS_ASK_REFUSAL,
+            );
+          } else if (denial !== null) {
+            return yield* denial;
+          }
         }
         const parentRun = ThreadManagementService.latestActiveRun(parent);
         if (

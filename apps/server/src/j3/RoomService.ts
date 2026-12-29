@@ -53,6 +53,15 @@ const NO_REPLY = "NO_REPLY";
 const MAX_HANDLE = 40;
 const UNTITLED = "new-thread";
 const PROVISIONAL_NAME = /^bot-[a-z0-9]{6}$/;
+const PROVISIONAL_BOT_HANDLE = /^bot-[0-9a-f]{6}$/;
+const VALID_BOT_HANDLE = /^[a-z0-9]+(?:-[a-z0-9]+){0,3}$/;
+const explicitThreadPolicyIds = new Set<string>();
+let threadPolicyCacheSynced = false;
+
+export const hasExplicitJ3ThreadPolicy = (threadId: string): boolean =>
+  explicitThreadPolicyIds.has(threadId);
+
+export const isJ3ThreadPolicyCacheSynced = (): boolean => threadPolicyCacheSynced;
 
 const decodePolicy = Schema.decodeUnknownOption(Schema.fromJsonString(J3DelegationPolicy));
 const decodePermissions = Schema.decodeUnknownOption(Schema.fromJsonString(J3AgentPermissions));
@@ -238,6 +247,7 @@ export const layer = Layer.effect(
       { readonly room: J3Channel; readonly botId: string; readonly hopCount: number }
     >();
     const checkTokens = new Map<string, string>();
+    const syncedPolicyThreadIds = new Set<string>();
 
     const wakeKey = (channelId: string, botId: string) => `${channelId}:${botId}`;
 
@@ -327,15 +337,35 @@ export const layer = Layer.effect(
     const syncThreadPolicyCache = Effect.fn("RoomService.syncThreadPolicyCache")(function* () {
       const rows = yield* sql<{
         readonly t3_thread_id: string;
-        readonly delegation_policy_json: string;
+        readonly delegation_policy_json: string | null;
       }>`
         SELECT t3_thread_id, delegation_policy_json FROM j3_channels
-        WHERE t3_thread_id IS NOT NULL AND delegation_policy_json IS NOT NULL
+        WHERE t3_thread_id IS NOT NULL
       `.pipe(Effect.mapError(toOpError("Failed to read thread policies")));
+      explicitThreadPolicyIds.clear();
+      const seen = new Set<string>();
       for (const row of rows) {
-        const decoded = decodePolicy(row.delegation_policy_json);
-        if (decoded._tag === "Some") setJ3ThreadPolicyCache(row.t3_thread_id, decoded.value);
+        seen.add(row.t3_thread_id);
+        const decoded =
+          row.delegation_policy_json === null
+            ? undefined
+            : decodePolicy(row.delegation_policy_json);
+        if (decoded?._tag === "Some") {
+          setJ3ThreadPolicyCache(row.t3_thread_id, decoded.value);
+          explicitThreadPolicyIds.add(row.t3_thread_id);
+        } else {
+          setJ3ThreadPolicyCache(row.t3_thread_id, null);
+          explicitThreadPolicyIds.delete(row.t3_thread_id);
+        }
       }
+      for (const threadId of syncedPolicyThreadIds) {
+        if (seen.has(threadId)) continue;
+        setJ3ThreadPolicyCache(threadId, null);
+        explicitThreadPolicyIds.delete(threadId);
+      }
+      syncedPolicyThreadIds.clear();
+      for (const threadId of seen) syncedPolicyThreadIds.add(threadId);
+      threadPolicyCacheSynced = true;
     });
 
     const refreshAllContexts = Effect.fn("RoomService.refreshAllContexts")(function* () {
@@ -358,6 +388,7 @@ export const layer = Layer.effect(
 
     /** A bot answers to its thread's title, first the generated one, then the name it picks. */
     const syncBots = Effect.fn("RoomService.syncBots")(function* () {
+      yield* syncThreadPolicyCache().pipe(Effect.ignore({ log: true }));
       const known = yield* agents.listAgents();
       const taken = new Set(known.map((agent) => agent.name));
       const bots: J3Agent[] = [];
@@ -365,12 +396,19 @@ export const layer = Layer.effect(
         const shell = yield* readShell(agent.id);
         // Rows from before bots were threads have no thread to answer from.
         if (shell === null) continue;
+        const title = shell.title.trim();
         const name = normalizeAgentHandle(shell.title.slice(0, MAX_HANDLE));
+        const provisional = PROVISIONAL_NAME.test(agent.name);
+        const titleIsHandle =
+          VALID_BOT_HANDLE.test(title) &&
+          !PROVISIONAL_BOT_HANDLE.test(title) &&
+          title !== "new-bot" &&
+          title !== "new-chat";
         // Its first turn is told to pick a name, so a generated title waits until that ends.
         const choosing =
-          PROVISIONAL_NAME.test(agent.name) &&
-          name !== shell.title.trim() &&
-          (shell.latestRunId === null || shell.activeRunId !== null);
+          provisional &&
+          (!titleIsHandle ||
+            (name !== title && (shell.latestRunId === null || shell.activeRunId !== null)));
         if (name === "" || name === UNTITLED || choosing || taken.has(name)) {
           bots.push(agent);
           continue;
@@ -939,6 +977,9 @@ export const layer = Layer.effect(
       const defaultConfig = yield* readDefaultAgentConfig();
       setJ3DefaultPolicy(defaultConfig.delegation, defaultConfig.permissions);
       setJ3ThreadPolicyCache(threadId, policy);
+      explicitThreadPolicyIds.add(threadId);
+      syncedPolicyThreadIds.add(threadId);
+      threadPolicyCacheSynced = true;
       yield* refreshContext(threadId);
       return updated;
     });

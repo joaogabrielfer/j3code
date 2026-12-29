@@ -121,6 +121,96 @@ describe("ArtifactService and RefGraphService", () => {
     );
   });
 
+  it("migrates artifact kind from markdown to html while preserving slug and revision history", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const artifacts = yield* ArtifactService;
+        const created = yield* artifacts.createArtifact({
+          channelId: "chan_kind",
+          title: "Demo Page",
+          content: "# Markdown version",
+          author: "writer",
+        });
+
+        const converted = yield* artifacts.patchArtifact({
+          idOrSlug: created.slug,
+          expectedVersion: 1,
+          kind: "html",
+          content: "<!doctype html><h1>HTML version</h1>",
+          author: "designer",
+        });
+
+        expect(converted.id).toBe(created.id);
+        expect(converted.slug).toBe(created.slug);
+        expect(converted.kind).toBe("html");
+        expect(converted.version).toBe(2);
+
+        const stored = yield* artifacts.getArtifact(created.slug);
+        expect(stored?.kind).toBe("html");
+        expect(stored?.content).toBe("<!doctype html><h1>HTML version</h1>");
+
+        const revisions = yield* artifacts.listRevisions(created.id);
+        expect(revisions.map((revision) => revision.version)).toEqual([2, 1]);
+        expect(revisions[0]?.content).toBe("<!doctype html><h1>HTML version</h1>");
+        expect(revisions[1]?.content).toBe("# Markdown version");
+      }).pipe(Effect.provide(testLayer)),
+    );
+  });
+
+  it("persists artifact state patches and event history", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const artifacts = yield* ArtifactService;
+        const created = yield* artifacts.createArtifact({
+          channelId: "chan_state",
+          title: "Stateful Widget",
+          content: "<h1>Widget</h1>",
+          kind: "html",
+        });
+
+        const initial = yield* artifacts.getArtifactState(created.slug);
+        expect(initial).toEqual({
+          artifactId: created.id,
+          state: {},
+          stateVersion: 0,
+          events: [],
+          updatedAt: null,
+        });
+
+        const first = yield* artifacts.patchArtifactState(created.slug, {
+          patch: { view: "split", nested: { zoom: 1 } },
+          event: { type: "opened" },
+        });
+        expect(first.artifactId).toBe(created.id);
+        expect(first.state).toEqual({ view: "split", nested: { zoom: 1 } });
+        expect(first.stateVersion).toBe(1);
+        expect(first.events).toHaveLength(1);
+        expect(first.events[0]).toMatchObject({ payload: { type: "opened" } });
+        expect(first.updatedAt).not.toBeNull();
+
+        const second = yield* artifacts.patchArtifactState(created.id, {
+          patch: { nested: { pan: { x: 4 } } },
+        });
+        expect(second.state).toEqual({
+          view: "split",
+          nested: { zoom: 1, pan: { x: 4 } },
+        });
+        expect(second.stateVersion).toBe(2);
+        expect(second.events).toHaveLength(1);
+
+        for (let index = 0; index < 105; index += 1) {
+          yield* artifacts.patchArtifactState(created.id, {
+            event: { type: "tick", index },
+          });
+        }
+        const capped = yield* artifacts.getArtifactState(created.id);
+        expect(capped.stateVersion).toBe(107);
+        expect(capped.events).toHaveLength(100);
+        expect(capped.events[99]).toMatchObject({ payload: { type: "tick", index: 104 } });
+      }).pipe(Effect.provide(testLayer)),
+    );
+  });
+
   it("uses the adr: ref prefix and compiles a working set table of contents", async () => {
     await Effect.runPromise(
       Effect.gen(function* () {

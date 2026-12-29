@@ -1125,6 +1125,45 @@ export const routesLayer = Layer.unwrap(
       ),
       HttpRouter.add(
         "GET",
+        "/api/j3/artifacts/:idOrSlug/state",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const idOrSlug = parsePathSegment(url.pathname, "/api/j3/artifacts/", "/state");
+            if (!idOrSlug) return jsonResponse({ error: "Invalid artifact id" }, 400);
+            const state = yield* artifacts.getArtifactState(idOrSlug);
+            return jsonResponse({ state });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "PATCH",
+        "/api/j3/artifacts/:idOrSlug/state",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const idOrSlug = parsePathSegment(url.pathname, "/api/j3/artifacts/", "/state");
+            if (!idOrSlug) return jsonResponse({ error: "Invalid artifact id" }, 400);
+            const raw = yield* readBodyWithPathId(idOrSlug, ["idOrSlug", "id"]);
+            const patchValue = raw.patch;
+            const patch =
+              patchValue !== null && typeof patchValue === "object" && !Array.isArray(patchValue)
+                ? (patchValue as Record<string, unknown>)
+                : undefined;
+            const state = yield* artifacts.patchArtifactState(idOrSlug, {
+              ...(patch !== undefined ? { patch } : {}),
+              ...("event" in raw ? { event: raw.event } : {}),
+            });
+            return jsonResponse({ state });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "GET",
         "/api/j3/artifacts/:id/revisions",
         handleRoute(
           Effect.gen(function* () {
