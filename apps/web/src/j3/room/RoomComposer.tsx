@@ -1,9 +1,11 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
+import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   AtSignIcon,
+  BlocksIcon,
   Code2Icon,
   EyeOffIcon,
   FileTextIcon,
@@ -28,6 +30,7 @@ import { useComposerMultilinePrompt } from "../../components/chat/useComposerMul
 import { Button } from "../../components/ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../../components/ui/menu";
 import { readProjects } from "../../state/entities";
+import { serverEnvironment } from "../../state/server";
 import { j3Api } from "../j3Api";
 import { tokenizeJ3ComposerText } from "../j3ComposerHighlight";
 import { runJ3, useJ3Workspace } from "../j3Store";
@@ -39,7 +42,7 @@ import { useJ3Query } from "../useJ3Query";
 const noop = () => {};
 
 const mentionOf = (handle: string) =>
-  new RegExp(`(^|\\s)@${handle.replace(/[^\w-]/g, "")}(!?)(?=$|[\\s.,:;?])`, "gi");
+  new RegExp(`(^|\\s)@(!?)${handle.replace(/[^\w-]/g, "")}(?=$|[\\s.,:;!?])`, "gi");
 
 const slugOf = (title: string) =>
   title
@@ -56,8 +59,8 @@ interface RoomTrigger {
 
 interface RoomMenuCandidate {
   readonly id: string;
-  readonly kind: "agent" | "uri" | "snippet";
-  readonly iconKind: "agent" | "all" | "project" | "art" | "adr" | "snippet";
+  readonly kind: "agent" | "uri" | "snippet" | "skill";
+  readonly iconKind: "agent" | "all" | "project" | "art" | "adr" | "snippet" | "skill";
   readonly trigger: string;
   readonly label: string;
   readonly replacement: string;
@@ -107,6 +110,7 @@ export function RoomComposer(props: {
   const botName = useBotHandle();
   const allBots = useJ3Workspace((state) => state.workspace.bots);
   const userHandle = useJ3Workspace((state) => state.workspace.userHandle);
+  const providers = useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? [];
   const bots = allBots.filter((bot) => room.botIds.includes(bot.id));
 
   const input = useRef<HTMLTextAreaElement>(null);
@@ -140,24 +144,32 @@ export function RoomComposer(props: {
 
   const candidates: ReadonlyArray<RoomMenuCandidate> = (() => {
     if (!trigger) return [];
-    const q = trigger.query.trim().toLowerCase();
+    const raw = trigger.query.trim();
+    const q = raw.toLowerCase();
     if (trigger.kind === "ping") {
+      const isWhisper = raw.startsWith("!");
+      const cleanQ = (isWhisper ? raw.slice(1) : raw).toLowerCase();
+      const prefix = isWhisper ? "@!" : "@";
       const items: RoomMenuCandidate[] = bots
-        .filter((bot) => q === "" || bot.name.toLowerCase().includes(q))
+        .filter((bot) => cleanQ === "" || bot.name.toLowerCase().includes(cleanQ))
         .sort((a, b) => {
-          const aStarts = a.name.toLowerCase().startsWith(q) ? 0 : 1;
-          const bStarts = b.name.toLowerCase().startsWith(q) ? 0 : 1;
+          const aStarts = a.name.toLowerCase().startsWith(cleanQ) ? 0 : 1;
+          const bStarts = b.name.toLowerCase().startsWith(cleanQ) ? 0 : 1;
           return aStarts - bStarts || a.name.localeCompare(b.name);
         })
         .map((bot) => ({
-          id: `ping:${bot.id}`,
+          id: `ping:${isWhisper ? "!" : ""}${bot.id}`,
           kind: "agent",
           iconKind: "agent",
-          trigger: `@${bot.name}`,
-          label: bot.kind === "daemon" ? "Ping daemon" : "Ping agent",
-          replacement: `@${bot.name} `,
+          trigger: `${prefix}${bot.name}`,
+          label: isWhisper
+            ? "Whisper privately"
+            : bot.kind === "daemon"
+              ? "Ping daemon"
+              : "Ping agent",
+          replacement: `${prefix}${bot.name} `,
         }));
-      if (q === "" || "all".startsWith(q)) {
+      if (!isWhisper && (cleanQ === "" || "all".startsWith(cleanQ))) {
         items.push({
           id: "ping:all",
           kind: "agent",
@@ -250,23 +262,27 @@ export function RoomComposer(props: {
           };
         });
       }
+      if (ns === "skill") {
+        const seen = new Set<string>();
+        const out: RoomMenuCandidate[] = [];
+        for (const provider of providers) {
+          for (const skill of provider.skills ?? []) {
+            const key = skill.name.toLowerCase();
+            if (seen.has(key) || !key.includes(rest)) continue;
+            seen.add(key);
+            out.push({
+              id: `uri:skill:${skill.name}`,
+              kind: "skill",
+              iconKind: "skill",
+              trigger: `/skill:${skill.name}`,
+              label: skill.shortDescription ?? skill.description ?? "Skill",
+              replacement: `/skill:${skill.name} `,
+            });
+          }
+        }
+        return out;
+      }
       return [];
-    }
-
-    const exactSnippet = DEFAULT_J3_SNIPPETS.find((s) => s.trigger === q);
-    if (exactSnippet) {
-      const expanded = expandSnippetTemplate(exactSnippet.template);
-      return [
-        {
-          id: `uri:snippet:${exactSnippet.trigger}`,
-          kind: "snippet",
-          iconKind: "snippet",
-          trigger: `/${exactSnippet.trigger}`,
-          label: exactSnippet.label,
-          replacement: expanded.replacement,
-          cursorOffsetFromStart: expanded.cursorOffsetFromStart,
-        },
-      ];
     }
 
     const namespaces: RoomMenuCandidate[] = [
@@ -307,37 +323,25 @@ export function RoomComposer(props: {
         kind: "snippet",
         iconKind: "snippet",
         trigger: "/snippet:",
-        label: "Insert a code snippet",
+        label: "Insert a codeblock snippet (/snippet:rs, ts, py...)",
         replacement: "/snippet:",
       },
+      {
+        id: "ns:skill",
+        kind: "skill",
+        iconKind: "skill",
+        trigger: "/skill:",
+        label: "Invoke a skill",
+        replacement: "/skill:",
+      },
     ];
-    const matchingSnippets: RoomMenuCandidate[] = DEFAULT_J3_SNIPPETS.filter((s) =>
-      s.trigger.startsWith(q),
-    ).map((s) => {
-      const expanded = expandSnippetTemplate(s.template);
-      return {
-        id: `uri:snippet:${s.trigger}`,
-        kind: "snippet",
-        iconKind: "snippet",
-        trigger: `/${s.trigger}`,
-        label: s.label,
-        replacement: expanded.replacement,
-        cursorOffsetFromStart: expanded.cursorOffsetFromStart,
-      };
-    });
-    return [...namespaces.filter((ns) => ns.trigger.slice(1).startsWith(q)), ...matchingSnippets];
+    return namespaces.filter((ns) => q === "" || ns.trigger.slice(1).startsWith(q));
   })();
 
   const triggerKey = trigger ? `${trigger.kind}:${trigger.start}:${trigger.query}` : null;
-  const isSilentFlatSnippet =
-    trigger?.kind === "slash" &&
-    !trigger.query.includes(":") &&
-    candidates.length === 1 &&
-    candidates[0]?.kind === "snippet";
   const menuOpen =
     trigger !== null &&
-    trigger.query.trim().length > 0 &&
-    !isSilentFlatSnippet &&
+    (trigger.kind === "slash" || trigger.query.trim().length > 0) &&
     candidates.length > 0 &&
     dismissedTriggerKey !== triggerKey;
   const safeIndex = candidates.length === 0 ? 0 : Math.min(highlightedIndex, candidates.length - 1);
@@ -345,7 +349,11 @@ export function RoomComposer(props: {
   const everyone = /(^|\s)@all\b/i.test(text);
   const named = everyone ? bots : bots.filter((bot) => mentionOf(bot.name).test(text));
   const whispers =
-    named.length > 0 && !everyone && named.some((bot) => text.includes(`@${bot.name}!`));
+    named.length > 0 &&
+    !everyone &&
+    named.some((bot) =>
+      new RegExp(`(^|\\s)@!${bot.name.replace(/[^\w-]/g, "")}(?=$|[\\s.,:;!?])`, "i").test(text),
+    );
 
   const put = (next: string, nextCursor: number) => {
     setText(next);
@@ -369,7 +377,7 @@ export function RoomComposer(props: {
   const toggleWhisper = () => {
     let next = text;
     for (const bot of named) {
-      next = next.replace(mentionOf(bot.name), `$1@${bot.name}${whispers ? "" : "!"}`);
+      next = next.replace(mentionOf(bot.name), `$1@${whispers ? "" : "!"}${bot.name}`);
     }
     put(next, next.length);
   };
@@ -411,11 +419,16 @@ export function RoomComposer(props: {
 
   const submit = () => speech.submitAfterDictation((draft) => void send(draft));
 
-  const highlightedSegments = tokenizeJ3ComposerText(text, {
-    bots: allBots,
-    userHandle,
-    envId: props.environmentId,
-  });
+  // preserveMetrics keeps glyph widths identical to the underlying textarea so the caret never drifts.
+  const highlightedSegments = tokenizeJ3ComposerText(
+    text,
+    {
+      bots: allBots,
+      userHandle,
+      envId: props.environmentId,
+    },
+    { preserveMetrics: true },
+  );
 
   const renderCandidateIcon = (kind: RoomMenuCandidate["iconKind"]) => {
     switch (kind) {
@@ -429,6 +442,8 @@ export function RoomComposer(props: {
         return <ScaleIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
       case "snippet":
         return <Code2Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
+      case "skill":
+        return <BlocksIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
       default:
         return <FileTextIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />;
     }
@@ -437,7 +452,7 @@ export function RoomComposer(props: {
   // The classic composer layout keys on these data attributes; keep them in step with ChatComposer.
   return (
     <div className="chat-composer-lane shrink-0 pt-1.5 pb-4 sm:pb-5">
-      <ComposerSurface.Shell>
+      <ComposerSurface.Shell data-room-composer="true">
         <ComposerSurface.Host>
           {menuOpen ? (
             <ul
@@ -490,43 +505,42 @@ export function RoomComposer(props: {
                 >
                   <div data-composer-prompt="">
                     <TextFieldDictationCover speech={speech} inset="flush">
-                      <div className="-m-1 grid grid-cols-[minmax(0,1fr)] font-(family-name:--font-composer,var(--font-sans)) text-(length:--font-size-prompt,var(--text-sm)) max-sm:pointer-coarse:text-(length:--font-size-prompt-touch)">
-                        {/* Mirrored highlight layer: sizes the field AND renders live @ping / URI colors identical to chat text. */}
+                      <div className="-m-1 grid grid-cols-[minmax(0,1fr)] font-(family-name:--font-composer,var(--font-sans)) text-(length:--font-size-prompt,var(--text-sm)) font-normal max-sm:pointer-coarse:text-(length:--font-size-prompt-touch)">
+                        {/* Mirrored highlight layer: sizes the field AND renders live @ping / URI colors with identical metrics. */}
                         <div
                           ref={highlightRef}
                           aria-hidden="true"
                           data-testid="composer-editor"
-                          className="composer-tiptap pointer-events-none col-start-1 row-start-1 max-h-52 overflow-hidden p-1 whitespace-pre-wrap wrap-break-word text-foreground"
+                          className="composer-tiptap pointer-events-none col-start-1 row-start-1 max-h-52 overflow-y-auto p-1 font-normal leading-5 whitespace-pre-wrap wrap-break-word text-foreground [scrollbar-width:none]"
                         >
-                          <p>
-                            {highlightedSegments.map((seg) =>
-                              seg.className || seg.backgroundStyle ? (
-                                <span
-                                  key={`${seg.start}:${seg.end}`}
-                                  className={seg.className ?? undefined}
-                                  style={
-                                    seg.backgroundStyle
-                                      ? { backgroundColor: seg.backgroundStyle }
-                                      : undefined
-                                  }
-                                >
-                                  {seg.text}
-                                </span>
-                              ) : (
-                                <span key={`${seg.start}:${seg.end}`}>{seg.text}</span>
-                              ),
-                            )}
-                            {text.endsWith("\n") ? "\u00a0" : null}
-                          </p>
+                          {highlightedSegments.map((seg) =>
+                            seg.className || seg.backgroundStyle ? (
+                              <span
+                                key={`${seg.start}:${seg.end}`}
+                                className={seg.className ?? undefined}
+                                style={
+                                  seg.backgroundStyle
+                                    ? { backgroundColor: seg.backgroundStyle }
+                                    : undefined
+                                }
+                              >
+                                {seg.text}
+                              </span>
+                            ) : (
+                              <span key={`${seg.start}:${seg.end}`}>{seg.text}</span>
+                            ),
+                          )}
+                          {text === "" || text.endsWith("\n") ? "\u00a0" : null}
                         </div>
                         <textarea
                           ref={input}
                           value={text}
                           rows={1}
                           autoFocus
+                          spellCheck={false}
                           readOnly={speech.freezesEditor}
                           aria-label="Message the room"
-                          placeholder={`Message #${roomName(room.channel.title)}`}
+                          placeholder={`Message #${roomName(room.channel.title)} (@ ping, / refs & skills)`}
                           onScroll={(event) => {
                             if (highlightRef.current) {
                               highlightRef.current.scrollTop = event.currentTarget.scrollTop;
@@ -598,7 +612,7 @@ export function RoomComposer(props: {
                               submit();
                             }
                           }}
-                          className="composer-tiptap col-start-1 row-start-1 block h-full w-full resize-none overflow-y-auto bg-transparent p-1 wrap-break-word text-transparent caret-foreground outline-none selection:bg-primary/25 placeholder:text-placeholder"
+                          className="composer-tiptap col-start-1 row-start-1 block h-full w-full resize-none overflow-y-auto bg-transparent p-1 font-normal leading-5 whitespace-pre-wrap wrap-break-word text-transparent caret-foreground outline-none selection:bg-primary/25 placeholder:text-placeholder [scrollbar-width:none]"
                         />
                       </div>
                     </TextFieldDictationCover>

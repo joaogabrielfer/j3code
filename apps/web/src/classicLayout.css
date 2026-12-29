@@ -48,6 +48,18 @@
     background: color-mix(in srgb, var(--background) 95%, var(--foreground));
     pointer-events: none;
   }
+  &[data-room-composer="true"] {
+    --tray-space: 0px;
+    &::after {
+      display: none;
+    }
+    [data-chat-composer-controls="footer"] {
+      position: static !important;
+      width: auto;
+      height: auto;
+      margin-inline-end: 4px;
+    }
+  }
   [data-slot="composer-context-strip"] {
     background: transparent !important;
     backdrop-filter: none !important;
@@ -126,9 +138,21 @@
       pointer-events: none;
       border-radius: 16px;
       box-shadow: var(--shadow-composer);
+      transition: box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1);
     }
     .dark &::before {
-      box-shadow: none;
+      box-shadow: 0 0 0 1px transparent;
+    }
+    html[data-vimium-mode="insert"] &:focus-within::before {
+      box-shadow:
+        var(--shadow-composer),
+        0 0 0 1.5px color-mix(in srgb, var(--primary) 85%, transparent),
+        0 0 14px -2px color-mix(in srgb, var(--primary) 30%, transparent);
+    }
+    html.dark[data-vimium-mode="insert"] &:focus-within::before {
+      box-shadow:
+        0 0 0 1.5px color-mix(in srgb, var(--primary) 88%, transparent),
+        0 0 16px -2px color-mix(in srgb, var(--primary) 34%, transparent);
     }
   }
   [data-chat-composer-body] {
@@ -918,20 +942,15 @@
 
 /* A thread row's pull request and issue markers wait for the pointer or focus, and stay grey. An
    open marker menu keeps them shown. Touch has no hover, so they stay visible there. */
-/* Room for the notice row at the end of the thread list, only while a notice shows. */
-[data-sidebar-thread-list] {
+/* The notice row floats over whatever sits above the footer, so the scratch tray moves up for it. */
+[data-scratch-tray] {
   transition: margin-bottom 200ms ease-out;
-}
-*:has(+ [data-slot="sidebar-footer"] > [data-sidebar-notices]:not([inert])) {
-  [data-sidebar-thread-list] {
+  &:has(+ [data-slot="sidebar-footer"] > [data-sidebar-notices]:not([inert])) {
     margin-bottom: 2.25rem;
-  }
-  > [data-slot="scroll-area-viewport"] {
-    scroll-padding-bottom: 2.75rem;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  [data-sidebar-thread-list] {
+  [data-scratch-tray] {
     transition: none;
   }
 }

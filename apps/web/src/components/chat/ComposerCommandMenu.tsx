@@ -125,6 +125,7 @@ export type ComposerCommandItem =
         | "task"
         | "board"
         | "snippet"
+        | "commands"
         | "harness"
         | "namespace";
       replacement: string;
@@ -232,7 +233,8 @@ export const ComposerCommandMenu = memo(function ComposerCommandMenu(props: {
                 (props.triggerKind === "skill"
                   ? gt`No skills found. Try / to browse provider commands.`
                   : props.triggerKind === "path"
-                    ? gt`No matching files or folders.`
+                    ? // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+                      "No matching agents."
                     : gt`No matching command.`))}
           </p>
         )}

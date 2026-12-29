@@ -204,7 +204,10 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
-      const q = composerTrigger.query.trim().toLowerCase();
+      const raw = composerTrigger.query.trim();
+      const isWhisper = raw.startsWith("!");
+      const q = (isWhisper ? raw.slice(1) : raw).toLowerCase();
+      const prefix = isWhisper ? "@!" : "@";
       return j3Bots
         .filter(
           (bot) => bot.id !== activeThreadId && (q === "" || bot.name.toLowerCase().includes(q)),
@@ -215,12 +218,16 @@ export function useComposerMenuItems({
           return aStarts - bStarts || a.name.localeCompare(b.name);
         })
         .map((bot) => ({
-          id: `j3-ping:${bot.id}`,
+          id: `j3-ping:${isWhisper ? "!" : ""}${bot.id}`,
           type: "j3-agent-ping" as const,
           botId: bot.id,
-          handle: bot.name,
-          label: `@${bot.name}`,
-          description: bot.kind === "daemon" ? gt`Ping daemon` : gt`Ping agent`,
+          handle: `${isWhisper ? "!" : ""}${bot.name}`,
+          label: `${prefix}${bot.name}`,
+          description: isWhisper
+            ? gt`Whisper privately`
+            : bot.kind === "daemon"
+              ? gt`Ping daemon`
+              : gt`Ping agent`,
         }));
     }
     if (composerTrigger.kind === "slash-command") {
@@ -337,6 +344,70 @@ export function useComposerMenuItems({
               description: skill.shortDescription ?? skill.description ?? "",
             }));
         }
+        if (ns === "commands") {
+          const builtInSlashCommandItems = [
+            {
+              id: "slash:model",
+              type: "slash-command",
+              command: "model",
+              label: "/commands:model",
+              description: messages(MODEL_COMMAND_DESCRIPTION),
+            },
+            ...(sideChatAvailable
+              ? ([
+                  {
+                    id: "slash:side",
+                    type: "slash-command",
+                    command: "side",
+                    label: "/commands:side",
+                    description: sideChatDisabledReason ?? messages(SIDE_COMMAND_DESCRIPTION),
+                  },
+                  {
+                    id: "slash:btw",
+                    type: "slash-command",
+                    command: "btw",
+                    label: "/commands:btw",
+                    description: sideChatDisabledReason ?? messages(BTW_COMMAND_DESCRIPTION),
+                  },
+                ] as const)
+              : []),
+            ...(freshSessionAvailable
+              ? ([
+                  {
+                    id: "slash:clear",
+                    type: "slash-command",
+                    command: "clear",
+                    label: "/commands:clear",
+                    description: messages(CLEAR_COMMAND_DESCRIPTION),
+                  },
+                ] as const)
+              : []),
+          ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
+          const providerSlashCommandItems = getProviderSlashCommandsForSlashMenu(
+            selectedProviderSlashCommands,
+            selectedProviderSkills,
+            selectedProvider,
+            showSkillsInSlashMenu,
+          )
+            .filter(
+              (cmd) =>
+                (cmd.name !== "compact" || compactSlashCommandAvailable) &&
+                (cmd.name !== "clear" || !freshSessionAvailable),
+            )
+            .map((command) => ({
+              id: `provider-slash-command:${selectedProvider}:${command.name}`,
+              type: "provider-slash-command" as const,
+              provider: selectedProvider,
+              command,
+              label: `/commands:${command.name}`,
+              description: command.description ?? command.input?.hint ?? gt`Run provider command`,
+            }));
+          const allCommands = slashCommandItemsForPromptPosition(
+            [...builtInSlashCommandItems, ...providerSlashCommandItems],
+            slashCommandAtPromptStart,
+          );
+          return dedupeSlashMenuItems(searchSlashCommandItems(allCommands, rest));
+        }
         if (ns === "harness") {
           return getProviderSlashCommandsForSlashMenu(
             selectedProviderSlashCommands,
@@ -357,23 +428,7 @@ export function useComposerMenuItems({
         return [];
       }
 
-      // Flat shorthand snippets (/rs, /ts, /py...) get exact-match priority so /rs + Tab works silently.
-      const exactSnippet = DEFAULT_J3_SNIPPETS.find((s) => s.trigger === query);
-      if (exactSnippet) {
-        const expanded = expandSnippet(exactSnippet.template);
-        return [
-          {
-            id: `j3-uri:snippet:${exactSnippet.trigger}`,
-            type: "j3-uri",
-            category: "snippet",
-            label: `/${exactSnippet.trigger}`,
-            description: exactSnippet.label,
-            replacement: expanded.replacement,
-            cursorOffsetFromStart: expanded.cursorOffsetFromStart,
-          },
-        ];
-      }
-
+      // Top-level `/` shows only clean URI namespaces so snippets, skills & commands stay organized.
       const j3Namespaces: Array<Extract<ComposerCommandItem, { type: "j3-uri" }>> = [
         {
           id: "j3-uri:ns:agent",
@@ -412,8 +467,16 @@ export function useComposerMenuItems({
           type: "j3-uri",
           category: "snippet",
           label: "/snippet:",
-          description: gt`Insert a codeblock snippet (/rs, /ts, /py...)`,
+          description: gt`Insert a codeblock snippet (/snippet:rs, ts, py...)`,
           replacement: "/snippet:",
+        },
+        {
+          id: "j3-uri:ns:commands",
+          type: "j3-uri",
+          category: "commands",
+          label: "/commands:",
+          description: gt`Thread commands (compact, model, clear, side)`,
+          replacement: "/commands:",
         },
         {
           id: "j3-uri:ns:skill",
@@ -432,103 +495,7 @@ export function useComposerMenuItems({
           replacement: "/harness:",
         },
       ];
-      const matchingNamespaces = j3Namespaces.filter(
-        (item) => query === "" || item.label.slice(1).startsWith(query),
-      );
-      const matchingSnippets: Array<Extract<ComposerCommandItem, { type: "j3-uri" }>> =
-        query.length > 0
-          ? DEFAULT_J3_SNIPPETS.filter((s) => s.trigger.startsWith(query)).map((s) => {
-              const expanded = expandSnippet(s.template);
-              return {
-                id: `j3-uri:snippet:${s.trigger}`,
-                type: "j3-uri",
-                category: "snippet",
-                label: `/${s.trigger}`,
-                description: s.label,
-                replacement: expanded.replacement,
-                cursorOffsetFromStart: expanded.cursorOffsetFromStart,
-              };
-            })
-          : [];
-
-      const builtInSlashCommandItems = [
-        {
-          id: "slash:model",
-          type: "slash-command",
-          command: "model",
-          label: "/model",
-          description: messages(MODEL_COMMAND_DESCRIPTION),
-        },
-        ...(sideChatAvailable
-          ? ([
-              {
-                id: "slash:side",
-                type: "slash-command",
-                command: "side",
-                label: "/side",
-                description: sideChatDisabledReason ?? messages(SIDE_COMMAND_DESCRIPTION),
-              },
-              {
-                id: "slash:btw",
-                type: "slash-command",
-                command: "btw",
-                label: "/btw",
-                description: sideChatDisabledReason ?? messages(BTW_COMMAND_DESCRIPTION),
-              },
-            ] as const)
-          : []),
-        ...(freshSessionAvailable
-          ? ([
-              {
-                id: "slash:clear",
-                type: "slash-command",
-                command: "clear",
-                label: "/clear",
-                description: messages(CLEAR_COMMAND_DESCRIPTION),
-              },
-            ] as const)
-          : []),
-      ] satisfies ReadonlyArray<Extract<ComposerCommandItem, { type: "slash-command" }>>;
-      const slashMenuSkills = getProviderSkillsForSlashMenu(
-        selectedProviderSkills,
-        showSkillsInSlashMenu,
-      );
-      const providerSlashCommandItems = getProviderSlashCommandsForSlashMenu(
-        selectedProviderSlashCommands,
-        selectedProviderSkills,
-        selectedProvider,
-        showSkillsInSlashMenu,
-      ).map((command) => ({
-        id: `provider-slash-command:${selectedProvider}:${command.name}`,
-        type: "provider-slash-command" as const,
-        provider: selectedProvider,
-        command,
-        label: `/${command.name}`,
-        description: command.description ?? command.input?.hint ?? gt`Run provider command`,
-      }));
-      const skillItems = slashMenuSkills.map((skill) => ({
-        id: `skill:${selectedProvider}:${skill.name}`,
-        type: "skill" as const,
-        provider: selectedProvider,
-        skill,
-        label: `/skill:${skill.name}`,
-        description:
-          skill.shortDescription ??
-          skill.description ??
-          (skill.scope ? gt`${{ scope: skill.scope }} skill` : ""),
-      }));
-      // T3's `/clear` replaces the provider's, which would clear a session T3 still treats as live.
-      const visibleProviderSlashCommandItems = providerSlashCommandItems.filter(
-        (item) =>
-          (item.command.name !== "compact" || compactSlashCommandAvailable) &&
-          (item.command.name !== "clear" || !freshSessionAvailable),
-      );
-      const slashCommandItems = slashCommandItemsForPromptPosition(
-        [...builtInSlashCommandItems, ...visibleProviderSlashCommandItems, ...skillItems],
-        slashCommandAtPromptStart,
-      );
-      const matchedT3 = dedupeSlashMenuItems(searchSlashCommandItems(slashCommandItems, query));
-      return [...matchingSnippets, ...matchingNamespaces, ...matchedT3];
+      return j3Namespaces.filter((item) => query === "" || item.label.slice(1).startsWith(query));
     }
     if (composerTrigger.kind === "skill") {
       return searchProviderSkills(selectedProviderSkills, composerTrigger.query).map((skill) => ({
@@ -644,7 +611,8 @@ export function useComposerMenuItems({
         : gt`No pull requests found in this repository.`;
     }
     return composerTriggerKind === "path"
-      ? gt`No matching files or folders.`
+      ? // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+        "No matching agents."
       : gt`No matching command.`;
   })();
 

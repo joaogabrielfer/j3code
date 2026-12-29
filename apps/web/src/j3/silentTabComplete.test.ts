@@ -36,7 +36,7 @@ describe("silentTabComplete", () => {
     }
   });
 
-  it("completes @ agent pings and preserves ! whisper suffix", () => {
+  it("completes @ agent pings and preserves @! whisper prefix", () => {
     const agents = [
       { handle: "architect", displayName: "Architect" },
       { handle: "autolith", displayName: "Autolith" },
@@ -44,13 +44,13 @@ describe("silentTabComplete", () => {
     ];
 
     const single = resolveSilentTabComplete({
-      text: "Hey @cod!",
-      cursor: "Hey @cod!".length,
+      text: "Hey @!cod",
+      cursor: "Hey @!cod".length,
       agents,
     });
     expect(single?.kind).toBe("expand");
     if (single?.kind === "expand") {
-      expect(single.nextText).toBe("Hey @coder! ");
+      expect(single.nextText).toBe("Hey @!coder ");
     }
 
     const multi = resolveSilentTabComplete({

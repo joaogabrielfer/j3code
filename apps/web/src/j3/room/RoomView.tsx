@@ -213,42 +213,49 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               }}
             />
           ) : null}
-          <Messages
-            messages={messages.data ?? []}
-            loading={messages.loading}
-            error={messages.error}
-            thinking={thinking}
-            botName={botName}
-            panelRef={panelRef}
-            onShare={async (id) => {
-              await runJ3("Could not share the message", () => j3Api.broadcastWhisper(id));
-              await messages.reload();
-            }}
-          />
-          {channel.kind === "subagent" && !channel.userJoined ? (
-            <div className="chat-composer-lane shrink-0 pb-4 sm:pb-5">
-              <div className="mx-auto flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-3 rounded-2xl border border-border/70 bg-card/70 px-4 py-3 text-sm">
-                <span className="text-muted-foreground">
-                  Watching this subagent room quietly. Join to send messages or ping members.
-                </span>
-                <Button
-                  size="sm"
-                  onClick={() =>
-                    void runJ3("Could not join room", () => j3Api.joinChannelAsUser(channel.id))
-                  }
-                >
-                  Join room
-                </Button>
-              </div>
-            </div>
-          ) : (
-            <RoomComposer
-              key={channel.id}
-              environmentId={panelRef.environmentId}
-              room={room}
-              onSent={messages.reload}
+          <div
+            className={cn(
+              "flex min-h-0 flex-1 flex-col transition-[padding-right] duration-180 ease-out motion-reduce:transition-none",
+              configOpen && "lg:pr-76",
+            )}
+          >
+            <Messages
+              messages={messages.data ?? []}
+              loading={messages.loading}
+              error={messages.error}
+              thinking={thinking}
+              botName={botName}
+              panelRef={panelRef}
+              onShare={async (id) => {
+                await runJ3("Could not share the message", () => j3Api.broadcastWhisper(id));
+                await messages.reload();
+              }}
             />
-          )}
+            {channel.kind === "subagent" && !channel.userJoined ? (
+              <div className="chat-composer-lane shrink-0 pb-4 sm:pb-5">
+                <div className="mx-auto flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-3 rounded-2xl border border-border/70 bg-card/70 px-4 py-3 text-sm">
+                  <span className="text-muted-foreground">
+                    Watching this subagent room quietly. Join to send messages or ping members.
+                  </span>
+                  <Button
+                    size="sm"
+                    onClick={() =>
+                      void runJ3("Could not join room", () => j3Api.joinChannelAsUser(channel.id))
+                    }
+                  >
+                    Join room
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <RoomComposer
+                key={channel.id}
+                environmentId={panelRef.environmentId}
+                room={room}
+                onSent={messages.reload}
+              />
+            )}
+          </div>
         </div>
         {rightPanelPresence.present ? (
           <RoomPanel
@@ -290,7 +297,7 @@ function Messages(props: {
           <li className="text-sm text-muted-foreground">
             Everyone here reads what you write, but a bot answers only when you name it. Type{" "}
             <kbd className="font-sans font-medium text-foreground">@name</kbd> to ask one, or{" "}
-            <kbd className="font-sans font-medium text-foreground">@name!</kbd> to ask in private.
+            <kbd className="font-sans font-medium text-foreground">@!name</kbd> to ask in private.
           </li>
         ) : null}
         {messages.map((message, index) => (

@@ -321,6 +321,18 @@ export function composerCommandKeyHandler(input: {
     if ((key === "ArrowUp" || key === "ArrowDown") && submissionIntent === null) {
       return navigatePromptHistory(key === "ArrowUp" ? "backward" : "forward", event);
     }
+    // Ctrl+Enter buffers a quiet DM note without waking the agent.
+    if (
+      key === "Enter" &&
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !menuIsVisible
+    ) {
+      submitComposer(undefined, "queue", "foreground");
+      return true;
+    }
     if (submissionIntent) {
       submitComposer(
         undefined,

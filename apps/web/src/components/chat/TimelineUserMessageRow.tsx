@@ -39,10 +39,12 @@ import {
   isImageAttachment,
   isVideoAttachment,
 } from "../../types";
+import { parseFlushedDmBufferText } from "../../j3/DmBufferTimelineMessages";
 import ChatMarkdown from "../ChatMarkdown";
 import {
   ArrowRightIcon,
   CalendarClockIcon,
+  CheckCheckIcon,
   ChevronDownIcon,
   DownloadIcon,
   EyeIcon,
@@ -719,6 +721,10 @@ function UserTimelineRow({
     (attachment) => !isImageAttachment(attachment) && !isFileAttachment(attachment),
   );
   const userMessage = resolveUserMessagePresentation(row.message);
+  const unwrappedBufferedMessages =
+    userMessage.attribution === null ? parseFlushedDmBufferText(userMessage.text) : null;
+  const displayUserText =
+    unwrappedBufferedMessages !== null ? unwrappedBufferedMessages.join("\n\n") : userMessage.text;
   // Messages from other agents fold to one line so the user's own messages stay easy to find.
   const folded = userMessage.attribution === "agent";
   const [expanded, setExpanded] = useState(false);
@@ -732,7 +738,7 @@ function UserTimelineRow({
   const canOpenSender =
     senderRef !== null &&
     (row.message.linkedSender === undefined || linkedSenderEnvironment !== null);
-  const resolvedContext = resolveUserMessageContext({ ...row.message, text: userMessage.text });
+  const resolvedContext = resolveUserMessageContext({ ...row.message, text: displayUserText });
   const body = splitUserMessageFileQuotes(resolvedContext.text, resolvedContext.records);
   const annotationImages = new Map(
     resolvedContext.records.flatMap((candidate) => {
@@ -1430,6 +1436,20 @@ function UserTimelineRow({
         ) : null}
       </div>
       <UserMessageProjectedStatus row={row} />
+      {!folded &&
+      userMessage.attribution === null &&
+      !delivery &&
+      !row.groupedWithNext &&
+      row.projectedItem?.item.status === "completed" ? (
+        <span
+          className="me-1 inline-flex items-center gap-0.5 text-2xs text-muted-foreground/60 select-none"
+          data-user-message-seen="true"
+        >
+          <CheckCheckIcon aria-hidden="true" className="size-3" />
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */}
+          <span>Seen</span>
+        </span>
+      ) : null}
       {note ? (
         <div className="flex w-full max-w-[80%] min-w-0 flex-wrap-reverse items-center justify-end gap-x-2 pe-1">
           {footerActions}

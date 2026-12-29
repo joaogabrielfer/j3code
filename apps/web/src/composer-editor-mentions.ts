@@ -99,7 +99,11 @@ function collectModelTokens(text: string, inlineTokens: ReadonlyArray<ComposerIn
 }
 
 export function collectComposerPromptInlineTokens(text: string) {
-  const inlineTokens = collectComposerInlineTokens(text, { findMath: markdownMathRanges });
+  // In J3 Code, `@handle` is an agent ping highlighted by J3ComposerHighlightExtension,
+  // never a file-tag chip. Strip `mention` tokens here so Tiptap renders `@agent` cleanly.
+  const inlineTokens: ReadonlyArray<ComposerInlineToken> = collectComposerInlineTokens(text, {
+    findMath: markdownMathRanges,
+  }).filter((token) => token.type !== "mention");
   const models = collectModelTokens(text, inlineTokens);
   const tokens =
     models.length === 0

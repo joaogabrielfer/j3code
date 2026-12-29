@@ -395,18 +395,19 @@ export function resolveSilentTabComplete(
   }
 
   if (sigil === "@") {
-    const isWhisper = token.endsWith("!");
-    const rawQuery = (isWhisper ? token.slice(1, -1) : token.slice(1)).toLowerCase();
+    const isWhisper = token.startsWith("@!");
+    const rawQuery = (isWhisper ? token.slice(2) : token.slice(1)).toLowerCase();
     if (!rawQuery) return null;
 
     const agents = ctx.agents ?? [];
     const candidates: Array<SilentTabCandidate> = agents
       .filter((a) => a.handle.toLowerCase().startsWith(rawQuery))
       .map((a) => {
-        const mention = `@${a.handle}${isWhisper ? "!" : ""} `;
+        const prefix = isWhisper ? "@!" : "@";
+        const mention = `${prefix}${a.handle} `;
         return {
           id: `agent:${a.handle}`,
-          trigger: `@${a.handle}${isWhisper ? "!" : ""}`,
+          trigger: `${prefix}${a.handle}`,
           label: a.displayName ? `${a.displayName} (@${a.handle})` : `@${a.handle}`,
           category: "agent" as const,
           replacement: mention,

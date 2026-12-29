@@ -292,8 +292,8 @@ const J3PingRefChip = memo(function J3PingRefChip(props: {
         style={{ backgroundColor: "color-mix(in srgb, currentColor 14%, transparent)" }}
         className="inline-flex items-center rounded-sm px-1 py-px align-baseline font-semibold text-primary"
       >
-        @{props.handle}
-        {props.urgent ? "!" : ""}
+        @{props.urgent ? "!" : ""}
+        {props.handle}
       </span>
     );
   }
@@ -316,8 +316,8 @@ const J3PingRefChip = memo(function J3PingRefChip(props: {
             style={{ backgroundColor: "color-mix(in srgb, currentColor 16%, transparent)" }}
             className="inline-flex items-center rounded-sm px-1 py-px align-baseline font-semibold text-warning"
           >
-            @{props.handle}
-            {props.urgent ? "!" : ""}
+            @{props.urgent ? "!" : ""}
+            {props.handle}
           </span>
         }
       />
@@ -380,8 +380,8 @@ const J3PingRefChip = memo(function J3PingRefChip(props: {
             colorClass,
           )}
         >
-          @{bot.name}
-          {props.urgent ? "!" : ""}
+          @{props.urgent ? "!" : ""}
+          {bot.name}
         </button>
       }
     />

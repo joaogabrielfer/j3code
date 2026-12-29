@@ -15,7 +15,7 @@ import { useJ3Workspace } from "./j3Store";
 const PLUGIN_KEY = new PluginKey("j3InlineTokenHighlight");
 
 const COMPOSER_TOKEN_RE =
-  /(^|[\s([{"'*_>|])((?:(?:art|adr|board|node|task|mem|xray):[a-zA-Z0-9][a-zA-Z0-9._/-]*|chan:[a-zA-Z0-9][a-zA-Z0-9._-]*|project:[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9_-]*|project:[a-zA-Z0-9][a-zA-Z0-9._-]*|agent:[a-zA-Z0-9][a-zA-Z0-9_-]*)|@([\p{L}\p{N}][\p{L}\p{N}_-]*)(!?))/giu;
+  /(^|[\s([{"'*_>|])((?:(?:art|adr|board|node|task|mem|xray):[a-zA-Z0-9][a-zA-Z0-9._/-]*|chan:[a-zA-Z0-9][a-zA-Z0-9._-]*|project:[a-zA-Z0-9][a-zA-Z0-9._-]*:[a-zA-Z0-9][a-zA-Z0-9_-]*|project:[a-zA-Z0-9][a-zA-Z0-9._-]*|agent:[a-zA-Z0-9][a-zA-Z0-9_-]*)|@(!?)([\p{L}\p{N}][\p{L}\p{N}_-]*))/giu;
 
 function resolveBotProject(botId: string, envId: EnvironmentId | null): EnvironmentProject | null {
   if (!envId) return null;
@@ -52,16 +52,19 @@ export interface J3ComposerHighlightContext {
 export function collectJ3ComposerHighlightSpans(
   text: string,
   ctx: J3ComposerHighlightContext,
+  options?: { readonly preserveMetrics?: boolean },
 ): ReadonlyArray<Omit<J3ComposerHighlightSegment, "text">> {
   if (!text.includes("@") && !text.includes(":")) return [];
   const botByHandle = new Map(ctx.bots.map((b) => [b.name.toLowerCase(), b] as const));
   const spans: Array<Omit<J3ComposerHighlightSegment, "text">> = [];
+  const boldClass = options?.preserveMetrics ? "" : "font-semibold ";
+  const mediumClass = options?.preserveMetrics ? "" : "font-medium ";
 
   COMPOSER_TOKEN_RE.lastIndex = 0;
   for (const match of text.matchAll(COMPOSER_TOKEN_RE)) {
     const prefix = match[1] ?? "";
     const token = match[2] ?? "";
-    const pingHandle = match[3];
+    const pingHandle = match[4];
     if (!token) continue;
     const start = (match.index ?? 0) + prefix.length;
     const end = start + token.length;
@@ -72,7 +75,7 @@ export function collectJ3ComposerHighlightSpans(
         spans.push({
           start,
           end,
-          className: "rounded-sm font-semibold text-primary",
+          className: `rounded-sm ${boldClass}text-primary`,
           backgroundStyle: "color-mix(in srgb, currentColor 14%, transparent)",
         });
         continue;
@@ -81,7 +84,7 @@ export function collectJ3ComposerHighlightSpans(
         spans.push({
           start,
           end,
-          className: "rounded-sm font-semibold text-warning",
+          className: `rounded-sm ${boldClass}text-warning`,
           backgroundStyle: "color-mix(in srgb, currentColor 16%, transparent)",
         });
         continue;
@@ -92,7 +95,7 @@ export function collectJ3ComposerHighlightSpans(
       spans.push({
         start,
         end,
-        className: `rounded-sm font-semibold ${colorClass}`,
+        className: `rounded-sm ${boldClass}${colorClass}`,
         backgroundStyle: "color-mix(in srgb, currentColor 13%, transparent)",
       });
       continue;
@@ -109,7 +112,7 @@ export function collectJ3ComposerHighlightSpans(
       spans.push({
         start,
         end: uriEnd,
-        className: `font-medium underline decoration-current/35 underline-offset-[0.2em] ${colorClass}`,
+        className: `${mediumClass}underline decoration-current/35 underline-offset-[0.2em] ${colorClass}`,
         backgroundStyle: null,
       });
     } else if (trimmed.startsWith("agent:")) {
@@ -121,15 +124,14 @@ export function collectJ3ComposerHighlightSpans(
       spans.push({
         start,
         end: uriEnd,
-        className: `font-medium underline decoration-current/35 underline-offset-[0.2em] ${colorClass}`,
+        className: `${mediumClass}underline decoration-current/35 underline-offset-[0.2em] ${colorClass}`,
         backgroundStyle: null,
       });
     } else {
       spans.push({
         start,
         end: uriEnd,
-        className:
-          "font-medium text-foreground/90 underline decoration-foreground/25 underline-offset-[0.2em]",
+        className: `${mediumClass}text-foreground/90 underline decoration-foreground/25 underline-offset-[0.2em]`,
         backgroundStyle: null,
       });
     }
@@ -141,6 +143,7 @@ export function collectJ3ComposerHighlightSpans(
 export function tokenizeJ3ComposerText(
   text: string,
   ctx: J3ComposerHighlightContext,
+  options?: { readonly preserveMetrics?: boolean },
 ): ReadonlyArray<J3ComposerHighlightSegment> {
   if (!text) return [];
   const out: J3ComposerHighlightSegment[] = [];
@@ -160,7 +163,7 @@ export function tokenizeJ3ComposerText(
       offset += part.length;
       continue;
     }
-    const spans = collectJ3ComposerHighlightSpans(part, ctx);
+    const spans = collectJ3ComposerHighlightSpans(part, ctx, options);
     let cursor = 0;
     for (const span of spans) {
       if (span.start > cursor) {
