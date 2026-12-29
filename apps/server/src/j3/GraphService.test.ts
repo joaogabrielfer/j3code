@@ -6,8 +6,16 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import type { J3CreateGraphInput, J3GraphEdge, J3GraphNode } from "@t3tools/contracts";
+import {
+  J3OperationError,
+  ProjectId,
+  ThreadId,
+  type J3CreateGraphInput,
+  type J3GraphEdge,
+  type J3GraphNode,
+} from "@t3tools/contracts";
 
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { GraphService, layer as graphLayer, matchesCronExpression } from "./GraphService.ts";
 import { layer as agentRegistryLayer } from "./AgentRegistryService.ts";
 import {
@@ -15,6 +23,7 @@ import {
   layer as channelOrchestratorLayer,
 } from "./ChannelOrchestratorService.ts";
 import { InboxActivityService, layer as inboxLayer } from "./InboxActivityService.ts";
+import { layer as queueLayer } from "./QueueService.ts";
 import { layerMemory } from "./persistence/J3Database.ts";
 
 const baseLayer = inboxLayer.pipe(Layer.provideMerge(layerMemory));
@@ -22,6 +31,8 @@ const testLayer = graphLayer.pipe(Layer.provideMerge(baseLayer));
 const agentRegistryWithBaseLayer = agentRegistryLayer.pipe(Layer.provideMerge(baseLayer));
 const channelLayer = channelOrchestratorLayer.pipe(Layer.provideMerge(agentRegistryWithBaseLayer));
 const testLayerWithChannels = graphLayer.pipe(Layer.provideMerge(channelLayer));
+const queueWithBaseLayer = queueLayer.pipe(Layer.provideMerge(baseLayer));
+const testLayerWithQueue = graphLayer.pipe(Layer.provideMerge(queueWithBaseLayer));
 
 const triggerNode = (id = "trigger"): J3GraphNode => ({
   id,
@@ -65,6 +76,80 @@ const waitForLog = (dirPath: string, logPath: string, marker: string) =>
     check();
     return Effect.sync(close);
   });
+
+interface FakeThreadReply {
+  readonly run: {
+    readonly id: string;
+    readonly status: string;
+    readonly output?: { readonly value: unknown; readonly submittedAt: string };
+  };
+  readonly messages: ReadonlyArray<{ readonly role: string; readonly text: string }>;
+}
+
+const makeFakeThreadsLayer = (options: { readonly replies: ReadonlyArray<FakeThreadReply> }) => {
+  const sentInputs: Array<ThreadManagementService.ThreadManagementSendInput> = [];
+  const replyByRunId = new Map(options.replies.map((reply) => [reply.run.id, reply] as const));
+  let nextReplyIndex = 0;
+  const service = {
+    getThreadShell: (threadId: ThreadId) =>
+      Effect.succeed({
+        id: threadId,
+        projectId: ProjectId.make("project:fake"),
+        archivedAt: null,
+        deletedAt: null,
+        latestRunId: null,
+        activeRunId: null,
+      }),
+    sendToThread: (input: ThreadManagementService.ThreadManagementSendInput) => {
+      sentInputs.push(input);
+      const reply = options.replies[nextReplyIndex] ?? options.replies.at(-1);
+      nextReplyIndex += 1;
+      if (reply === undefined) {
+        return Effect.fail(new J3OperationError({ message: "No fake thread reply configured" }));
+      }
+      return Effect.succeed({
+        dispatch: {},
+        message: { id: input.messageId },
+        run: reply.run,
+        turnItem: null,
+        delivery: "started" as const,
+      });
+    },
+    waitForThread: (input: {
+      readonly projectId: ProjectId;
+      readonly threadId: ThreadId;
+      readonly runId?: string;
+      readonly untilOutput?: boolean;
+      readonly timeoutMs: number;
+    }) => {
+      const reply = input.runId === undefined ? undefined : replyByRunId.get(input.runId);
+      return Effect.succeed({
+        threadId: input.threadId,
+        run: reply?.run ?? null,
+        timedOut: false,
+      });
+    },
+    getProjectThreadRecords: (
+      input: { readonly projectId: ProjectId; readonly threadId: ThreadId },
+      _fields: ReadonlyArray<"messages">,
+      filter?: { readonly runIds?: ReadonlyArray<string> },
+    ) => {
+      const runId = filter?.runIds?.[0];
+      const reply = runId === undefined ? undefined : replyByRunId.get(runId);
+      return Effect.succeed({
+        thread: { id: input.threadId, projectId: input.projectId },
+        messages: reply?.messages ?? [],
+      });
+    },
+  };
+  return {
+    sentInputs,
+    layer: Layer.succeed(
+      ThreadManagementService.ThreadManagementService,
+      service as unknown as ThreadManagementService.ThreadManagementService["Service"],
+    ),
+  };
+};
 
 describe("GraphService", () => {
   it.effect("creates, lists, filters, updates, and deletes graphs and routines", () =>
@@ -341,7 +426,8 @@ describe("GraphService", () => {
               profileId: "canal2",
               url: "https://studio.example/{{topic}}",
               action: "upload",
-              script: "await page.goto('https://studio.example')",
+              script:
+                'process.stdout.write(JSON.stringify({ uploaded: true, topic: "{{topic}}" }))',
             },
           },
         ],
@@ -350,7 +436,7 @@ describe("GraphService", () => {
 
       const run = yield* graphs.runGraph(graph.id, { input: { topic: "rust" } });
       expect(run.status).toBe("succeeded");
-      expect(run.nodeStates["queue"]?.output).toEqual({
+      expect(run.nodeStates["queue"]?.output).toMatchObject({
         toolName: "queue_add",
         args: {
           channelId: "chan_routine",
@@ -358,15 +444,21 @@ describe("GraphService", () => {
           priority: 5,
           metadata: { topic: "rust", labels: ["rust"] },
         },
-        status: "recorded",
+        status: "executed",
+        result: {
+          channelId: "chan_routine",
+          title: "Publish rust",
+          status: "todo",
+        },
       });
       expect(run.nodeStates["browser"]?.output).toMatchObject({
         profileId: "canal2",
         url: "https://studio.example/rust",
         action: "upload",
         ok: true,
+        json: { uploaded: true, topic: "rust" },
       });
-    }).pipe(Effect.provide(testLayer)),
+    }).pipe(Effect.provide(testLayerWithQueue)),
   );
 
   it.effect("tags agent dispatch with Routine header and structured output schema footer", () =>
@@ -412,6 +504,169 @@ describe("GraphService", () => {
       expect(body).toContain('"score"');
       expect(body).toContain('"publish"');
     }).pipe(Effect.provide(testLayerWithChannels)),
+  );
+
+  it.effect(
+    "agent node inherits graph.agentId, waits for reply, and exposes run.output.value downstream",
+    () => {
+      const fakeThreads = makeFakeThreadsLayer({
+        replies: [
+          {
+            run: {
+              id: "run_output",
+              status: "completed",
+              output: {
+                value: { summary: "all green", action: "ship" },
+                submittedAt: "2026-01-01T00:00:00.000Z",
+              },
+            },
+            messages: [{ role: "assistant", text: "Done." }],
+          },
+        ],
+      });
+      const layer = graphLayer.pipe(Layer.provideMerge(Layer.merge(fakeThreads.layer, baseLayer)));
+      return Effect.gen(function* () {
+        const graphs = yield* GraphService;
+        const graph = yield* graphs.createGraph({
+          name: "Agent Output",
+          agentId: "agent_inherited",
+          nodes: [
+            triggerNode(),
+            {
+              id: "ag",
+              kind: "agent",
+              label: "Agent",
+              outputSchema: { summary: "string", action: "string" },
+              config: { promptTemplate: "Summarize {{topic}}" },
+            },
+            {
+              id: "check",
+              kind: "shell",
+              label: "Check",
+              config: {
+                argv: [
+                  "node",
+                  "-e",
+                  'process.stdout.write(JSON.stringify({ summary: "{{ag.summary}}", action: "{{ag.action}}", jsonSummary: "{{ag.json.summary}}", reply: "{{ag.reply}}" }))',
+                ],
+              },
+            },
+          ],
+          edges: [edge("t-a", "trigger", "ag"), edge("a-c", "ag", "check")],
+        });
+
+        const run = yield* graphs.runGraph(graph.id, { input: { topic: "today" } });
+        expect(run.status).toBe("succeeded");
+        expect(run.nodeStates["ag"]?.output).toMatchObject({
+          summary: "all green",
+          action: "ship",
+          json: { summary: "all green", action: "ship" },
+          reply: "Done.",
+          dispatch: "thread",
+          threadId: "agent_inherited",
+          runId: "run_output",
+        });
+        expect(run.nodeStates["check"]?.output).toMatchObject({
+          json: {
+            summary: "all green",
+            action: "ship",
+            jsonSummary: "all green",
+            reply: "Done.",
+          },
+        });
+        expect(fakeThreads.sentInputs).toHaveLength(1);
+        expect(fakeThreads.sentInputs[0]?.threadId).toBe("agent_inherited");
+        expect(fakeThreads.sentInputs[0]?.outputSchema).toEqual({
+          type: "object",
+          properties: { summary: { type: "string" }, action: { type: "string" } },
+          required: ["summary", "action"],
+          additionalProperties: false,
+        });
+      }).pipe(Effect.provide(layer));
+    },
+  );
+
+  it.effect(
+    "agent node parses fenced JSON reply text and passes config.outputSchema through",
+    () => {
+      const fakeThreads = makeFakeThreadsLayer({
+        replies: [
+          {
+            run: { id: "run_fenced", status: "completed" },
+            messages: [
+              { role: "user", text: "Return JSON" },
+              {
+                role: "assistant",
+                text: 'Here is the result:\n```json\n{"summary":"fenced summary","action":"deploy"}\n```',
+              },
+            ],
+          },
+        ],
+      });
+      const layer = graphLayer.pipe(Layer.provideMerge(Layer.merge(fakeThreads.layer, baseLayer)));
+      return Effect.gen(function* () {
+        const graphs = yield* GraphService;
+        const fullSchema = {
+          type: "object",
+          properties: { summary: { type: "string" }, action: { type: "string" } },
+          required: ["summary", "action"],
+          additionalProperties: false,
+        };
+        const graph = yield* graphs.createGraph({
+          name: "Fenced Agent Output",
+          agentId: "agent_fenced",
+          nodes: [
+            triggerNode(),
+            {
+              id: "ag",
+              kind: "agent",
+              label: "Agent",
+              config: { promptTemplate: "Return JSON", outputSchema: fullSchema },
+            },
+            {
+              id: "check",
+              kind: "shell",
+              label: "Check",
+              config: {
+                argv: [
+                  "node",
+                  "-e",
+                  'process.stdout.write(JSON.stringify({ summary: "{{ag.summary}}", action: "{{ag.action}}" }))',
+                ],
+              },
+            },
+            {
+              id: "condition",
+              kind: "condition",
+              label: "Condition",
+              config: {
+                expr: 'check.json.summary == "fenced summary" && check.json.action == "deploy"',
+              },
+            },
+          ],
+          edges: [
+            edge("t-a", "trigger", "ag"),
+            edge("a-c", "ag", "check"),
+            edge("c-cond", "check", "condition"),
+          ],
+        });
+
+        const run = yield* graphs.runGraph(graph.id);
+        expect(run.status).toBe("succeeded");
+        expect(run.nodeStates["ag"]?.output).toMatchObject({
+          summary: "fenced summary",
+          action: "deploy",
+          json: { summary: "fenced summary", action: "deploy" },
+          reply:
+            'Here is the result:\n```json\n{"summary":"fenced summary","action":"deploy"}\n```',
+          dispatch: "thread",
+          threadId: "agent_fenced",
+          runId: "run_fenced",
+        });
+        expect(run.nodeStates["condition"]?.output).toMatchObject({ passed: true });
+        expect(fakeThreads.sentInputs[0]?.outputSchema).toEqual(fullSchema);
+      }).pipe(Effect.provide(layer));
+    },
   );
 
   it.effect(
@@ -678,6 +933,58 @@ describe("GraphService", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect("fails loud when queue_add is missing its title", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const graph = yield* graphs.createGraph({
+        name: "Missing Queue Title",
+        agentId: "agent_queue",
+        nodes: [
+          triggerNode(),
+          {
+            id: "queue",
+            kind: "mcp_tool",
+            label: "Queue",
+            config: { toolName: "queue_add", args: { channelId: "chan_x" } },
+          },
+        ],
+        edges: [edge("t-q", "trigger", "queue")],
+      });
+      const run = yield* graphs.runGraph(graph.id);
+      expect(run.status).toBe("failed");
+      expect(run.nodeStates["queue"]?.error).toContain("requires a non-empty title");
+    }).pipe(Effect.provide(testLayerWithQueue)),
+  );
+
+  it.effect("fails loud when channel_post is missing its body", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const channels = yield* ChannelOrchestratorService;
+      const channel = yield* channels.createChannel({
+        kind: "group",
+        title: "channel-args",
+        agentIds: ["agent_1"],
+      });
+      const graph = yield* graphs.createGraph({
+        name: "Missing Post Body",
+        agentId: "agent_1",
+        nodes: [
+          triggerNode(),
+          {
+            id: "post",
+            kind: "mcp_tool",
+            label: "Post",
+            config: { toolName: "channel_post", args: { channelId: channel.id } },
+          },
+        ],
+        edges: [edge("t-p", "trigger", "post")],
+      });
+      const run = yield* graphs.runGraph(graph.id);
+      expect(run.status).toBe("failed");
+      expect(run.nodeStates["post"]?.error).toContain("requires a non-empty body");
+    }).pipe(Effect.provide(testLayerWithChannels)),
+  );
+
   it.effect("fails loud for unconfigured tool and browser nodes", () =>
     Effect.gen(function* () {
       const graphs = yield* GraphService;
@@ -705,6 +1012,25 @@ describe("GraphService", () => {
       expect(browserRun.status).toBe("failed");
       expect(browserRun.nodeStates["browser"]?.error).toBe(
         "Browser node requires config.url or config.command",
+      );
+
+      const scriptBrowserGraph = yield* graphs.createGraph({
+        name: "Script Browser Without Script",
+        nodes: [
+          triggerNode(),
+          {
+            id: "browser",
+            kind: "browser",
+            label: "Browser",
+            config: { action: "script", url: "https://example.com" },
+          },
+        ],
+        edges: [edge("t-sb", "trigger", "browser")],
+      });
+      const scriptBrowserRun = yield* graphs.runGraph(scriptBrowserGraph.id);
+      expect(scriptBrowserRun.status).toBe("failed");
+      expect(scriptBrowserRun.nodeStates["browser"]?.error).toBe(
+        "Browser node with action 'script' requires config.script or config.command",
       );
     }).pipe(Effect.provide(testLayer)),
   );
@@ -807,6 +1133,70 @@ describe("GraphService", () => {
         const nextDayTick = yield* graphs.tickScheduledGraphs(new Date("2026-01-16T15:00:05Z"));
         expect(nextDayTick).toEqual([enabled.id]);
       }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("ticks a graph when any of its trigger nodes matches cron", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const graph = yield* graphs.createGraph({
+        name: "Multi Trigger",
+        nodes: [
+          {
+            id: "manualTrigger",
+            kind: "trigger",
+            label: "Manual",
+            config: { triggerKind: "manual" },
+          },
+          {
+            id: "cronTrigger",
+            kind: "trigger",
+            label: "Cron",
+            config: { triggerKind: "cron", cron: "0 12 * * *", timezone: "America/Recife" },
+          },
+          {
+            id: "notify",
+            kind: "inbox_notify",
+            label: "Notify",
+            config: { title: "multi fired", channelId: "chan_multi" },
+          },
+        ],
+        edges: [edge("e1", "cronTrigger", "notify")],
+      });
+
+      const tick = yield* graphs.tickScheduledGraphs(new Date("2026-01-15T15:00:05Z"));
+      expect(tick).toEqual([graph.id]);
+      expect(yield* graphs.listRuns(graph.id)).toHaveLength(1);
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("dedupes cron ticks against persisted runs in the same minute", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const graph = yield* graphs.createGraph({
+        name: "Every Minute",
+        nodes: [
+          {
+            id: "trigger",
+            kind: "trigger",
+            label: "Cron",
+            config: { triggerKind: "cron", cron: "* * * * *", timezone: "UTC" },
+          },
+          {
+            id: "notify",
+            kind: "inbox_notify",
+            label: "Notify",
+            config: { title: "minute fired", channelId: "chan_minute" },
+          },
+        ],
+        edges: [edge("e1", "trigger", "notify")],
+      });
+
+      const existingRun = yield* graphs.runGraph(graph.id, { triggerKind: "cron" });
+      expect(existingRun.triggerKind).toBe("cron");
+      const tick = yield* graphs.tickScheduledGraphs(new Date(existingRun.startedAt));
+      expect(tick).toEqual([]);
+      expect(yield* graphs.listRuns(graph.id)).toHaveLength(1);
+    }).pipe(Effect.provide(testLayer)),
   );
 
   it.live("enforces shared and exclusive gpu_lease mutual exclusion", () =>

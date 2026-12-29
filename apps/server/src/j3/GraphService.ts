@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/deterministic-keys effecttsgo/node-builtin-import effecttsgo/global-date-in-effect effecttsgo/global-json-in-effect effecttsgo/global-fetch-in-effect effecttsgo/effect-fn-opportunity unicorn/require-post-message-target-origin -- J3 graph executor persists/runs argv nodes and posts via channels.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
+import * as NodeProcess from "node:process";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -628,6 +629,155 @@ const tryParseStructuredJson = (stdout: string): unknown => {
   }
 };
 
+const findBalancedJson = (text: string, start: number): string | null => {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < text.length; index += 1) {
+    const char = text[index]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === "\\") escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === "{" || char === "[") depth += 1;
+    else if (char === "}" || char === "]") {
+      depth -= 1;
+      if (depth === 0) return text.slice(start, index + 1);
+    }
+  }
+  return null;
+};
+
+const extractJsonFromText = (text: string): unknown => {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return undefined;
+  const fencePattern = /```([A-Za-z0-9_-]*)\s*\n?([\s\S]*?)```/g;
+  let untagged: unknown;
+  let tagged: unknown;
+  for (const match of trimmed.matchAll(fencePattern)) {
+    const language = (match[1] ?? "").trim().toLowerCase();
+    if (language.length > 0 && language !== "json") continue;
+    const body = (match[2] ?? "").trim();
+    if (body.length === 0) continue;
+    try {
+      const parsed = JSON.parse(body) as unknown;
+      if (language === "json") tagged = parsed;
+      else if (untagged === undefined) untagged = parsed;
+    } catch {
+      continue;
+    }
+  }
+  if (tagged !== undefined) return tagged;
+  if (untagged !== undefined) return untagged;
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    // not raw JSON, scan for an embedded object or array below
+  }
+  for (let index = 0; index < trimmed.length; index += 1) {
+    const char = trimmed[index]!;
+    if (char !== "{" && char !== "[") continue;
+    const candidate = findBalancedJson(trimmed, index);
+    if (candidate === null) continue;
+    try {
+      return JSON.parse(candidate) as unknown;
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+};
+
+const shorthandToJsonSchema = (
+  fields: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, Schema.Json>> | undefined => {
+  const entries = Object.entries(fields).filter(
+    (entry): entry is [string, string] =>
+      typeof entry[1] === "string" && entry[1].trim().length > 0,
+  );
+  if (entries.length === 0) return undefined;
+  const properties: Record<string, Schema.Json> = {};
+  for (const [key, type] of entries) {
+    properties[key] = { type: type.trim() };
+  }
+  return {
+    type: "object",
+    properties,
+    required: entries.map(([key]) => key),
+    additionalProperties: false,
+  };
+};
+
+const toThreadOutputSchema = (
+  node: J3GraphNode,
+  config: Record<string, unknown>,
+): Readonly<Record<string, Schema.Json>> | undefined => {
+  const configSchema = config.outputSchema;
+  if (isPlainRecord(configSchema)) {
+    if (configSchema.type === "object" && isPlainRecord(configSchema.properties)) {
+      return configSchema as Readonly<Record<string, Schema.Json>>;
+    }
+    const shorthand = shorthandToJsonSchema(configSchema);
+    if (shorthand !== undefined) return shorthand;
+  }
+  if (node.outputSchema !== undefined) return shorthandToJsonSchema(node.outputSchema);
+  return undefined;
+};
+
+const extractHtmlPage = (html: string): { readonly title: string; readonly text: string } => {
+  const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(html);
+  const title = (titleMatch?.[1] ?? "")
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const withoutScripts = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\s*>/gi, " ");
+  const text = withoutScripts
+    .replace(/<[^>]*>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 4000);
+  return { title, text };
+};
+
+const fetchBrowserPage = (
+  url: string,
+): Effect.Effect<
+  {
+    readonly status: number;
+    readonly title: string;
+    readonly text: string;
+    readonly contentType: string;
+  },
+  J3OperationError
+> =>
+  Effect.tryPromise({
+    try: async () => {
+      const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+      if (!response.ok) {
+        throw new Error(
+          `HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""}`,
+        );
+      }
+      const html = await response.text();
+      const { title, text } = extractHtmlPage(html);
+      return {
+        status: response.status,
+        title,
+        text,
+        contentType: response.headers.get("content-type") ?? "",
+      };
+    },
+    catch: toOpError(`Browser node request failed (${url})`),
+  });
+
 const stringConfigValue = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
 
@@ -704,6 +854,7 @@ const runArgv = (
   argv: ReadonlyArray<string>,
   cwd: string | undefined,
   timeoutMs: number,
+  env?: Readonly<Record<string, string>>,
 ): Effect.Effect<{ readonly stdout: string; readonly stderr: string }, J3OperationError> =>
   Effect.callback<{ readonly stdout: string; readonly stderr: string }, J3OperationError>(
     (resume) => {
@@ -715,7 +866,13 @@ const runArgv = (
       NodeChildProcess.execFile(
         file,
         [...args],
-        { cwd, timeout: timeoutMs, encoding: "utf8", maxBuffer: 10 * 1024 * 1024 },
+        {
+          cwd,
+          timeout: timeoutMs,
+          encoding: "utf8",
+          maxBuffer: 10 * 1024 * 1024,
+          ...(env !== undefined ? { env: { ...NodeProcess.env, ...env } } : {}),
+        },
         (error, stdout, stderr) => {
           if (error) {
             const detail = String(stderr).trim();
@@ -1180,12 +1337,19 @@ export const layer = Layer.effect(
           return Effect.gen(function* () {
             switch (toolName) {
               case "artifact_create": {
+                const title = stringConfigValue(args.title);
+                if (!title) {
+                  return yield* new J3OperationError({
+                    message: "MCP tool artifact_create requires a non-empty title",
+                  });
+                }
                 const artifacts = Option.getOrUndefined(
                   yield* Effect.serviceOption(ArtifactService),
                 );
-                const title = stringConfigValue(args.title);
-                if (!artifacts || !title) {
-                  return { toolName, args, status: "recorded" as const };
+                if (!artifacts) {
+                  return yield* new J3OperationError({
+                    message: "Artifact service is unavailable for mcp_tool artifact_create",
+                  });
                 }
                 const slug = stringConfigValue(args.slug);
                 const kindRaw = stringConfigValue(args.kind);
@@ -1222,11 +1386,26 @@ export const layer = Layer.effect(
                 };
               }
               case "queue_add": {
-                const queue = Option.getOrUndefined(yield* Effect.serviceOption(QueueService));
-                const channelId = stringConfigValue(args.channelId);
+                const channelId =
+                  stringConfigValue(args.channelId) ??
+                  graph.projectId ??
+                  (graph.agentId ? `thread_${graph.agentId}` : undefined);
+                if (!channelId) {
+                  return yield* new J3OperationError({
+                    message: "MCP tool queue_add requires a non-empty channelId",
+                  });
+                }
                 const title = stringConfigValue(args.title);
-                if (!queue || !channelId || !title) {
-                  return { toolName, args, status: "recorded" as const };
+                if (!title) {
+                  return yield* new J3OperationError({
+                    message: "MCP tool queue_add requires a non-empty title",
+                  });
+                }
+                const queue = Option.getOrUndefined(yield* Effect.serviceOption(QueueService));
+                if (!queue) {
+                  return yield* new J3OperationError({
+                    message: "Queue service is unavailable for mcp_tool queue_add",
+                  });
                 }
                 const details = stringConfigValue(args.details);
                 const assigneeAgentId = stringConfigValue(args.assigneeAgentId);
@@ -1252,11 +1431,25 @@ export const layer = Layer.effect(
                 };
               }
               case "memo_note": {
-                const memory = Option.getOrUndefined(yield* Effect.serviceOption(OptMemService));
-                const treeId = stringConfigValue(args.treeId);
+                const treeId =
+                  stringConfigValue(args.treeId) ??
+                  (graph.agentId ? `mem_thread_${graph.agentId}` : undefined);
+                if (!treeId) {
+                  return yield* new J3OperationError({
+                    message: "MCP tool memo_note requires a non-empty treeId",
+                  });
+                }
                 const content = stringConfigValue(args.content);
-                if (!memory || !treeId || !content) {
-                  return { toolName, args, status: "recorded" as const };
+                if (!content) {
+                  return yield* new J3OperationError({
+                    message: "MCP tool memo_note requires a non-empty content",
+                  });
+                }
+                const memory = Option.getOrUndefined(yield* Effect.serviceOption(OptMemService));
+                if (!memory) {
+                  return yield* new J3OperationError({
+                    message: "Memory service is unavailable for mcp_tool memo_note",
+                  });
                 }
                 const entry = yield* memory.memoNote({
                   treeId,
@@ -1271,13 +1464,25 @@ export const layer = Layer.effect(
                 };
               }
               case "channel_post": {
+                const channelId = stringConfigValue(args.channelId);
+                if (!channelId) {
+                  return yield* new J3OperationError({
+                    message: "MCP tool channel_post requires a non-empty channelId",
+                  });
+                }
+                const body = stringConfigValue(args.body);
+                if (!body) {
+                  return yield* new J3OperationError({
+                    message: "MCP tool channel_post requires a non-empty body",
+                  });
+                }
                 const channels = Option.getOrUndefined(
                   yield* Effect.serviceOption(ChannelOrchestratorService),
                 );
-                const channelId = stringConfigValue(args.channelId);
-                const body = stringConfigValue(args.body);
-                if (!channels || !channelId || !body) {
-                  return { toolName, args, status: "recorded" as const };
+                if (!channels) {
+                  return yield* new J3OperationError({
+                    message: "Channel service is unavailable for mcp_tool channel_post",
+                  });
                 }
                 const posted = yield* channels.postMessage({
                   channelId,
@@ -1334,12 +1539,26 @@ export const layer = Layer.effect(
         case "browser": {
           const rawAction = typeof config.action === "string" ? config.action.trim() : "open";
           const action =
-            rawAction === "snapshot" || rawAction === "upload" || rawAction === "script"
+            rawAction === "snapshot" ||
+            rawAction === "extract" ||
+            rawAction === "upload" ||
+            rawAction === "script"
               ? rawAction
               : "open";
           const url = typeof config.url === "string" ? renderTemplate(config.url, context) : "";
           return Effect.gen(function* () {
             const profileId = yield* resolveBrowserProfileId(graph, config);
+            const cwd =
+              typeof config.cwd === "string" && config.cwd.length > 0 ? config.cwd : undefined;
+            const timeoutSec =
+              typeof config.timeoutSec === "number" ? config.timeoutSec : undefined;
+            const timeoutMs =
+              timeoutSec !== undefined && timeoutSec > 0 ? timeoutSec * 1000 : 60_000;
+            const env = {
+              J3_BROWSER_PROFILE_ID: profileId,
+              J3_BROWSER_URL: url,
+              J3_BROWSER_ACTION: action,
+            };
             if (config.command !== undefined) {
               const rawCommand = config.command;
               let command: ReadonlyArray<string>;
@@ -1356,13 +1575,7 @@ export const layer = Layer.effect(
                   message: `Browser node ${node.id} has invalid command argv`,
                 });
               }
-              const cwd =
-                typeof config.cwd === "string" && config.cwd.length > 0 ? config.cwd : undefined;
-              const timeoutSec =
-                typeof config.timeoutSec === "number" ? config.timeoutSec : undefined;
-              const timeoutMs =
-                timeoutSec !== undefined && timeoutSec > 0 ? timeoutSec * 1000 : 60_000;
-              const { stdout, stderr } = yield* runArgv(command, cwd, timeoutMs);
+              const { stdout, stderr } = yield* runArgv(command, cwd, timeoutMs, env);
               const parsedJson = tryParseStructuredJson(stdout);
               return {
                 profileId,
@@ -1375,18 +1588,58 @@ export const layer = Layer.effect(
                 ...(parsedJson !== undefined ? { json: parsedJson } : {}),
               };
             }
-            if (url.trim().length === 0) {
+            const script =
+              typeof config.script === "string" ? renderTemplate(config.script, context) : "";
+            if (script.trim().length > 0) {
+              const { stdout, stderr } = yield* runArgv(
+                ["node", "-e", script],
+                cwd,
+                timeoutMs,
+                env,
+              );
+              const parsedJson = tryParseStructuredJson(stdout);
+              return {
+                profileId,
+                url,
+                action,
+                ok: true,
+                exitCode: 0,
+                stdout,
+                stderr,
+                ...(parsedJson !== undefined ? { json: parsedJson } : {}),
+              };
+            }
+            if (action === "script") {
+              return yield* new J3OperationError({
+                message:
+                  "Browser node with action 'script' requires config.script or config.command",
+              });
+            }
+            const trimmedUrl = url.trim();
+            if (
+              (action === "open" || action === "snapshot" || action === "extract") &&
+              (trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://"))
+            ) {
+              const page = yield* fetchBrowserPage(trimmedUrl);
+              return {
+                profileId,
+                url,
+                action,
+                ok: true,
+                status: page.status,
+                title: page.title,
+                text: page.text,
+                contentType: page.contentType,
+              };
+            }
+            if (trimmedUrl.length === 0) {
               return yield* new J3OperationError({
                 message: "Browser node requires config.url or config.command",
               });
             }
-            return {
-              profileId,
-              url,
-              action,
-              ok: true,
-              mode: "deferred_browser" as const,
-            };
+            return yield* new J3OperationError({
+              message: `Browser node ${node.id} cannot perform action '${action}' for ${url} without config.command or config.script`,
+            });
           });
         }
         case "inbox_notify": {
@@ -1461,7 +1714,7 @@ export const layer = Layer.effect(
           });
         }
         case "agent": {
-          const agentId = typeof config.agentId === "string" ? config.agentId.trim() : "";
+          const agentId = stringConfigValue(config.agentId) ?? graph.agentId ?? "";
           if (agentId.length === 0) {
             return Effect.fail(
               new J3OperationError({ message: `Agent node ${node.id} requires an agentId` }),
@@ -1520,9 +1773,7 @@ export const layer = Layer.effect(
                 message: `Could not resolve project for agent thread ${agentId}`,
               });
             }
-            const outputSchema = isPlainRecord(config.outputSchema)
-              ? (config.outputSchema as ThreadManagementService.ThreadManagementSendInput["outputSchema"])
-              : undefined;
+            const outputSchema = toThreadOutputSchema(node, config);
             const sent = yield* threads
               .sendToThread({
                 projectId,
@@ -1537,12 +1788,63 @@ export const layer = Layer.effect(
                 ...(outputSchema ? { outputSchema } : {}),
               })
               .pipe(Effect.mapError(toOpError(`Agent node ${node.id} could not reach ${agentId}`)));
+            if (config.waitForReply === false) {
+              return {
+                dispatch: "thread",
+                threadId: String(threadId),
+                runId: String(sent.run.id),
+                messageId: String(sent.message.id),
+                delivery: sent.delivery,
+              };
+            }
+            const timeoutMs =
+              typeof config.timeoutMs === "number" && config.timeoutMs > 0
+                ? config.timeoutMs
+                : 120_000;
+            const waited = yield* threads
+              .waitForThread({ projectId, threadId, runId: sent.run.id, timeoutMs })
+              .pipe(Effect.mapError(toOpError(`Agent node ${node.id} could not wait for reply`)));
+            let run = waited.run;
+            if (waited.timedOut || run === null || run.status !== "completed") {
+              return yield* new J3OperationError({
+                message: `Agent node ${node.id} ${
+                  waited.timedOut
+                    ? "timed out waiting for reply"
+                    : `ended with status ${run?.status ?? "unknown"}`
+                }`,
+              });
+            }
+            if (outputSchema && run.output === undefined) {
+              const followed = yield* threads
+                .waitForThread({
+                  projectId,
+                  threadId,
+                  runId: run.id,
+                  untilOutput: true,
+                  timeoutMs: 2_000,
+                })
+                .pipe(Effect.orElseSucceed(() => null));
+              if (followed?.run != null) run = followed.run;
+            }
+            const records = yield* threads
+              .getProjectThreadRecords({ projectId, threadId }, ["messages"], {
+                runIds: [run.id],
+              })
+              .pipe(Effect.mapError(toOpError(`Agent node ${node.id} could not read reply`)));
+            const replyText = (
+              records.messages.filter((message) => message.role === "assistant").at(-1)?.text ?? ""
+            ).trim();
+            const structured =
+              run.output?.value !== undefined ? run.output.value : extractJsonFromText(replyText);
             return {
+              ...(isPlainRecord(structured) ? structured : {}),
+              json: structured ?? null,
+              reply: replyText,
+              text: replyText,
               dispatch: "thread",
               threadId: String(threadId),
               runId: String(sent.run.id),
               messageId: String(sent.message.id),
-              delivery: sent.delivery,
             };
           });
         }
@@ -1823,44 +2125,54 @@ export const layer = Layer.effect(
       return snapshot();
     });
 
-    const runGraph: GraphServiceShape["runGraph"] = Effect.fn("GraphService.runGraph")(
-      function* (graphId, options) {
-        const graph = yield* getGraph(graphId);
-        if (!graph) {
-          return yield* new J3OperationError({ message: `Graph not found: ${graphId}` });
-        }
-        const order = topologicalOrder(graph.nodes, graph.edges);
-        if (!order) {
-          return yield* new J3OperationError({
-            message: `Graph "${graph.name}" contains a cycle`,
-          });
-        }
-        const triggerNode = graph.nodes.find((node) => node.kind === "trigger");
-        const triggerKind =
-          options?.triggerKind ??
-          (triggerNode && typeof triggerNode.config.triggerKind === "string"
-            ? triggerNode.config.triggerKind
-            : "manual");
-        const now = new Date().toISOString();
-        const nodeStates: Record<string, J3GraphNodeRunState> = {};
-        for (const node of graph.nodes) {
-          nodeStates[node.id] = { nodeId: node.id, status: "pending" };
-        }
-        const run: J3GraphRun = {
-          id: `grun_${NodeCrypto.randomUUID().slice(0, 12)}`,
-          graphId,
-          triggerKind,
-          status: "running",
-          nodeStates,
-          context: { ...options?.input },
-          startedAt: now,
-          finishedAt: null,
-          error: null,
-        };
-        yield* insertRun(run);
-        return yield* executeGraphRun(graph, run, order);
-      },
-    );
+    const runGraphInternal = Effect.fn("GraphService.runGraph")(function* (
+      graphId: string,
+      options:
+        | {
+            readonly triggerKind?: string;
+            readonly input?: Readonly<Record<string, unknown>>;
+          }
+        | undefined,
+      startedAtOverride?: string,
+    ) {
+      const graph = yield* getGraph(graphId);
+      if (!graph) {
+        return yield* new J3OperationError({ message: `Graph not found: ${graphId}` });
+      }
+      const order = topologicalOrder(graph.nodes, graph.edges);
+      if (!order) {
+        return yield* new J3OperationError({
+          message: `Graph "${graph.name}" contains a cycle`,
+        });
+      }
+      const triggerNode = graph.nodes.find((node) => node.kind === "trigger");
+      const triggerKind =
+        options?.triggerKind ??
+        (triggerNode && typeof triggerNode.config.triggerKind === "string"
+          ? triggerNode.config.triggerKind
+          : "manual");
+      const now = startedAtOverride ?? new Date().toISOString();
+      const nodeStates: Record<string, J3GraphNodeRunState> = {};
+      for (const node of graph.nodes) {
+        nodeStates[node.id] = { nodeId: node.id, status: "pending" };
+      }
+      const run: J3GraphRun = {
+        id: `grun_${NodeCrypto.randomUUID().slice(0, 12)}`,
+        graphId,
+        triggerKind,
+        status: "running",
+        nodeStates,
+        context: { ...options?.input },
+        startedAt: now,
+        finishedAt: null,
+        error: null,
+      };
+      yield* insertRun(run);
+      return yield* executeGraphRun(graph, run, order);
+    });
+
+    const runGraph: GraphServiceShape["runGraph"] = (graphId, options) =>
+      runGraphInternal(graphId, options);
 
     const resolveApproval: GraphServiceShape["resolveApproval"] = Effect.fn(
       "GraphService.resolveApproval",
@@ -1943,22 +2255,44 @@ export const layer = Layer.effect(
     )(function* (now) {
       const date = now ?? new Date();
       const minuteKey = Math.floor(date.getTime() / 60_000);
+      const minuteStartIso = new Date(minuteKey * 60_000).toISOString();
       const graphList = yield* listGraphs();
       const triggered: string[] = [];
       for (const graph of graphList) {
         if (!graph.enabled) continue;
-        const trigger = graph.nodes.find((node) => node.kind === "trigger");
-        if (!trigger || trigger.config.triggerKind !== "cron") continue;
-        const cron = typeof trigger.config.cron === "string" ? trigger.config.cron : "";
-        if (cron.trim().length === 0) continue;
-        const timezone =
-          typeof trigger.config.timezone === "string" ? trigger.config.timezone : undefined;
-        if (!matchesCronExpression(cron, date, timezone)) continue;
+        const cronTriggers = graph.nodes.filter(
+          (node) => node.kind === "trigger" && node.config.triggerKind === "cron",
+        );
+        if (cronTriggers.length === 0) continue;
+        const matched = cronTriggers.some((trigger) => {
+          const cron = typeof trigger.config.cron === "string" ? trigger.config.cron : "";
+          if (cron.trim().length === 0) return false;
+          const timezone =
+            typeof trigger.config.timezone === "string" ? trigger.config.timezone : undefined;
+          return matchesCronExpression(cron, date, timezone);
+        });
+        if (!matched) continue;
         if (lastFiredMinuteKey.get(graph.id) === minuteKey) continue;
+        const existing = yield* sql<{ readonly id: string }>`
+          SELECT id FROM j3_graph_runs
+          WHERE graph_id = ${graph.id}
+            AND trigger_kind = 'cron'
+            AND started_at >= ${minuteStartIso}
+          LIMIT 1
+        `.pipe(Effect.mapError(toOpError("Failed to check scheduled graph runs")));
+        if (existing.length > 0) {
+          lastFiredMinuteKey.set(graph.id, minuteKey);
+          continue;
+        }
         lastFiredMinuteKey.set(graph.id, minuteKey);
-        yield* runGraph(graph.id, { triggerKind: "cron" });
         triggered.push(graph.id);
       }
+      const startedAt = date.toISOString();
+      yield* Effect.forEach(
+        triggered,
+        (graphId) => runGraphInternal(graphId, { triggerKind: "cron" }, startedAt),
+        { concurrency: "unbounded", discard: true },
+      );
       return triggered;
     });
 
