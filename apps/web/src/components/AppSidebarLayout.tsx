@@ -494,11 +494,20 @@ export function AppSidebarLayout({
   }));
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
-  // The rendered route, not the location: a navigation moves the location one commit before
-  // its route renders, and suppressing from there rendered the outgoing thread once more.
-  const renderedPathname = useMatches({ select: (matches) => matches.at(-1)?.pathname ?? "" });
+  // Suppress panel animations only when crossing top-level route kinds (e.g. settings vs chat),
+  // not on every thread-to-thread switch, avoiding a double tree render per chat click.
+  const renderedRouteKind = useMatches({
+    select: (matches) => {
+      const path = matches.at(-1)?.pathname ?? "";
+      if (path.startsWith("/settings")) return "settings";
+      if (path.startsWith("/rooms")) return "rooms";
+      if (path.startsWith("/inbox")) return "inbox";
+      if (path.startsWith("/archive")) return "archive";
+      return "chat";
+    },
+  });
   const panelAnimationsSuppressed = usePanelNavigationSuppression(
-    renderedPathname,
+    renderedRouteKind,
     panelAnimationsActive,
   );
   const routePanelAnimationsActive = panelAnimationsActive && !panelAnimationsSuppressed;

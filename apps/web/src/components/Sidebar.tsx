@@ -836,16 +836,45 @@ function useSidebarThreads(input: {
     folderGroups === null
       ? EMPTY_THREADS
       : threads.filter((thread) => isInnerThread(thread) && thread.archivedAt === null);
+  // Precompute each inner thread's nearest listed ancestor once in O(S * depth) via Map lookup
+  // instead of scanning all threads per folder on every route switch.
+  const innerByAncestorKey = new Map<string, EnvironmentThreadShell[]>();
+  if (innerThreads.length > 0) {
+    const listedKeySet = new Set<string>();
+    for (const thread of activeThreads) listedKeySet.add(threadShellKey(thread));
+    for (const thread of botThreads) listedKeySet.add(threadShellKey(thread));
+    for (const inner of innerThreads) {
+      const visited = new Set<string>([threadShellKey(inner)]);
+      let cur: EnvironmentThreadShell | undefined = inner;
+      let ancestorKey: string | null = null;
+      while (cur) {
+        const parentId =
+          cur.forkedFrom?.type === "run" ? cur.forkedFrom.threadId : cur.lineage.parentThreadId;
+        if (!parentId) break;
+        const parentKey = scopedThreadKey(scopeThreadRef(cur.environmentId, parentId));
+        if (visited.has(parentKey)) break;
+        visited.add(parentKey);
+        if (listedKeySet.has(parentKey)) {
+          ancestorKey = parentKey;
+          break;
+        }
+        cur = threadsByKey.get(parentKey);
+      }
+      if (ancestorKey) {
+        const bucket = innerByAncestorKey.get(ancestorKey);
+        if (bucket) bucket.push(inner);
+        else innerByAncestorKey.set(ancestorKey, [inner]);
+      }
+    }
+  }
   /** Rows of a list, each inner chat under the listed thread it belongs to. */
   const treeOf = (listed: readonly EnvironmentThreadShell[]) => {
-    const keys = new Set(listed.map(threadShellKey));
-    const hangsHere = (thread: EnvironmentThreadShell) =>
-      keys.has(
-        scopedThreadKey(
-          resolveListedAncestorThreadRef(scopeThreadRef(thread.environmentId, thread.id), threads),
-        ),
-      );
-    return arrangeSidebarTree(listed, innerThreads.filter(hangsHere), threadsByKey, {
+    const attached: EnvironmentThreadShell[] = [];
+    for (const thread of listed) {
+      const bucket = innerByAncestorKey.get(threadShellKey(thread));
+      if (bucket) attached.push(...bucket);
+    }
+    return arrangeSidebarTree(listed, attached, threadsByKey, {
       expandedKeys: expandedSubagentParents,
       routeThreadKey: input.routeThreadKey,
     });

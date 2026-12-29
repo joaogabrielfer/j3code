@@ -4,9 +4,9 @@ import { useEffect, useRef } from "react";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadStateAtom } from "~/state/threads";
 
-const INTENT_DELAY_MS = 150;
-// A tap leaves the row before its click opens the thread, so the hold outlives the pointer.
-const RELEASE_DELAY_MS = 1_000;
+const INTENT_DELAY_MS = 20;
+// Keep recently hovered/opened threads warm across quick back-and-forth switches.
+const RELEASE_DELAY_MS = 10_000;
 
 /**
  * Loads a thread's detail once the pointer rests on its row, or at pointerdown, so the click

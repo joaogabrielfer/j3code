@@ -6,7 +6,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { Link, Navigate, useNavigate, useRouterState } from "@tanstack/react-router";
 import { T, useMessages } from "gt-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import ChatView from "./ChatView";
 import { PoppedOutThreadState } from "./ThreadPopoutHost";
@@ -21,7 +21,12 @@ import { useAnyEnvironmentHiding, useQuietThreadShell } from "../state/entities"
 import { environmentUnreachableAtom } from "../state/presentation";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironmentShellStatus } from "../state/shell";
-import { environmentThreadShells, threadFamilies, useEnvironmentThread } from "../state/threads";
+import {
+  environmentThreadShells,
+  environmentThreadStateAtom,
+  threadFamilies,
+  useEnvironmentThread,
+} from "../state/threads";
 import {
   buildThreadRouteParams,
   isThreadRouteSnapshotAuthoritative,
@@ -30,22 +35,85 @@ import {
   type ThreadRouteTarget,
 } from "../threadRoutes";
 
+const WARM_THREAD_LIMIT = 6;
+const WARM_THREAD_TTL_MS = 2 * 60_000;
+const warmThreads = new Map<
+  string,
+  { dispose: () => void; timer: ReturnType<typeof setTimeout> }
+>();
+
+/** Keeps the most recently visited thread atoms mounted briefly so switching back is instant. */
+function touchWarmThread(threadRef: ScopedThreadRef | null) {
+  if (!threadRef) return;
+  const key = scopedThreadKey(threadRef);
+  const existing = warmThreads.get(key);
+  if (existing) {
+    clearTimeout(existing.timer);
+    warmThreads.delete(key);
+    existing.timer = setTimeout(() => {
+      existing.dispose();
+      warmThreads.delete(key);
+    }, WARM_THREAD_TTL_MS);
+    warmThreads.set(key, existing);
+    return;
+  }
+  const dispose = appAtomRegistry.mount(
+    environmentThreadStateAtom(threadRef.environmentId, threadRef.threadId),
+  );
+  const timer = setTimeout(() => {
+    dispose();
+    warmThreads.delete(key);
+  }, WARM_THREAD_TTL_MS);
+  warmThreads.set(key, { dispose, timer });
+  while (warmThreads.size > WARM_THREAD_LIMIT) {
+    const oldestKey = warmThreads.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = warmThreads.get(oldestKey);
+    warmThreads.delete(oldestKey);
+    if (oldest) {
+      clearTimeout(oldest.timer);
+      oldest.dispose();
+    }
+  }
+}
+
 /**
- * Keeps the family of an open thread the shell leaves out (an older settled thread) in the shell
- * rows until the route leaves it, so every reader of its shell row finds it.
+ * Keeps the family of an open thread the shell leaves out (an older settled thread or completed
+ * subagent) in the shell rows until the route leaves it. Mounts the next family before releasing
+ * the previous one so switching between sibling subagents never drops the target row or blanks the view.
  */
-export function useOpenThreadFamily(threadRef: ScopedThreadRef | null, missing: boolean) {
+export function useOpenThreadFamily(threadRef: ScopedThreadRef | null, keepMounted: boolean) {
   const key = threadRef === null ? null : scopedThreadKey(threadRef);
-  // Sticks to the route thread, so the row the family brings in does not release it.
   const [mountedKey, setMountedKey] = useState<string | null>(null);
-  const nextKey = missing || mountedKey === key ? key : null;
+  const nextKey = key !== null && (keepMounted || mountedKey === key) ? key : null;
   if (nextKey !== mountedKey) setMountedKey(nextKey);
+  const activeMountRef = useRef<{ key: string; dispose: () => void } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the open thread's family in the thread family registry until the route leaves it
   useEffect(() => {
-    const ref = mountedKey === null ? null : parseScopedThreadKey(mountedKey);
-    if (ref === null) return;
-    return threadFamilies.mount(appAtomRegistry, ref.environmentId, ref.threadId);
+    if (activeMountRef.current?.key === mountedKey) return;
+    const previous = activeMountRef.current;
+    if (mountedKey !== null) {
+      const ref = parseScopedThreadKey(mountedKey);
+      activeMountRef.current =
+        ref === null
+          ? null
+          : {
+              key: mountedKey,
+              dispose: threadFamilies.mount(appAtomRegistry, ref.environmentId, ref.threadId),
+            };
+    } else {
+      activeMountRef.current = null;
+    }
+    previous?.dispose();
   }, [mountedKey]);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- releases any retained family mount on unmount
+  useEffect(
+    () => () => {
+      activeMountRef.current?.dispose();
+      activeMountRef.current = null;
+    },
+    [],
+  );
 }
 
 /**
@@ -138,7 +206,16 @@ export function ThreadRouteView({
     unlistedThreadRef?.environmentId ?? null,
     unlistedThreadRef?.threadId ?? null,
   );
-  useOpenThreadFamily(serverThreadRef, bootstrapComplete && unlistedThreadRef !== null);
+  const serverThreadFamilyNeeded =
+    bootstrapComplete &&
+    (unlistedThreadRef !== null ||
+      serverThreadShell?.lineage.relationshipToParent === "subagent" ||
+      serverThreadShell?.lineage.sideChat === true);
+  useOpenThreadFamily(serverThreadRef, serverThreadFamilyNeeded);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms the visited thread's live atom in a small LRU cache for instant back-and-forth chat switches
+  useEffect(() => {
+    if (serverThreadRef !== null) touchWarmThread(serverThreadRef);
+  }, [serverThreadRef]);
   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const unlistedThread = Option.getOrNull(Option.map(unlistedThreadDetail.data, (p) => p.thread));
   const unlistedParentKey =

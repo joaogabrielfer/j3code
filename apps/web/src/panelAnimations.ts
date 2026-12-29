@@ -1,8 +1,14 @@
 import { createContext, useContext, useEffect, useState } from "react";
-import { type PanelAnimationDurationMs } from "@t3tools/contracts/settings";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  type PanelAnimationDurationMs,
+} from "@t3tools/contracts/settings";
 
 import { useMediaQuery } from "./hooks/useMediaQuery";
-import { useClientSettings } from "./hooks/useSettings";
+import { updateClientSettings, useClientSettings } from "./hooks/useSettings";
+
+const J3_PANEL_ANIMATION_MIGRATION_KEY = "j3:panel-animations-default-v1";
+let migratedPanelAnimationDefault = false;
 
 const PanelAnimationSuppressionContext = createContext(false);
 
@@ -36,9 +42,31 @@ export function usePanelAnimationSettings(): {
   active: boolean;
   durationMs: PanelAnimationDurationMs;
 } {
-  const durationMs = useClientSettings((settings) => settings.panelAnimationDurationMs);
+  const storedDurationMs = useClientSettings((settings) => settings.panelAnimationDurationMs);
   const prefersReducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const suppressed = useContext(PanelAnimationSuppressionContext);
+
+  // One-time migration for profiles carried over from T3 Code (which saved 0ms by default).
+  // Users can still intentionally set 0ms afterward in Appearance settings.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- upgrades legacy T3 0ms panel animation default once in client settings
+  useEffect(() => {
+    if (migratedPanelAnimationDefault || storedDurationMs !== 0) return;
+    migratedPanelAnimationDefault = true;
+    try {
+      if (window.localStorage.getItem(J3_PANEL_ANIMATION_MIGRATION_KEY) === "1") return;
+      window.localStorage.setItem(J3_PANEL_ANIMATION_MIGRATION_KEY, "1");
+    } catch {
+      return;
+    }
+    void updateClientSettings({
+      panelAnimationDurationMs: DEFAULT_CLIENT_SETTINGS.panelAnimationDurationMs,
+    });
+  }, [storedDurationMs]);
+
+  const durationMs =
+    storedDurationMs === 0 && !migratedPanelAnimationDefault
+      ? DEFAULT_CLIENT_SETTINGS.panelAnimationDurationMs
+      : storedDurationMs;
   return { active: durationMs > 0 && !prefersReducedMotion && !suppressed, durationMs };
 }
 
