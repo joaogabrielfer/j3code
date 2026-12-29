@@ -119,9 +119,19 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script data-j3-bridge>
   var pluginId = __J3_PLUGIN_ID__;
   var root = document.documentElement;
   var pendingStorage = {};
-  var storageSeq = 0;
+  var pendingApi = {};
+  var reqSeq = 0;
   var memoryStorage = {};
   function readContext() {
+    var injected = window.__J3_PLUGIN_CONTEXT__;
+    if (injected && typeof injected === "object") {
+      return {
+        pluginId: injected.pluginId || pluginId,
+        channelId: injected.channelId || null,
+        projectId: injected.projectId || null,
+        refUri: injected.refUri || null
+      };
+    }
     var params = new URLSearchParams(window.location.search);
     return {
       pluginId: pluginId,
@@ -185,8 +195,8 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script data-j3-bridge>
         resolve(action === "get" ? localGet(key) : localSet(key, value));
         return;
       }
-      storageSeq += 1;
-      var requestId = pluginId + ":" + storageSeq;
+      reqSeq += 1;
+      var requestId = pluginId + ":storage:" + reqSeq;
       var timer = setTimeout(function () {
         delete pendingStorage[requestId];
         resolve(action === "get" ? localGet(key) : localSet(key, value));
@@ -203,9 +213,62 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script data-j3-bridge>
         key: scopedStorageKey(key)
       };
       if (action === "set") {
-        message.value = value === undefined ? null : JSON.stringify(value);
+        message.value = value === undefined ? null : value;
       }
       post(message);
+    });
+  }
+  function normalizeHeaders(headersInit) {
+    var out = {};
+    if (!headersInit) return out;
+    if (typeof Headers !== "undefined" && headersInit instanceof Headers) {
+      headersInit.forEach(function (value, key) { out[key] = value; });
+      return out;
+    }
+    if (Array.isArray(headersInit)) {
+      headersInit.forEach(function (pair) {
+        if (pair && pair.length >= 2) out[String(pair[0])] = String(pair[1]);
+      });
+      return out;
+    }
+    Object.keys(headersInit).forEach(function (key) {
+      out[key] = String(headersInit[key]);
+    });
+    return out;
+  }
+  function apiViaHost(target, init) {
+    return new Promise(function (resolve, reject) {
+      reqSeq += 1;
+      var requestId = pluginId + ":api:" + reqSeq;
+      var timer = setTimeout(function () {
+        delete pendingApi[requestId];
+        reject(new Error("J3 plugin API request timed out"));
+      }, 30000);
+      pendingApi[requestId] = {
+        resolve: function (result) {
+          clearTimeout(timer);
+          var status = typeof result.status === "number" ? result.status : 200;
+          var body = status === 204 || status === 205 || status === 304 ? null : (result.bodyText || "");
+          resolve(new Response(body, {
+            status: status,
+            statusText: result.statusText || "",
+            headers: result.headers || {}
+          }));
+        },
+        reject: function (err) {
+          clearTimeout(timer);
+          reject(err);
+        }
+      };
+      var options = init || {};
+      post({
+        type: "j3:plugin:api:request",
+        requestId: requestId,
+        path: target,
+        method: options.method || "GET",
+        headers: normalizeHeaders(options.headers),
+        body: typeof options.body === "string" ? options.body : undefined
+      });
     });
   }
   window.j3 = {
@@ -215,6 +278,9 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script data-j3-bridge>
       if (target.charAt(0) !== "/") target = "/" + target;
       if (target.indexOf("/api/j3/") !== 0 && target !== "/api/j3") {
         target = "/api/j3" + target;
+      }
+      if (window.parent && window.parent !== window) {
+        return apiViaHost(target, init);
       }
       var options = Object.assign({ credentials: "same-origin" }, init || {});
       return fetch(target, options);
@@ -252,7 +318,18 @@ const BRIDGE_SCRIPT_TEMPLATE = `<script data-j3-bridge>
         pending.resolve(null);
         return;
       }
-      pending.resolve(parseStored(data.value));
+      pending.resolve(data.value === undefined ? null : data.value);
+      return;
+    }
+    if (data.type === "j3:plugin:api:result") {
+      var apiPending = pendingApi[data.requestId];
+      if (!apiPending) return;
+      delete pendingApi[data.requestId];
+      if (data.error) {
+        apiPending.reject(new Error(String(data.error)));
+        return;
+      }
+      apiPending.resolve(data);
     }
   });
 })();

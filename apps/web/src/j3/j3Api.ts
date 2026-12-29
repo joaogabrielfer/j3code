@@ -79,7 +79,7 @@ export interface J3ArtifactState {
   readonly updatedAt: string | null;
 }
 
-async function j3Fetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function j3RawFetch(path: string, init?: RequestInit): Promise<Response> {
   const isDesktop = typeof window !== "undefined" && window.desktopBridge !== undefined;
   // The resolver takes a bare path and would encode the "?".
   const [pathname = path, query] = path.split("?", 2);
@@ -87,18 +87,30 @@ async function j3Fetch<T>(path: string, init?: RequestInit): Promise<T> {
   const bearerToken = isDesktop ? await readDesktopPrimaryBearerToken().catch(() => null) : null;
 
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    "x-client-capabilities": J3_CLIENT_CAPABILITY,
   };
   if (bearerToken) {
     headers.Authorization = `Bearer ${bearerToken}`;
   }
+  if (init?.headers) {
+    const incoming = new Headers(init.headers);
+    incoming.forEach((value, key) => {
+      headers[key] = value;
+    });
+  }
 
-  const response = await fetch(url, {
+  return fetch(url, {
     credentials: isDesktop ? "omit" : "include",
     ...init,
+    headers,
+  });
+}
+
+async function j3Fetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await j3RawFetch(path, {
+    ...init,
     headers: {
-      "x-client-capabilities": J3_CLIENT_CAPABILITY,
-      ...headers,
+      "Content-Type": "application/json",
       ...(init?.headers as Record<string, string> | undefined),
     },
   });
@@ -756,6 +768,28 @@ export const j3Api = {
       { method: "POST" },
     );
     return data.plugins;
+  },
+
+  async rawFetch(path: string, init?: RequestInit): Promise<Response> {
+    return j3RawFetch(path, init);
+  },
+
+  async fetchPluginHtml(entryUrl: string): Promise<string> {
+    const response = await j3RawFetch(entryUrl, {
+      headers: { Accept: "text/html, */*" },
+    });
+    const text = await response.text();
+    if (!response.ok) {
+      let message = `Plugin load error (${response.status})`;
+      try {
+        const parsed = JSON.parse(text) as { error?: string; reason?: string; _tag?: string };
+        message = parsed.error ?? parsed.reason ?? parsed._tag ?? message;
+      } catch {
+        if (text.trim().length > 0) message = text.slice(0, 160);
+      }
+      throw new Error(message);
+    }
+    return text;
   },
 
   async listGraphs(filter?: {

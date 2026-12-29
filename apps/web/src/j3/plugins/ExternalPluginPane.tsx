@@ -67,6 +67,37 @@ function readThemeVariables(): Record<string, string> {
   return vars;
 }
 
+function injectPluginBootstrap(
+  html: string,
+  context: {
+    readonly pluginId: string;
+    readonly channelId: string;
+    readonly projectId: string | null;
+    readonly refUri: string | null;
+  },
+  themeVars: Record<string, string>,
+): string {
+  const encodedContext = JSON.stringify(context).replace(/</g, "\\u003c");
+  const encodedVars = JSON.stringify(themeVars).replace(/</g, "\\u003c");
+  const bootstrap = `<script data-j3-plugin-bootstrap>window.__J3_PLUGIN_CONTEXT__=${encodedContext};(function(){var vars=${encodedVars};var r=document.documentElement;Object.keys(vars).forEach(function(k){r.style.setProperty(k,vars[k]);});})();</script>`;
+  const headOpen = /<head[^>]*>/i.exec(html);
+  if (headOpen !== null) {
+    const idx = headOpen.index + headOpen[0].length;
+    return `${html.slice(0, idx)}${bootstrap}${html.slice(idx)}`;
+  }
+  return `${bootstrap}${html}`;
+}
+
+function postThemeToIframe(iframe: HTMLIFrameElement | null) {
+  const win = iframe?.contentWindow;
+  if (!win) return;
+  try {
+    win.postMessage({ type: "j3:theme", vars: readThemeVariables() }, "*");
+  } catch {
+    // ignore cross-origin postMessage errors
+  }
+}
+
 export function ExternalPluginPane(
   props: J3PaneProps & {
     readonly customId: string;
@@ -79,20 +110,41 @@ export function ExternalPluginPane(
   const plugin = plugins.find((candidate) => candidate.id === customId) ?? null;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
-  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const baseSrc = plugin
+    ? (plugin.entryUrl ??
+      (plugin.backendUrl ? `/api/j3/plugins/${encodeURIComponent(plugin.id)}/proxy/` : null))
+    : null;
+
+  // Fetch plugin HTML with J3 desktop/web auth credentials so sandboxed iframes (opaque origin)
+  // never hit EnvironmentAuthInvalidError.
+  const htmlQuery = useJ3Query(
+    `j3-plugin-html:${plugin?.id ?? customId}:${baseSrc ?? "none"}:${reloadNonce}`,
+    async () => {
+      if (!baseSrc) return null;
+      return j3Api.fetchPluginHtml(baseSrc);
+    },
+    { visible: visible && baseSrc !== null },
+  );
 
   const sendThemeToIframe = () => {
-    setLoadError(null);
-    const win = iframeRef.current?.contentWindow;
-    if (!win) return;
-    try {
-      win.postMessage({ type: "j3:theme", vars: readThemeVariables() }, "*");
-    } catch {
-      // ignore cross-origin postMessage errors
-    }
+    postThemeToIframe(iframeRef.current);
   };
 
-  // Listen for window.j3 bridge messages from the plugin iframe (openRef, sendToChat, storage).
+  // Keep plugin iframe theme in sync when the user switches light/dark mode.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to root theme attribute mutations to notify the hosted iframe
+  useEffect(() => {
+    const observer = new MutationObserver(() => {
+      postThemeToIframe(iframeRef.current);
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["class", "data-theme", "style"],
+    });
+    return () => observer.disconnect();
+  }, []);
+
+  // Listen for window.j3 bridge messages from the plugin iframe (openRef, sendToChat, storage, api).
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to postMessage events from the hosted plugin iframe
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -106,6 +158,10 @@ export function ExternalPluginPane(
         readonly requestId?: string;
         readonly key?: string;
         readonly value?: unknown;
+        readonly path?: string;
+        readonly method?: string;
+        readonly headers?: Record<string, string>;
+        readonly body?: string;
       } | null;
       if (!data || typeof data !== "object") return;
       if (data.type === "j3:plugin:openRef" && typeof data.refUri === "string") {
@@ -133,9 +189,12 @@ export function ExternalPluginPane(
         typeof data.requestId === "string" &&
         typeof data.key === "string"
       ) {
+        const storageKey = data.key.startsWith(`j3:plugin:${customId}:`)
+          ? data.key
+          : `j3:plugin:${customId}:${data.key}`;
         let value: unknown = null;
         try {
-          const raw = window.localStorage.getItem(`j3:plugin-storage:${customId}:${data.key}`);
+          const raw = window.localStorage.getItem(storageKey);
           value = raw === null ? null : (JSON.parse(raw) as unknown);
         } catch {
           value = null;
@@ -149,11 +208,15 @@ export function ExternalPluginPane(
         typeof data.requestId === "string" &&
         typeof data.key === "string"
       ) {
+        const storageKey = data.key.startsWith(`j3:plugin:${customId}:`)
+          ? data.key
+          : `j3:plugin:${customId}:${data.key}`;
         try {
-          window.localStorage.setItem(
-            `j3:plugin-storage:${customId}:${data.key}`,
-            JSON.stringify(data.value ?? null),
-          );
+          if (data.value === null || data.value === undefined) {
+            window.localStorage.removeItem(storageKey);
+          } else {
+            window.localStorage.setItem(storageKey, JSON.stringify(data.value));
+          }
         } catch {
           // ignore storage quota errors
         }
@@ -161,6 +224,58 @@ export function ExternalPluginPane(
           { type: "j3:plugin:storage:result", requestId: data.requestId, ok: true },
           "*",
         );
+      } else if (
+        data.type === "j3:plugin:api:request" &&
+        typeof data.requestId === "string" &&
+        typeof data.path === "string"
+      ) {
+        const requestId = data.requestId;
+        const target = data.path;
+        if (!target.startsWith("/api/j3/") && target !== "/api/j3") {
+          win.postMessage(
+            {
+              type: "j3:plugin:api:result",
+              requestId,
+              error: "Plugin API requests must target /api/j3/.",
+            },
+            "*",
+          );
+          return;
+        }
+        void j3Api
+          .rawFetch(target, {
+            method: data.method ?? "GET",
+            ...(data.headers ? { headers: data.headers } : {}),
+            ...(data.body !== undefined ? { body: data.body } : {}),
+          })
+          .then(async (response) => {
+            const bodyText = await response.text();
+            const headers: Record<string, string> = {};
+            response.headers.forEach((value, key) => {
+              headers[key] = value;
+            });
+            win.postMessage(
+              {
+                type: "j3:plugin:api:result",
+                requestId,
+                status: response.status,
+                statusText: response.statusText,
+                headers,
+                bodyText,
+              },
+              "*",
+            );
+          })
+          .catch((error: unknown) => {
+            win.postMessage(
+              {
+                type: "j3:plugin:api:result",
+                requestId,
+                error: error instanceof Error ? error.message : String(error),
+              },
+              "*",
+            );
+          });
       }
     };
     window.addEventListener("message", onMessage);
@@ -190,12 +305,19 @@ export function ExternalPluginPane(
     );
   }
 
-  const baseSrc =
-    plugin.entryUrl ??
-    (plugin.backendUrl ? `/api/j3/plugins/${encodeURIComponent(plugin.id)}/proxy/` : null);
-  const iframeSrc = baseSrc
-    ? `${baseSrc}?channelId=${encodeURIComponent(channelId)}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ""}${refUri ? `&refUri=${encodeURIComponent(refUri)}` : ""}&v=${reloadNonce}`
-    : null;
+  const srcDoc =
+    htmlQuery.data !== null && htmlQuery.data !== undefined
+      ? injectPluginBootstrap(
+          htmlQuery.data,
+          {
+            pluginId: plugin.id,
+            channelId,
+            projectId: projectId ?? null,
+            refUri: refUri ?? null,
+          },
+          readThemeVariables(),
+        )
+      : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -218,24 +340,27 @@ export function ExternalPluginPane(
           Reload
         </Button>
       </PaneHeader>
-      {loadError ? (
+      {htmlQuery.error ? (
         <PaneEmpty
           icon={<Plug2Icon />}
           title={`Could not load ${plugin.name}`}
-          description={loadError}
+          description={htmlQuery.error}
         />
-      ) : iframeSrc ? (
+      ) : srcDoc !== null ? (
         <iframe
           ref={iframeRef}
           key={`${plugin.id}:${reloadNonce}`}
           title={plugin.name}
-          src={iframeSrc}
+          srcDoc={srcDoc}
           sandbox="allow-scripts allow-forms allow-downloads"
           onLoad={sendThemeToIframe}
-          onError={() =>
-            setLoadError("Plugin iframe failed to load. Check plugin.json and entry file.")
-          }
           className="min-h-0 flex-1 border-0 bg-background"
+        />
+      ) : baseSrc ? (
+        <PaneEmpty
+          icon={<Plug2Icon />}
+          title={`Loading ${plugin.name}...`}
+          description="Fetching plugin interface."
         />
       ) : (
         <PaneEmpty
