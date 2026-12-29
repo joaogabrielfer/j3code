@@ -77,15 +77,76 @@ interface J3WorkspaceState {
 
 let inFlight: Promise<void> | null = null;
 
+function reconcileSlice<T>(prev: T, next: T): { value: T; changed: boolean } {
+  if (Object.is(prev, next)) return { value: prev, changed: false };
+  if (JSON.stringify(prev) === JSON.stringify(next)) return { value: prev, changed: false };
+  return { value: next, changed: true };
+}
+
+/**
+ * Preserves reference identity for every unchanged top-level workspace slice so
+ * polling updates only wake selectors whose data actually changed.
+ */
+function reconcileWorkspace(
+  prev: J3WorkspaceSnapshot,
+  next: J3WorkspaceSnapshot,
+): { workspace: J3WorkspaceSnapshot; changed: boolean } {
+  const bots = reconcileSlice(prev.bots, next.bots);
+  const rooms = reconcileSlice(prev.rooms, next.rooms);
+  const subagentRooms = reconcileSlice(prev.subagentRooms, next.subagentRooms);
+  const policies = reconcileSlice(prev.policies, next.policies);
+  const inbox = reconcileSlice(prev.inbox, next.inbox);
+  const activity = reconcileSlice(prev.activity, next.activity);
+  const userHandle = reconcileSlice(prev.userHandle, next.userHandle);
+  const dmBufferCounts = reconcileSlice(prev.dmBufferCounts, next.dmBufferCounts);
+  const defaultPermissions = reconcileSlice(prev.defaultPermissions, next.defaultPermissions);
+  const defaultDelegationPolicy = reconcileSlice(
+    prev.defaultDelegationPolicy,
+    next.defaultDelegationPolicy,
+  );
+  const changed =
+    bots.changed ||
+    rooms.changed ||
+    subagentRooms.changed ||
+    policies.changed ||
+    inbox.changed ||
+    activity.changed ||
+    userHandle.changed ||
+    dmBufferCounts.changed ||
+    defaultPermissions.changed ||
+    defaultDelegationPolicy.changed;
+  if (!changed) return { workspace: prev, changed: false };
+  return {
+    changed: true,
+    workspace: {
+      bots: bots.value,
+      rooms: rooms.value,
+      ...(subagentRooms.value !== undefined ? { subagentRooms: subagentRooms.value } : {}),
+      policies: policies.value,
+      inbox: inbox.value,
+      activity: activity.value,
+      ...(userHandle.value !== undefined ? { userHandle: userHandle.value } : {}),
+      ...(dmBufferCounts.value !== undefined ? { dmBufferCounts: dmBufferCounts.value } : {}),
+      ...(defaultPermissions.value !== undefined
+        ? { defaultPermissions: defaultPermissions.value }
+        : {}),
+      ...(defaultDelegationPolicy.value !== undefined
+        ? { defaultDelegationPolicy: defaultDelegationPolicy.value }
+        : {}),
+    },
+  };
+}
+
 export const useJ3Workspace = create<J3WorkspaceState>()((set, get) => ({
   workspace: EMPTY,
   status: "loading",
   refresh: () => {
     inFlight ??= j3Api
       .workspace()
-      .then((workspace) => {
-        const same = JSON.stringify(workspace) === JSON.stringify(get().workspace);
-        if (!same || get().status !== "ready") set({ workspace, status: "ready" });
+      .then((incoming) => {
+        const current = get();
+        const { workspace, changed } = reconcileWorkspace(current.workspace, incoming);
+        if (changed || current.status !== "ready") set({ workspace, status: "ready" });
       })
       .catch(() => set({ status: "unavailable" }))
       .finally(() => {

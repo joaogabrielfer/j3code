@@ -16,6 +16,9 @@ const queryCache = new Map<string, CacheEntry>();
 function readCached<T>(key: string): { readonly data: T; readonly fetchedAt: number } | null {
   const hit = queryCache.get(key);
   if (!hit) return null;
+  // Promote hit to most-recently-used so frequently visited chats stay warm.
+  queryCache.delete(key);
+  queryCache.set(key, hit);
   return { data: hit.data as T, fetchedAt: hit.fetchedAt };
 }
 
@@ -53,7 +56,7 @@ export function useJ3Query<T>(
       setState((current) =>
         current.key === key &&
         current.error === null &&
-        JSON.stringify(current.data) === JSON.stringify(data)
+        (Object.is(current.data, data) || JSON.stringify(current.data) === JSON.stringify(data))
           ? current
           : { key, data, error: null },
       );

@@ -3,7 +3,7 @@ import { useAtomValue } from "@effect/atom-react";
 import type { J3ChannelMessage, ScopedThreadRef } from "@t3tools/contracts";
 import { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 
 import { EyeOffIcon, HashIcon, PanelRightIcon, SquareMenuIcon } from "~/classicIcons";
 import { ChatRightPanel } from "../../components/chat/ChatRightPanel";
@@ -16,6 +16,7 @@ import { SidebarInset } from "../../components/ui/sidebar";
 import { Toggle } from "../../components/ui/toggle";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { usePanelAnimationSettings, usePanelPresence } from "../../panelAnimations";
 import {
@@ -41,6 +42,7 @@ const NO_IDS: ReadonlySet<string> = new Set();
 const NO_RECORDS = {};
 const NO_LABELS: ReadonlyMap<string, string> = new Map();
 const ignore = () => undefined;
+const lastMarkedReadByChannel = new Map<string, string | null>();
 
 export function RoomView(props: { readonly channelId: string }) {
   const { channelId } = props;
@@ -94,23 +96,33 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
     panelAnimationDurationMs,
   );
   const thinking = room.thinkingBotIds;
-  const messages = useJ3Query(channel.id, () => j3Api.listChannelMessages(channel.id), {
-    visible: true,
-    everyMs: thinking.length > 0 ? BUSY_MS : IDLE_MS,
-  });
+  const messages = useJ3Query(
+    `messages:${channel.id}`,
+    () => j3Api.listChannelMessages(channel.id),
+    {
+      visible: true,
+      everyMs: thinking.length > 0 ? BUSY_MS : IDLE_MS,
+    },
+  );
 
-  // Opening a room marks it read and clears any pending inbox items for that room.
+  // Opening a room marks it read only when unread or a new message arrives, avoiding redundant
+  // POST + full workspace refresh bursts on every already-read room switch.
   const latestMessageId = messages.data?.at(-1)?.id ?? null;
-  const markReadKey = `${channel.id}:${latestMessageId ?? ""}`;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances the user's read cursor on the server when viewing the room or receiving a new message
+  const hasUnread = (room.unreadCount ?? 0) > 0 || (room.mentionCount ?? 0) > 0;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- advances the user's read cursor on the server when viewing an unread room or receiving a new message
   useEffect(() => {
-    const [targetChannelId] = markReadKey.split(":");
-    if (!targetChannelId) return;
+    const prevMarked = lastMarkedReadByChannel.get(channel.id);
+    if (!hasUnread && prevMarked === latestMessageId) return;
+    if (!hasUnread && prevMarked === undefined) {
+      lastMarkedReadByChannel.set(channel.id, latestMessageId);
+      return;
+    }
+    lastMarkedReadByChannel.set(channel.id, latestMessageId);
     void j3Api
-      .markRoomRead(targetChannelId)
+      .markRoomRead(channel.id)
       .then(() => useJ3Workspace.getState().refresh())
       .catch(() => undefined);
-  }, [markReadKey]);
+  }, [channel.id, hasUnread, latestMessageId]);
 
   const pendingRoomInboxIds = useJ3Workspace((state) =>
     state.workspace.inbox
@@ -138,6 +150,11 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
     });
     if (removed) void navigate({ to: "/" });
   };
+
+  const handleShareWhisper = useStableCallback(async (id: string) => {
+    await runJ3("Could not share the message", () => j3Api.broadcastWhisper(id));
+    await messages.reload();
+  });
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
@@ -226,10 +243,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               thinking={thinking}
               botName={botName}
               panelRef={panelRef}
-              onShare={async (id) => {
-                await runJ3("Could not share the message", () => j3Api.broadcastWhisper(id));
-                await messages.reload();
-              }}
+              onShare={handleShareWhisper}
             />
             {channel.kind === "subagent" && !channel.userJoined ? (
               <div className="chat-composer-lane shrink-0 pb-4 sm:pb-5">
@@ -280,7 +294,6 @@ function Messages(props: {
   readonly onShare: (id: string) => Promise<void>;
 }) {
   const { messages, botName, thinking, panelRef } = props;
-  const bots = useJ3Workspace((state) => state.workspace.bots);
   // Reversing the column keeps the newest message in view without measuring anything.
   return (
     <div className="scrollbar-gutter-both flex min-h-0 flex-1 flex-col-reverse overflow-y-auto">
@@ -305,7 +318,6 @@ function Messages(props: {
             key={message.id}
             message={message}
             botName={botName}
-            bots={bots}
             panelRef={panelRef}
             first={!continues(messages[index - 1], message)}
             onShare={props.onShare}
@@ -338,11 +350,10 @@ const continues = (previous: J3ChannelMessage | undefined, message: J3ChannelMes
   (previous.visibleTo === null) === (message.visibleTo === null) &&
   Date.parse(message.createdAt) - Date.parse(previous.createdAt) < RUN_GAP_MS;
 
-function Message(props: {
+const Message = memo(function Message(props: {
   readonly message: J3ChannelMessage;
   readonly first: boolean;
   readonly botName: (id: string) => string;
-  readonly bots: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   readonly panelRef: ScopedThreadRef;
   readonly onShare: (id: string) => Promise<void>;
 }) {
@@ -408,7 +419,7 @@ function Message(props: {
       </div>
     </li>
   );
-}
+});
 
 /** The chat's right panel, with the plugins that need no project or thread behind them. */
 function RoomPanel(props: {

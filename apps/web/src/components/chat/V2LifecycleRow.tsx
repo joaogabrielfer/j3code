@@ -19,7 +19,7 @@ import { environmentThreadDetails } from "../../state/threads";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import ChatMarkdown from "../ChatMarkdown";
-import { sliceThoughtPreviewSource } from "./TimelineWorkEntryRow.logic";
+import { sliceThoughtPreviewSource, thoughtPreviewMarkdown } from "./TimelineWorkEntryRow.logic";
 import * as DateTime from "effect/DateTime";
 import { TimelineRowCtx } from "./timelineRowContext";
 import { WorkLogButton, WorkLogRow } from "./WorkLog";
@@ -488,8 +488,6 @@ export function SubagentTurnItemLink({
   );
 }
 
-const SUBAGENT_DETAIL_PREVIEW_MAX_LENGTH = 2_048;
-
 function SubagentTimelineLink(props: {
   readonly background?:
     | {
@@ -665,13 +663,7 @@ function SubagentTimelineLink(props: {
                 text={sliceThoughtPreviewSource(rawDetail ?? detail)}
                 cwd={undefined}
                 parseRawHtml={false}
-                extensions={{
-                  preview: {
-                    fallback: detail,
-                    maxLength: SUBAGENT_DETAIL_PREVIEW_MAX_LENGTH,
-                    html: "text",
-                  },
-                }}
+                extensions={thoughtPreviewMarkdown(detail, "text")}
               />
             )}
           </span>

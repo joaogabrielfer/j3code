@@ -38,7 +38,7 @@ export function MemoryPane(props: J3PaneProps & { readonly treeId: string }) {
     readonly entries: ReadonlyArray<J3OptMemEntry>;
   } | null>(null);
   const { data, error, loading, reload } = useJ3Query(
-    treeId,
+    `memory:${treeId}`,
     async () => {
       const [wake, nodes] = await Promise.all([
         j3Api.optMemWake(treeId, 20),

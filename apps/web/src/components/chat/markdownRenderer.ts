@@ -17,8 +17,9 @@ interface MarkdownRendererOptions {
 
 // Elements are immutable, so a remount (a thread switch, a row scrolled back into view)
 // reuses one instead of parsing again. Parsing is most of the cost of rendering markdown.
-// An element and the hast it keeps hold about 20 bytes per source character, so ~10 MB.
-const MAX_CACHED_CHARS = 500_000;
+// An element and the hast it keeps hold about 20 bytes per source character.
+const MAX_CACHED_CHARS = 16_000_000;
+const MAX_CACHED_ENTRY_CHARS = 2_000_000;
 interface Rendered {
   readonly key: string;
   readonly tree: Root;
@@ -35,7 +36,7 @@ const entrySize = (key: string) => key.length + ENTRY_OVERHEAD_CHARS;
 
 function remember(key: string, entry: Rendered) {
   // One huge message would otherwise evict everything else.
-  if (entrySize(key) > MAX_CACHED_CHARS / 4) return;
+  if (entrySize(key) > MAX_CACHED_ENTRY_CHARS) return;
   rendered.set(key, entry);
   cachedChars += entrySize(key);
   for (const oldest of rendered.keys()) {

@@ -5,10 +5,10 @@ import {
 } from "@t3tools/client-runtime/environment";
 import { EnvironmentId, RunId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { create } from "zustand";
-import { createJSONStorage, persist } from "zustand/middleware";
+import { persist, type PersistStorage, type StorageValue } from "zustand/middleware";
 
 import { useClosedViewStore } from "./closedViewStore";
-import { resolveStorage } from "./lib/storage";
+import { createDeferredStorage } from "./lib/storage";
 import type { LinkedThreadTarget } from "@t3tools/client-runtime/linked-thread";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 import {
@@ -16,6 +16,7 @@ import {
   linkedThreadSurface,
   type LinkedThreadSurface,
 } from "./linkedThreadSurface";
+import type { J3PluginId } from "./j3/plugins/types";
 import type { ThreadPanelPresentation } from "./rightPanelLayout";
 import type { ChatFileAttachment } from "./types";
 
@@ -33,6 +34,7 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "j3-plugin",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -122,6 +124,13 @@ export type RightPanelSurface =
       environmentId: string;
       runId: string;
       title: string;
+    }
+  | {
+      id: `j3-plugin:${string}`;
+      kind: "j3-plugin";
+      pluginId: J3PluginId;
+      /** The item a link or the shelf opened the plugin at. */
+      refUri?: string;
     };
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
@@ -216,7 +225,14 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
+      | "file"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "thread"
+      | "linked-thread"
+      | "workflow-run"
+      | "j3-plugin"
     >,
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
@@ -271,6 +287,8 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     target: { environmentId: string; runId: string; title: string },
   ) => void;
+  openJ3Plugin: (ref: ScopedThreadRef, pluginId: J3PluginId, refUri?: string) => void;
+  clearJ3PluginRef: (ref: ScopedThreadRef, pluginId: J3PluginId) => void;
   setPullRequestDetailTab: (
     ref: ScopedThreadRef,
     surfaceId: string,
@@ -349,6 +367,7 @@ const singletonSurface = (
     | "thread"
     | "linked-thread"
     | "workflow-run"
+    | "j3-plugin"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -709,7 +728,6 @@ const withoutSurfaces = (
   }
   return {
     ...current,
-    isOpen: surfaces.length > 0 && current.isOpen,
     surfaces,
     activeSurfaceId,
   };
@@ -731,7 +749,6 @@ const withoutTerminal = (
     const fallback = surfaces[Math.min(index, surfaces.length - 1)] ?? null;
     return {
       ...current,
-      isOpen: surfaces.length > 0 && current.isOpen,
       surfaces,
       activeSurfaceId:
         current.activeSurfaceId === surfaceId ? (fallback?.id ?? null) : current.activeSurfaceId,
@@ -1034,6 +1051,51 @@ function mergeSubagentsKeys(seenKey: string | undefined, nextKey: string): strin
   return [...merged].sort().join(",");
 }
 
+type RightPanelPersistedState = Pick<
+  RightPanelStoreState,
+  "byThreadKey" | "threadPanelVisibilityByThreadKey"
+> & {
+  threadDetailsStartOpen?: boolean;
+  terminalObservationsByThreadKey?: RightPanelStoreState["terminalObservationsByThreadKey"];
+};
+
+const rightPanelBaseStorage = {
+  getItem: (name: string) => window.localStorage.getItem(name),
+  setItem: (name: string, value: string) => {
+    window.localStorage.setItem(name, value);
+  },
+  removeItem: (name: string) => {
+    window.localStorage.removeItem(name);
+  },
+};
+
+const rightPanelDebouncedStorage = createDeferredStorage<StorageValue<RightPanelPersistedState>>(
+  rightPanelBaseStorage,
+  (value) => JSON.stringify(value),
+);
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("beforeunload", () => {
+    rightPanelDebouncedStorage.flush();
+  });
+}
+
+const rightPanelPersistStorage: PersistStorage<RightPanelPersistedState> = {
+  getItem: (name) => {
+    // Rehydration and reloads must observe a previously debounced write.
+    rightPanelDebouncedStorage.flush();
+    const raw = rightPanelDebouncedStorage.getItem(name);
+    if (typeof raw !== "string") return null;
+    return JSON.parse(raw) as StorageValue<RightPanelPersistedState>;
+  },
+  setItem: (name, value) => {
+    rightPanelDebouncedStorage.setItem(name, value);
+  },
+  removeItem: (name) => {
+    rightPanelDebouncedStorage.removeItem(name);
+  },
+};
+
 export const useRightPanelStore = create<RightPanelStoreState>()(
   persist(
     (set, get) => ({
@@ -1299,6 +1361,34 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
+      openJ3Plugin: (ref, pluginId, refUri) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const surface: RightPanelSurface = {
+              id: `j3-plugin:${pluginId}`,
+              kind: "j3-plugin",
+              pluginId,
+              ...(refUri === undefined ? {} : { refUri }),
+            };
+            const next = upsertSurface(current, surface);
+            if (refUri === undefined) return next;
+            return {
+              ...next,
+              surfaces: next.surfaces.map((entry) => (entry.id === surface.id ? surface : entry)),
+            };
+          }),
+        ),
+      clearJ3PluginRef: (ref, pluginId) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => ({
+            ...current,
+            surfaces: current.surfaces.map((entry) =>
+              entry.kind === "j3-plugin" && entry.pluginId === pluginId
+                ? { id: entry.id, kind: entry.kind, pluginId }
+                : entry,
+            ),
+          })),
+        ),
       setPullRequestDetailTab: (ref, surfaceId, detailTab) =>
         set((state) => {
           const threadKey = scopedThreadKey(ref);
@@ -1355,6 +1445,14 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             const previewIndex = preview
               ? withoutStandaloneExplorer.findIndex(isPreviewFileSurface)
               : -1;
+            const replaceIndex =
+              previewIndex >= 0
+                ? previewIndex
+                : preview
+                  ? withoutStandaloneExplorer.findIndex(
+                      (entry) => entry.id === current.activeSurfaceId && entry.kind === "file",
+                    )
+                  : -1;
             return {
               ...current,
               isOpen: true,
@@ -1363,10 +1461,10 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
                 ? withoutStandaloneExplorer.map((entry) =>
                     entry.id === surface.id ? surface : entry,
                   )
-                : previewIndex < 0
+                : replaceIndex < 0
                   ? [...withoutStandaloneExplorer, surface]
                   : withoutStandaloneExplorer.map((entry, index) =>
-                      index === previewIndex ? surface : entry,
+                      index === replaceIndex ? surface : entry,
                     ),
             };
           }),
@@ -1521,7 +1619,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           closeAction(state, scopedThreadKey(ref), (current) =>
             current.surfaces.length === 0
               ? current
-              : { ...current, isOpen: false, surfaces: [], activeSurfaceId: null },
+              : { ...current, surfaces: [], activeSurfaceId: null },
           ),
         ),
       moveSurface: (ref, surfaceId, toIndex) =>
@@ -1625,7 +1723,6 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
           );
           return {
             ...current,
-            isOpen: surfaces.length > 0 ? current.isOpen : false,
             surfaces,
             activeSurfaceId: activeStillExists
               ? current.activeSurfaceId
@@ -1763,9 +1860,7 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
     {
       name: RIGHT_PANEL_STORAGE_KEY,
       version: RIGHT_PANEL_STORAGE_VERSION,
-      storage: createJSONStorage(() =>
-        resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),
-      ),
+      storage: rightPanelPersistStorage,
       partialize: (state) => ({
         byThreadKey: Object.fromEntries(
           Object.entries(state.byThreadKey).flatMap(([threadKey, threadState]) =>

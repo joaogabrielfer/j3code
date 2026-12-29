@@ -1441,18 +1441,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       void updateClientSettings({ boringSidebarEnabled: next === "projects" });
   };
   const draftBotId = useJ3Ui((state) => state.draftBotId);
+  const rawBots = useJ3Workspace((state) => state.workspace.bots);
+  const rawPolicies = useJ3Workspace((state) => state.workspace.policies);
+  const rawRooms = useJ3Workspace((state) => state.workspace.rooms);
   // The snapshot trails a bot's first message, so the chat just opened as one counts already.
-  const botIds = [
-    ...useJ3Workspace((state) => state.workspace.bots).map((bot) => bot.id),
-    draftBotId,
-  ];
-  const mutedThreadIds = getMutedThreadIds(useJ3Workspace((state) => state.workspace.policies));
+  const botIds = [...rawBots.map((bot) => bot.id), draftBotId];
+  const mutedThreadIds = getMutedThreadIds(rawPolicies);
   const subagentRooms = useJ3Workspace(
     (state) => state.workspace.subagentRooms ?? EMPTY_SUBAGENT_ROOMS,
   );
   const expandedSubagentParents = useJ3Ui((state) => state.expandedSubagentParents);
   const botHandles = useBotHandles();
-  const rooms = useJ3Workspace((state) => state.workspace.rooms).toSorted((left, right) =>
+  const rooms = rawRooms.toSorted((left, right) =>
     right.channel.updatedAt.localeCompare(left.channel.updatedAt),
   );
   const roomsIn = (group: SidebarProjectSnapshot) =>

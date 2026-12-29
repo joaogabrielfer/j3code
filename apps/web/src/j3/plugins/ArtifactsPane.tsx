@@ -47,9 +47,13 @@ export function ArtifactsPane(
 ) {
   const { channelId, decisions, refUri, visible } = props;
   const [drafting, setDrafting] = useState<string | null>(null);
-  const list = useJ3Query(`${channelId}:${decisions}`, () => j3Api.listArtifacts({ channelId }), {
-    visible: visible && refUri === undefined,
-  });
+  const list = useJ3Query(
+    `artifacts:${channelId}:${decisions}`,
+    () => j3Api.listArtifacts({ channelId }),
+    {
+      visible: visible && refUri === undefined,
+    },
+  );
   const artifacts = (list.data ?? []).filter((artifact) => (artifact.kind === "adr") === decisions);
   const Icon = decisions ? ScaleIcon : FileTextIcon;
 
@@ -179,11 +183,11 @@ function ArtifactDocument(props: {
     null,
   );
   const [saving, setSaving] = useState(false);
-  const { data, error, reload } = useJ3Query(slug, () => j3Api.getArtifact(slug), {
+  const { data, error, reload } = useJ3Query(`artifact:${slug}`, () => j3Api.getArtifact(slug), {
     visible: props.visible,
   });
   const history = useJ3Query(
-    `${slug}:${data?.version ?? 0}`,
+    `artifact-history:${slug}:${data?.version ?? 0}`,
     async () => {
       if (data === null) return { revisions: [], links: [] };
       const [revisions, links] = await Promise.all([

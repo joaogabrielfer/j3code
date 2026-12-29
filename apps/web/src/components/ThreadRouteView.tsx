@@ -35,7 +35,7 @@ import {
   type ThreadRouteTarget,
 } from "../threadRoutes";
 
-const WARM_THREAD_LIMIT = 6;
+const WARM_THREAD_LIMIT = 12;
 const WARM_THREAD_TTL_MS = 2 * 60_000;
 const warmThreads = new Map<
   string,
@@ -164,6 +164,8 @@ export function ThreadRouteView({
     draftId === null ? null : store.getPromotedDraftRedirect(draftId),
   );
   const serverThreadRef = target.kind === "server" ? target.threadRef : null;
+  const serverThreadEnvironmentId = serverThreadRef?.environmentId ?? null;
+  const serverThreadId = serverThreadRef?.threadId ?? null;
   const serverThreadShell = useQuietThreadShell(serverThreadRef);
   // One view per thread: its own window has the chat, so this one offers the way back.
   const poppedOut = useThreadPopout(serverThreadRef) !== undefined;
@@ -214,8 +216,10 @@ export function ThreadRouteView({
   useOpenThreadFamily(serverThreadRef, serverThreadFamilyNeeded);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- warms the visited thread's live atom in a small LRU cache for instant back-and-forth chat switches
   useEffect(() => {
-    if (serverThreadRef !== null) touchWarmThread(serverThreadRef);
-  }, [serverThreadRef]);
+    if (serverThreadEnvironmentId !== null && serverThreadId !== null) {
+      touchWarmThread({ environmentId: serverThreadEnvironmentId, threadId: serverThreadId });
+    }
+  }, [serverThreadEnvironmentId, serverThreadId]);
   const hiddenKeys = useAtomValue(environmentThreadShells.hiddenThreadKeysAtom);
   const unlistedThread = Option.getOrNull(Option.map(unlistedThreadDetail.data, (p) => p.thread));
   const unlistedParentKey =
