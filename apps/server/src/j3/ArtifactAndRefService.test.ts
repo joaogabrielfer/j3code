@@ -374,6 +374,54 @@ describe("ArtifactService and RefGraphService", () => {
     );
   });
 
+  it("creates, retrieves, and exports an html artifact with an .html default path", async () => {
+    const tempDirectory = await NodeFSP.mkdtemp(
+      NodePath.join(NodeOS.tmpdir(), "j3-html-artifact-test-"),
+    );
+    const originalHome = process.env.HOME;
+    process.env.HOME = tempDirectory;
+    try {
+      const content = "<!doctype html><h1>Interactive</h1>";
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const artifacts = yield* ArtifactService;
+          const created = yield* artifacts.createArtifact({
+            channelId: "chan_html",
+            kind: "html",
+            title: "Interactive Demo",
+            content,
+            author: "designer",
+          });
+          expect(created.kind).toBe("html");
+
+          const retrieved = yield* artifacts.getArtifact(created.slug);
+          expect(retrieved?.kind).toBe("html");
+          expect(retrieved?.content).toBe(content);
+
+          const exported = yield* artifacts.exportArtifactToFile(created.id);
+          return { created, exported };
+        }).pipe(Effect.provide(testLayer)),
+      );
+
+      const expectedPath = NodePath.join(
+        tempDirectory,
+        ".j3",
+        "exports",
+        `${result.created.slug}.html`,
+      );
+      expect(result.exported.writtenPath).toBe(expectedPath);
+      expect(result.exported.artifact.syncFilePath).toBe(expectedPath);
+      expect(await NodeFSP.readFile(expectedPath, "utf8")).toBe(content);
+    } finally {
+      if (originalHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = originalHome;
+      }
+      await NodeFSP.rm(tempDirectory, { recursive: true, force: true });
+    }
+  });
+
   it("exports an artifact to a file and records the sync file path", async () => {
     const tempDirectory = await NodeFSP.mkdtemp(
       NodePath.join(NodeOS.tmpdir(), "j3-artifact-test-"),

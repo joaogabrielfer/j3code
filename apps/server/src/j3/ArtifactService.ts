@@ -383,7 +383,12 @@ export const layer = Layer.effect(
       const resolvedPath =
         configuredPath.length > 0
           ? configuredPath
-          : NodePath.join(NodeOS.homedir(), ".j3", "exports", `${artifact.slug}.md`);
+          : NodePath.join(
+              NodeOS.homedir(),
+              ".j3",
+              "exports",
+              `${artifact.slug}.${artifact.kind === "html" ? "html" : "md"}`,
+            );
 
       yield* Effect.tryPromise({
         try: async () => {

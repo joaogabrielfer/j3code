@@ -387,7 +387,14 @@ export const J3OptMemForgetInput = Schema.Struct({
 });
 export type J3OptMemForgetInput = typeof J3OptMemForgetInput.Type;
 
-export const J3ArtifactKind = Schema.Literals(["markdown", "code", "design", "spec", "adr"]);
+export const J3ArtifactKind = Schema.Literals([
+  "markdown",
+  "code",
+  "design",
+  "spec",
+  "adr",
+  "html",
+]);
 export type J3ArtifactKind = typeof J3ArtifactKind.Type;
 
 export const J3Artifact = Schema.Struct({
@@ -918,6 +925,42 @@ export const J3RunGraphInput = Schema.Struct({
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
 });
 export type J3RunGraphInput = typeof J3RunGraphInput.Type;
+
+export const J3PluginScope = Schema.Literals(["global", "project"]);
+export type J3PluginScope = typeof J3PluginScope.Type;
+
+export const J3PluginManifest = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  version: Schema.optionalKey(TrimmedNonEmptyString),
+  description: Schema.optionalKey(Schema.String),
+  icon: Schema.optionalKey(Schema.String),
+  /** Relative HTML/JS entry file inside the plugin directory (e.g. "index.html"). */
+  entry: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Optional local URL for a dev/backend service hosted by this plugin (e.g. "http://127.0.0.1:4173"). */
+  backendUrl: Schema.optionalKey(TrimmedNonEmptyString),
+  /** Optional chat fence tags rendered inline by this plugin (e.g. ["j3-bloodshot"]). */
+  chatRenderers: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+  /** Optional ref URI schemes owned by this plugin (e.g. ["clip"]). */
+  refs: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
+});
+export type J3PluginManifest = typeof J3PluginManifest.Type;
+
+export const J3InstalledPlugin = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  version: Schema.String,
+  description: Schema.String,
+  icon: Schema.NullOr(Schema.String),
+  scope: J3PluginScope,
+  projectId: Schema.NullOr(Schema.String),
+  rootDir: Schema.String,
+  entryUrl: Schema.NullOr(Schema.String),
+  backendUrl: Schema.NullOr(Schema.String),
+  chatRenderers: Schema.Array(Schema.String),
+  refs: Schema.Array(Schema.String),
+});
+export type J3InstalledPlugin = typeof J3InstalledPlugin.Type;
 
 export const J3ResolveGraphApprovalInput = Schema.Struct({
   nodeId: TrimmedNonEmptyString,

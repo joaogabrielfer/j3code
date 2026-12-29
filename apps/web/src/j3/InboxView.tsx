@@ -46,6 +46,85 @@ function parseApprovalRef(text: string): ParsedApprovalRef | null {
   return { graphId: match[1], runId: match[2], nodeId: match[3] };
 }
 
+interface FormattedInboxCard {
+  readonly title: string;
+  readonly body: string | null;
+  readonly source: string | null;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function formatInboxCard(
+  item: { readonly agentId: string; readonly summary: string },
+  sender: string,
+): FormattedInboxCard {
+  let text = item.summary.replace(/\s*\[?flow:[^\s\]]+\]?/g, "").trim();
+  let source: string | null = null;
+
+  const roomMatch = text.match(/\bin #([a-z0-9_-]+)\b/i);
+  if (roomMatch?.[1]) {
+    source = `#${roomMatch[1]}`;
+  }
+
+  if (/^Approval requested:\s*/i.test(text)) {
+    source = source ?? "Approval";
+    text = text.replace(/^Approval requested:\s*/i, "").trim();
+    const detailMatch = text.match(/^(.+?)\s*\(([^()]+)\)$/);
+    if (detailMatch?.[1] && detailMatch[2] && detailMatch[1].length <= 80) {
+      return { title: detailMatch[1].trim(), body: detailMatch[2].trim(), source };
+    }
+  } else {
+    const pingMatch = text.match(/^@?[^\s:]+\s+pinged\s+@\S+\s+in\s+#([a-z0-9_-]+):\s*(.*)$/i);
+    if (pingMatch?.[1]) {
+      source = `#${pingMatch[1]}`;
+      text = (pingMatch[2] ?? "").trim();
+    } else if (item.agentId === "routine") {
+      source = "Routine";
+    }
+  }
+
+  const senderPrefix = new RegExp(`^@?${escapeRegExp(sender)}(?:\\s*:\\s*|\\s+)`, "i");
+  if (senderPrefix.test(text)) {
+    text = text.replace(senderPrefix, "").trim();
+  }
+
+  if (text.length === 0) {
+    return {
+      title: source === "Approval" ? "Approval requested" : `Update from @${sender}`,
+      body: null,
+      source,
+    };
+  }
+
+  const colonIdx = text.indexOf(": ");
+  if (colonIdx > 0 && colonIdx < 80) {
+    const candidateTitle = text.slice(0, colonIdx).trim();
+    const candidateBody = text.slice(colonIdx + 2).trim();
+    if (candidateTitle.length > 0 && candidateBody.length > 0) {
+      return { title: candidateTitle, body: candidateBody, source };
+    }
+  }
+
+  if (text.length <= 72 && !text.includes("\n")) {
+    return { title: text, body: null, source };
+  }
+
+  return {
+    title:
+      source === "Approval"
+        ? "Approval requested"
+        : source?.startsWith("#")
+          ? "Mentioned you"
+          : source === "Routine"
+            ? "Routine update"
+            : "New message",
+    body: text,
+    source,
+  };
+}
+
 interface PendingApprovalEntry {
   readonly graph: J3Graph;
   readonly run: J3GraphRun;
@@ -324,12 +403,12 @@ export function InboxView() {
         {/* Multi-pane body: Action Queue | Live Fleet Graph | Collapsible Activity Drawer */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           {/* Primary split workspace */}
-          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border/50 overflow-hidden lg:grid-cols-[minmax(0,1.35fr)_minmax(290px,0.9fr)] lg:divide-x lg:divide-y-0">
+          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-[minmax(0,1.35fr)_minmax(290px,0.9fr)] lg:divide-x lg:divide-y-0 lg:divide-border">
             {/* Pane 1: Action Queue (Needs You) */}
-            <div className="scrollbar-gutter-both min-h-0 overflow-y-auto px-5 py-5">
+            <div className="scrollbar-gutter-both min-h-0 overflow-y-auto bg-background px-5 py-5">
               <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">
                 {totalActionable === 0 ? (
-                  <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border/60 bg-card/20 py-16 text-center">
+                  <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/50 py-16 text-center">
                     <InboxIcon className="mb-3 size-8 text-muted-foreground/40" />
                     <p className="text-sm font-medium text-foreground">All caught up</p>
                     <p className="mt-1 max-w-xs text-xs text-muted-foreground">
@@ -355,29 +434,36 @@ export function InboxView() {
                             return parsed?.runId === entry.run.id && parsed.nodeId === entry.nodeId;
                           })
                           .map((item) => item.id);
+                        const cleanPrompt = entry.prompt
+                          .replace(/^Approval requested:\s*/i, "")
+                          .replace(/\s*\[?flow:[^\s\]]+\]?/g, "")
+                          .trim();
                         return (
                           <li
                             key={key}
-                            className="flex flex-col gap-2.5 rounded-xl border border-warning/35 bg-card/70 p-3.5"
+                            className="flex flex-col gap-2.5 rounded-xl border border-warning/40 bg-card/85 p-3.5 shadow-xs"
                           >
                             <div className="flex items-start gap-2.5">
                               <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-warning/15 text-warning-foreground">
                                 <ShieldQuestionIcon className="size-4" />
                               </span>
                               <div className="min-w-0 flex-1">
-                                <div className="flex items-center gap-2">
-                                  <span className="truncate text-sm font-medium text-foreground">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="truncate text-sm font-semibold text-foreground">
                                     {entry.nodeLabel}
                                   </span>
-                                  <span className="rounded bg-foreground/[0.06] px-1.5 py-0.5 text-2xs text-muted-foreground">
+                                  <span className="rounded-md bg-muted px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
                                     {entry.graph.name}
+                                  </span>
+                                  <span className="rounded-md bg-warning/15 px-1.5 py-0.5 text-2xs font-medium text-warning-foreground">
+                                    Approval
                                   </span>
                                   <span className="ms-auto shrink-0 text-2xs text-muted-foreground tabular-nums">
                                     <RelativeTime timestamp={entry.run.startedAt} />
                                   </span>
                                 </div>
                                 <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-                                  {entry.prompt}
+                                  {cleanPrompt}
                                 </p>
                               </div>
                             </div>
@@ -512,27 +598,46 @@ export function InboxView() {
                         const parsed = parseApprovalRef(item.summary);
                         const sender =
                           item.agentId === "routine" ? "routine" : botName(item.agentId);
-                        const cleanSummary = item.summary
-                          .replace(/\s*\[?flow:[^\s\]]+\]?/g, "")
-                          .trim();
+                        const card = formatInboxCard(item, sender);
                         return (
                           <li
                             key={item.id}
-                            className="flex items-start gap-3 rounded-xl border border-border/65 bg-card/55 p-3.5 transition-colors hover:bg-card/85"
+                            className="flex items-start gap-3 rounded-xl border border-border/80 bg-card/80 p-3.5 shadow-xs transition-colors hover:border-border hover:bg-card"
                           >
                             <BotAvatar id={item.agentId} name={sender} />
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-baseline gap-2">
-                                <span className="truncate text-sm font-medium text-foreground">
-                                  @{sender}
-                                </span>
-                                <span className="text-2xs text-muted-foreground tabular-nums">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                {item.agentId === "routine" && card.source === "Routine" ? null : (
+                                  <span className="truncate text-xs font-medium text-muted-foreground">
+                                    @{sender}
+                                  </span>
+                                )}
+                                {card.source ? (
+                                  <span
+                                    className={cn(
+                                      "inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-2xs font-medium",
+                                      card.source === "Approval"
+                                        ? "bg-warning/15 text-warning-foreground"
+                                        : card.source === "Routine"
+                                          ? "bg-info/15 text-info-foreground"
+                                          : "bg-muted text-muted-foreground",
+                                    )}
+                                  >
+                                    {card.source}
+                                  </span>
+                                ) : null}
+                                <span className="ms-auto shrink-0 text-2xs text-muted-foreground tabular-nums">
                                   <RelativeTime timestamp={item.createdAt} />
                                 </span>
                               </div>
-                              <p className="mt-1 text-sm leading-relaxed text-foreground/90">
-                                {cleanSummary}
+                              <p className="mt-1 text-sm leading-snug font-semibold text-foreground">
+                                {card.title}
                               </p>
+                              {card.body ? (
+                                <p className="mt-1 text-xs leading-relaxed break-words whitespace-pre-line text-muted-foreground">
+                                  {card.body}
+                                </p>
+                              ) : null}
                               <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                                 {parsed ? (
                                   <>
@@ -600,7 +705,7 @@ export function InboxView() {
             </div>
 
             {/* Pane 2: Live Fleet Graph (Working Agents & Subagents) */}
-            <aside className="scrollbar-gutter-both flex min-h-0 flex-col gap-4 overflow-y-auto bg-card/20 px-5 py-5">
+            <aside className="scrollbar-gutter-both flex min-h-0 flex-col gap-4 overflow-y-auto bg-muted/70 px-5 py-5 dark:bg-card">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="flex items-center gap-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
                   <RobotIcon className="size-3.5" />
@@ -614,9 +719,9 @@ export function InboxView() {
               </div>
 
               {fleetGroups.length === 0 && activeRooms.length === 0 ? (
-                <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-border/45 bg-background/40 px-4 py-12 text-center">
-                  <RobotIcon className="mb-2.5 size-7 text-muted-foreground/35" />
-                  <p className="text-xs font-medium text-foreground/85">All agents are idle</p>
+                <div className="flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-background/90 px-4 py-12 text-center shadow-xs">
+                  <RobotIcon className="mb-2.5 size-7 text-muted-foreground/45" />
+                  <p className="text-xs font-medium text-foreground">All agents are idle</p>
                   <p className="mt-1 max-w-xs text-2xs text-muted-foreground">
                     Running agents, active subagent trees, and thinking room bots appear here live.
                   </p>
@@ -629,7 +734,7 @@ export function InboxView() {
                     return (
                       <div
                         key={`${group.root.environmentId}:${group.root.id}`}
-                        className="rounded-xl border border-border/65 bg-card/65 p-3 shadow-xs"
+                        className="rounded-xl border border-border/80 bg-background/90 p-3 shadow-xs"
                       >
                         <button
                           type="button"
@@ -712,7 +817,7 @@ export function InboxView() {
                           params: { channelId: room.channel.id },
                         })
                       }
-                      className="flex w-full cursor-pointer flex-col gap-1.5 rounded-xl border border-info/35 bg-card/65 p-3 text-left transition-colors hover:bg-card"
+                      className="flex w-full cursor-pointer flex-col gap-1.5 rounded-xl border border-info/40 bg-background/90 p-3 text-left shadow-xs transition-colors hover:border-info/60 hover:bg-background"
                     >
                       <div className="flex items-center gap-2">
                         <MessageSquareIcon className="size-3.5 text-info-foreground" />
@@ -738,13 +843,13 @@ export function InboxView() {
             id="j3-inbox-activity-drawer"
             aria-label="Workspace activity log"
             className={cn(
-              "flex shrink-0 flex-col overflow-hidden border-l border-border/60 bg-card/35 transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none",
-              activityOpen ? "w-80 opacity-100 xl:w-96" : "w-0 border-l-0 opacity-0",
+              "flex shrink-0 flex-col overflow-hidden border-l border-border bg-card shadow-lg transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none",
+              activityOpen ? "w-80 opacity-100 xl:w-96" : "w-0 border-l-0 opacity-0 shadow-none",
             )}
           >
             {activityOpen ? (
               <>
-                <div className="flex shrink-0 items-center justify-between border-b border-border/50 px-3.5 py-2.5">
+                <div className="flex shrink-0 items-center justify-between border-b border-border px-3.5 py-2.5">
                   <span className="flex items-center gap-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
                     <HistoryIcon className="size-3.5" />
                     Activity log · {activity.length}

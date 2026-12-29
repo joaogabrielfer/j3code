@@ -100,6 +100,7 @@ import { Link } from "@tanstack/react-router";
 import { AssistantCitationEmbed } from "./chat/AssistantCitationChip";
 import { isJ3InlineHref, preprocessJ3MarkdownRefs } from "../j3/j3MarkdownRefs";
 import { J3InlineRefChip } from "../j3/J3InlineRefChip";
+import { InlineHtmlWidgetCard, InlineStructuredCard } from "../j3/InlineStructuredCard";
 import { MarkdownThreadLink } from "./chat/MarkdownThreadLink";
 import { configuredHostedAppUrl } from "../hostedPairing";
 import { artifactTemplateFromHastProperties } from "@t3tools/shared/codexArtifactTemplates";
@@ -2140,6 +2141,46 @@ const CHAT_MARKDOWN_COMPONENTS = {
         </Suspense>
       </RenderErrorBoundary>
     );
+    const normalizedLanguage = language.toLowerCase();
+    if (normalizedLanguage === "j3-card" || normalizedLanguage === "j3-json") {
+      return (
+        <InlineStructuredCard
+          raw={codeBlock.code}
+          isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
+          fallback={
+            <MarkdownCodeBlock
+              code={codeBlock.code}
+              language={language}
+              fenceTitle={fenceTitle}
+              theme={resolvedTheme}
+              isStreaming={isStreaming}
+            >
+              {highlightedCode}
+            </MarkdownCodeBlock>
+          }
+        />
+      );
+    }
+    if (normalizedLanguage === "j3-html") {
+      return (
+        <InlineHtmlWidgetCard
+          html={codeBlock.code}
+          title={fenceTitle}
+          isStreaming={isStreaming && !isClosedCodeFence(node, text, codeBlock.code)}
+          fallback={
+            <MarkdownCodeBlock
+              code={codeBlock.code}
+              language={language}
+              fenceTitle={fenceTitle}
+              theme={resolvedTheme}
+              isStreaming={isStreaming}
+            >
+              {highlightedCode}
+            </MarkdownCodeBlock>
+          }
+        />
+      );
+    }
     if (language === "mermaid") {
       return (
         <MarkdownMermaidCodeBlock

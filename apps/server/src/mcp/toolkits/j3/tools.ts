@@ -107,7 +107,7 @@ const ArtifactCreate = writing(
   Tool.make("artifact_create", {
     ...shared,
     description:
-      "Save a living document (spec, decision, design, notes) the user reads and edits beside the chat. Use for text worth keeping, not for repository files.",
+      'Save a living document (spec, decision, design, notes) the user reads and edits beside the chat. Use `kind: "html"` for a live interactive HTML preview in the Artifacts pane. Use for text worth keeping, not for repository files.',
     parameters: Schema.Struct({
       title: TrimmedNonEmptyString,
       content: Schema.String,
@@ -273,7 +273,7 @@ const GraphCreate = writing(
   Tool.make("graph_create", {
     ...shared,
     description:
-      "Create a programmatic graph or routine from `name`, `nodes` and `edges`, or update an existing one by passing its `id` with the fields to change. Nodes have `id`, `kind`, `label`, `config`; edges have `id`, `from`, `to`. Node kinds include `trigger`, `inbox_notify`, `condition`, `mcp_tool`, `browser`, `shell`, `agent` (with `outputSchema`), and `human_approval`.",
+      "Create a programmatic graph or routine from `name`, `nodes` and `edges`, or update an existing one by passing its `id` with the fields to change. Nodes have `id`, `kind`, `label`, `config`; edges have `id`, `from`, `to`. Node kinds include `trigger`, `inbox_notify`, `condition`, `mcp_tool`, `browser`, `shell`, `agent` (with `outputSchema`), and `human_approval`. Routines default to the calling agent as owner; targeting other agents requires `modifyOtherAgents` permission.",
     parameters: Schema.Struct({
       id: Schema.optionalKey(TrimmedNonEmptyString),
       name: Schema.optionalKey(TrimmedNonEmptyString),

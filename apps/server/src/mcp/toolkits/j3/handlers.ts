@@ -2,6 +2,7 @@ import {
   DEFAULT_J3_AGENT_PERMISSIONS,
   type J3Artifact,
   type J3BoardCompiledLayout,
+  type J3GraphNode,
   type J3OperationError,
   OrchestratorMcpFailure,
   ThreadId,
@@ -19,6 +20,7 @@ import { GraphService } from "../../../j3/GraphService.ts";
 import { InboxActivityService } from "../../../j3/InboxActivityService.ts";
 import { OptMemService } from "../../../j3/OptMemService.ts";
 import { QueueService } from "../../../j3/QueueService.ts";
+import { ThreadManagementService } from "../../../orchestration-v2/ThreadManagementService.ts";
 import { RefGraphService } from "../../../j3/RefGraphService.ts";
 import { RoomService } from "../../../j3/RoomService.ts";
 import { SemanticBoardService } from "../../../j3/SemanticBoardService.ts";
@@ -159,6 +161,56 @@ const resolveAgentTarget = Effect.fn("J3Tools.resolveAgentTarget")(function* (ag
   );
   if (!bot) return yield* invalid(`Unknown agent ${agent}.`);
   return bot;
+});
+
+const isCallerOrSubagent = Effect.fn("J3Tools.isCallerOrSubagent")(function* (
+  callerThreadId: string,
+  targetId: string,
+) {
+  if (targetId === callerThreadId) return true;
+  const threads = yield* ThreadManagementService;
+  const shell = yield* threads
+    .getThreadShell(ThreadId.make(targetId))
+    .pipe(Effect.orElseSucceed(() => null));
+  return shell?.lineage?.parentThreadId === ThreadId.make(callerThreadId);
+});
+
+const resolveRoutineAgentTarget = Effect.fn("J3Tools.resolveRoutineAgentTarget")(function* (
+  ref: string,
+) {
+  const agents = yield* AgentRegistryService;
+  const all = yield* agents.listAgents();
+  const wanted = normalizeAgentHandle(ref);
+  const bot = all.find(
+    (candidate) => candidate.id === ref || normalizeAgentHandle(candidate.name) === wanted,
+  );
+  return bot?.id ?? ref;
+});
+
+const normalizeGraphAgentNodes = Effect.fn("J3Tools.normalizeGraphAgentNodes")(function* (
+  nodes: ReadonlyArray<J3GraphNode>,
+  callerThreadId: string,
+  resolvedAgentId: string | null,
+) {
+  return yield* Effect.forEach(nodes, (node) =>
+    Effect.gen(function* () {
+      if (node.kind !== "agent") return node;
+      const rawAgentId = node.config.agentId;
+      const empty =
+        rawAgentId === undefined ||
+        rawAgentId === null ||
+        (typeof rawAgentId === "string" && rawAgentId.trim().length === 0);
+      if (empty) {
+        return { ...node, config: { ...node.config, agentId: resolvedAgentId } };
+      }
+      if (typeof rawAgentId !== "string") return node;
+      const targetId = yield* resolveRoutineAgentTarget(rawAgentId.trim());
+      if (!(yield* isCallerOrSubagent(callerThreadId, targetId))) {
+        yield* requirePermission("modifyOtherAgents", "ping another agent from a routine");
+      }
+      return node;
+    }),
+  );
 });
 
 const workingSetTarget = Effect.fn("J3Tools.workingSetTarget")(function* (
@@ -405,7 +457,24 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
     ({ id, name, description, enabled, kind, agentId, projectId, nodes, edges }) =>
       Effect.gen(function* () {
         const graphs = yield* GraphService;
+        const callerThreadId = yield* callerId;
         if (id !== undefined) {
+          const existing = yield* graphs.getGraph(id);
+          if (existing?.agentId && existing.agentId !== callerThreadId) {
+            yield* requirePermission("modifyOtherAgents", "modify another agent's routine");
+          }
+          const nextAgentId =
+            agentId === undefined ? (existing?.agentId ?? callerThreadId) : agentId;
+          if (nextAgentId !== callerThreadId) {
+            yield* requirePermission(
+              "modifyOtherAgents",
+              "create or modify a routine for another agent",
+            );
+          }
+          const normalizedNodes =
+            nodes === undefined
+              ? undefined
+              : yield* normalizeGraphAgentNodes(nodes, callerThreadId, nextAgentId);
           return yield* graphs.updateGraph(id, {
             ...(name === undefined ? {} : { name }),
             ...(description === undefined ? {} : { description }),
@@ -413,7 +482,7 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
             ...(kind === undefined ? {} : { kind }),
             ...(agentId === undefined ? {} : { agentId }),
             ...(projectId === undefined ? {} : { projectId }),
-            ...(nodes === undefined ? {} : { nodes }),
+            ...(normalizedNodes === undefined ? {} : { nodes: normalizedNodes }),
             ...(edges === undefined ? {} : { edges }),
           });
         }
@@ -422,14 +491,26 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
             "Pass `name`, `nodes`, and `edges` to create a graph, or `id` to update an existing graph.",
           );
         }
+        const resolvedAgentId = agentId === undefined ? callerThreadId : agentId;
+        if (resolvedAgentId !== callerThreadId) {
+          yield* requirePermission(
+            "modifyOtherAgents",
+            "create or modify a routine for another agent",
+          );
+        }
+        const normalizedNodes = yield* normalizeGraphAgentNodes(
+          nodes,
+          callerThreadId,
+          resolvedAgentId,
+        );
         return yield* graphs.createGraph({
           name,
-          nodes,
+          nodes: normalizedNodes,
           edges,
+          agentId: resolvedAgentId,
           ...(description === undefined ? {} : { description }),
           ...(enabled === undefined ? {} : { enabled }),
           ...(kind === undefined ? {} : { kind }),
-          ...(agentId === undefined ? {} : { agentId }),
           ...(projectId === undefined ? {} : { projectId }),
         });
       }).pipe(failing),
@@ -445,7 +526,13 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
   ),
   graph_delete: McpToolAccess.actsAsCaller(({ id }) =>
     Effect.gen(function* () {
-      yield* (yield* GraphService).deleteGraph(id);
+      const graphs = yield* GraphService;
+      const callerThreadId = yield* callerId;
+      const graph = yield* graphs.getGraph(id);
+      if (graph && graph.agentId && graph.agentId !== callerThreadId) {
+        yield* requirePermission("modifyOtherAgents", "delete another agent's routine");
+      }
+      yield* graphs.deleteGraph(id);
       return { ok: true as const };
     }).pipe(failing),
   ),
