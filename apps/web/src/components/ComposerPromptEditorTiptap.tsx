@@ -2857,7 +2857,6 @@ function ComposerPromptEditorTiptapInner(
       );
     }
     selectMarkdownOffset(editor, value, start, end);
-    const map = serializeEditorDoc(editor.state.doc);
     if (isFocused) scrollTiptapCaretIntoView(editor);
     // A redraw later in this commit drops the editor's scroll offset, so reveal on the next frame.
     else if (initialSelection) {
@@ -2867,6 +2866,7 @@ function ComposerPromptEditorTiptapInner(
     }
     if (pendingCitation) {
       citationRequestRef.current = null;
+      const map = serializeEditorDoc(editor.state.doc);
       const target = map.runs.find(
         (run) =>
           run.kind === "token" &&

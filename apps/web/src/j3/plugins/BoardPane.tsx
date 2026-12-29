@@ -107,6 +107,9 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
   const [connectFrom, setConnectFrom] = useState<string | null>(null);
   const [moved, setMoved] = useState<{ id: string; x: number; y: number } | null>(null);
   const [localPins, setLocalPins] = useState<Record<string, { x: number; y: number }>>({});
+  const [measuredSizes, setMeasuredSizes] = useState<
+    Record<string, { readonly width: number; readonly height: number }>
+  >({});
   const [panning, setPanning] = useState(false);
   const drag = useRef<{ id: string; startX: number; startY: number; x: number; y: number } | null>(
     null,
@@ -129,18 +132,31 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
     await reload();
   };
 
+  const groupIdsWithChildren = new Set(
+    (data?.nodes ?? [])
+      .map((entry) => entry.node.parentGroupId)
+      .filter((parentId): parentId is string => parentId !== null),
+  );
   const baseNodes: ReadonlyArray<PlacedNode> = (data?.nodes ?? []).map((node) => {
     const optimistic = localPins[node.node.id];
+    const measured = measuredSizes[node.node.id];
+    const isFrame = node.node.kind === "group" && groupIdsWithChildren.has(node.node.id);
     return {
       ...node,
       ...(optimistic ? { x: optimistic.x, y: optimistic.y, isPinned: true } : {}),
-      width: Math.max(node.width, MIN_WIDTH),
-      height: Math.max(node.height, MIN_HEIGHT),
+      width: Math.max(node.width, isFrame ? node.width : (measured?.width ?? 0), MIN_WIDTH),
+      height: Math.max(node.height, isFrame ? node.height : (measured?.height ?? 0), MIN_HEIGHT),
     };
   });
   const nodes: ReadonlyArray<PlacedNode> = baseNodes.map((node) =>
     moved?.id === node.node.id ? { ...node, x: moved.x, y: moved.y } : node,
   );
+  // Render group frames behind member cards so member nodes stay clickable and readable.
+  const orderedNodes = [...nodes].toSorted((a, b) => {
+    const aFrame = a.node.kind === "group" && groupIdsWithChildren.has(a.node.id) ? 0 : 1;
+    const bFrame = b.node.kind === "group" && groupIdsWithChildren.has(b.node.id) ? 0 : 1;
+    return aFrame - bFrame;
+  });
   const byId = new Map(nodes.map((node) => [node.node.id, node]));
   // Anchor origin at <= 0 so dragging nodes right/down never shifts siblings.
   const left = Math.min(0, ...baseNodes.map((node) => node.x)) - PADDING;
@@ -322,16 +338,38 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
                 </span>
               );
             })}
-            {nodes.map((item) => {
+            {orderedNodes.map((item) => {
               const { node } = item;
               const meta = KINDS.find((entry) => entry.id === node.kind) ?? KINDS[0];
               const linked = node.refUri;
+              const isGroupFrame = node.kind === "group" && groupIdsWithChildren.has(node.id);
               return (
                 <div
                   key={node.id}
+                  ref={(el) => {
+                    if (!el || isGroupFrame) return;
+                    const rect = el.getBoundingClientRect();
+                    const w = Math.round(rect.width);
+                    const h = Math.round(rect.height);
+                    const prev = measuredSizes[node.id];
+                    if (w > 0 && h > 0 && (!prev || Math.abs(prev.height - h) > 2)) {
+                      setMeasuredSizes((current) => {
+                        const existing = current[node.id];
+                        if (existing && Math.abs(existing.height - h) <= 2) return current;
+                        return { ...current, [node.id]: { width: w, height: h } };
+                      });
+                    }
+                  }}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`${meta.label}: ${node.label}`}
                   className={cn(
-                    "group/node absolute flex touch-none cursor-grab items-start gap-2 rounded-xl border border-border bg-card px-3 py-2.5 shadow-xs/10 transition-shadow select-none hover:shadow-md/10 active:cursor-grabbing",
-                    node.kind === "group" && "border-dashed bg-card/60",
+                    "group/node absolute flex touch-none cursor-grab items-start gap-2 rounded-xl border border-border px-3 py-2.5 shadow-xs/10 transition-shadow select-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring hover:shadow-md/10 active:cursor-grabbing",
+                    isGroupFrame
+                      ? "z-0 border-dashed border-border/80 bg-card/30 shadow-none"
+                      : node.kind === "group"
+                        ? "z-10 border-dashed bg-card/60"
+                        : "z-10 bg-card",
                     (connectFrom === node.id || refUri === `node:${node.id}`) &&
                       "ring-2 ring-primary",
                     connectFrom !== null && connectFrom !== node.id && "cursor-pointer",
@@ -340,7 +378,51 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
                     left: item.x - left,
                     top: item.y - top,
                     width: item.width,
-                    minHeight: item.height,
+                    ...(isGroupFrame ? { height: item.height } : { minHeight: item.height }),
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    const step = event.shiftKey ? 40 : 16;
+                    let nx: number | null = null;
+                    let ny: number | null = null;
+                    if (event.key === "ArrowLeft") {
+                      nx = Math.max(0, Math.round(item.x - step));
+                      ny = Math.round(item.y);
+                    } else if (event.key === "ArrowRight") {
+                      nx = Math.round(item.x + step);
+                      ny = Math.round(item.y);
+                    } else if (event.key === "ArrowUp") {
+                      nx = Math.round(item.x);
+                      ny = Math.max(0, Math.round(item.y - step));
+                    } else if (event.key === "ArrowDown") {
+                      nx = Math.round(item.x);
+                      ny = Math.round(item.y + step);
+                    } else if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      if (connectFrom !== null && connectFrom !== node.id) {
+                        const fromNodeId = connectFrom;
+                        setConnectFrom(null);
+                        void change(() =>
+                          j3Api.connectBoardNodes({ boardId, fromNodeId, toNodeId: node.id }),
+                        );
+                      } else if (linked) {
+                        props.onOpenRef(linked);
+                      }
+                      return;
+                    } else {
+                      return;
+                    }
+                    event.preventDefault();
+                    setLocalPins((prev) => ({ ...prev, [node.id]: { x: nx, y: ny } }));
+                    void change(() =>
+                      j3Api.pinBoardNodePosition({ id: node.id, x: nx, y: ny }),
+                    ).finally(() =>
+                      setLocalPins((prev) => {
+                        const next = { ...prev };
+                        delete next[node.id];
+                        return next;
+                      }),
+                    );
                   }}
                   onPointerDown={(event) => {
                     if (event.button !== 0) return;

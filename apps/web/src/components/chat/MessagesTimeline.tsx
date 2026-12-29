@@ -2,7 +2,7 @@ import { readAloudController } from "../../speech/readAloud";
 import { setReadAloudRevealer } from "../../speech/readAloudHighlight";
 import { readAloudSourceAt } from "../../speech/readAloudHighlight";
 import { toastReadAloudError } from "./ReadAloudButton";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { T, useGT, useLocale, useMessages, Var } from "gt-react";
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/models";
 import {
@@ -102,17 +102,21 @@ import { useAssistantCitationTarget } from "./useAssistantCitationTarget";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveCitationPhase, type CitedHistory } from "./citationProcedure";
 import {
+  deriveMessagesTimelineRowsWithState,
   resolveTimelineIsAtEnd,
   resolveTimelineMinimapCurrentIndex,
   isTimelineMinimapTurnVisible,
   resolveTimelineMinimapVisibleRange,
+  sameRowsInput,
   TIMELINE_MINIMAP_TARGET_OFFSET,
   timelineTurnFoldRunIdsByEntryId,
   timelineRowHistoryEndOrdinal,
   liveAnswerPreview,
   type MessagesTimelineRow,
+  type MessagesTimelineRowsInput,
   type TimelineLatestRun,
 } from "./MessagesTimeline.logic";
+import type { MessageResolver } from "../../i18n/messages";
 import { type ThreadFindMatch } from "./threadFind";
 import { useThreadFindNavigation } from "./useThreadFindNavigation";
 import { TooltipProvider, TooltipScrollDismissArea } from "../ui/tooltip";
@@ -171,10 +175,56 @@ import {
 } from "./timelineViewport";
 import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
-import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
+import { useStableHandoffRuns, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
 import { useAtomValue } from "@effect/atom-react";
 import { serverEnvironment } from "../../state/server";
+
+interface TimelineRowsProjectionEntry {
+  readonly identity: string;
+  readonly locale: string;
+  readonly projection: ReturnType<typeof deriveMessagesTimelineRowsWithState>;
+}
+
+// Survives ChatView remounts so returning to a warmed thread returns its rows without rescanning.
+const timelineRowsProjections = new WeakMap<
+  MessagesTimelineRowsInput["timelineEntries"],
+  TimelineRowsProjectionEntry
+>();
+
+function createTimelineRowsProjector() {
+  let current: TimelineRowsProjectionEntry | undefined;
+  return (
+    identity: string,
+    locale: string,
+    input: MessagesTimelineRowsInput,
+    resolve: MessageResolver,
+  ) => {
+    if (current?.identity !== identity) {
+      const cached = timelineRowsProjections.get(input.timelineEntries);
+      current =
+        cached !== undefined && cached.identity === identity && cached.locale === locale
+          ? cached
+          : undefined;
+    }
+    const previous =
+      current?.identity === identity && current.locale === locale ? current.projection : null;
+    if (previous !== null && sameRowsInput(previous.input, input)) return previous.rows;
+    const projection = deriveMessagesTimelineRowsWithState(input, previous, resolve);
+    current = { identity, locale, projection };
+    if (input.timelineEntries.length > 0) {
+      timelineRowsProjections.set(input.timelineEntries, current);
+    }
+    return projection.rows;
+  };
+}
+
+function useTimelineRows(identity: string, input: MessagesTimelineRowsInput) {
+  const locale = useLocale();
+  const resolve = useMessages();
+  const [project] = useState(createTimelineRowsProjector);
+  return project(identity, locale, { ...input, locale }, resolve);
+}
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -769,7 +819,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   const pendingApprovalRequestIds = new Set(
     pendingApprovals.filter(isVisiblePendingApproval).map((approval) => approval.requestId),
   );
-  const rawRows = useIncrementalTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
+  const rawRows = useTimelineRows(`${listIdentityKey}\0${workspaceRoot ?? ""}`, {
     timelineEntries:
       composerApprovalId || composerRequestId
         ? timelineEntries.filter((entry) => {

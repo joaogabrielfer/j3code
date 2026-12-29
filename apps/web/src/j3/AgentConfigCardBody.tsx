@@ -31,6 +31,7 @@ import {
   FolderGit2Icon,
   GitBranchIcon,
   GitForkIcon,
+  Globe2,
   LayersIcon,
   PlayIcon,
   PlusIcon,
@@ -55,6 +56,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Switch } from "~/components/ui/switch";
 import { useClientSettings } from "~/hooks/useSettings";
+import { useBrowserDefaults } from "~/browser/browserDefaults";
 import { useComposerDraftStore } from "~/composerDraftStore";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -141,6 +143,8 @@ export function AgentConfigCardBody(props: {
   const effort = resolveEffort(policy);
   const dmDelivery: J3DmDeliveryMode = policy.dmDelivery ?? "wake";
   const muted = policy.muted === true;
+  const browserProfiles = useBrowserDefaults().profiles;
+  const boundBrowserProfileId = policy.browserProfileId ?? null;
 
   const [nav, setNav] = useState<{
     readonly view: AgentSubView;
@@ -221,6 +225,14 @@ export function AgentConfigCardBody(props: {
     savePolicy({
       ...policy,
       muted: nextMuted,
+    });
+  };
+
+  const setBrowserProfileId = (nextProfileId: string | null) => {
+    if (nextProfileId === boundBrowserProfileId) return;
+    savePolicy({
+      ...policy,
+      browserProfileId: nextProfileId,
     });
   };
 
@@ -1132,6 +1144,39 @@ export function AgentConfigCardBody(props: {
                 onCheckedChange={(checked) => setMuted(!checked)}
               />
             </label>
+            {browserProfiles.length > 0 ? (
+              <div
+                className={cn(
+                  "flex h-8 min-w-0 items-center justify-between gap-2 rounded-lg",
+                  THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  <Globe2 aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                  <span
+                    className={cn(
+                      "truncate text-inbox-title font-medium text-foreground/80",
+                      THREAD_DETAILS_PANEL_LABEL_CLASS,
+                    )}
+                  >
+                    Browser profile
+                  </span>
+                </span>
+                <select
+                  aria-label="Default browser profile"
+                  value={boundBrowserProfileId ?? ""}
+                  onChange={(event) => setBrowserProfileId(event.target.value || null)}
+                  className="h-6 max-w-32 cursor-pointer rounded-md border border-border/60 bg-background/80 px-1.5 text-2xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+                >
+                  <option value="">Default</option>
+                  {browserProfiles.map((profile) => (
+                    <option key={profile.id} value={profile.id}>
+                      {profile.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
           </div>
         </div>
 

@@ -2270,6 +2270,26 @@ function wordsOptions(
   return options;
 }
 
+const PREPROCESSED_REFS_CACHE_LIMIT = 500;
+const preprocessedRefsCache = new Map<string, string>();
+
+/** Keeps switching back to a chat off the regex preprocess before its HAST cache can hit. */
+function preprocessChatMarkdownRefs(text: string): string {
+  const cached = preprocessedRefsCache.get(text);
+  if (cached !== undefined) {
+    preprocessedRefsCache.delete(text);
+    preprocessedRefsCache.set(text, cached);
+    return cached;
+  }
+  const result = preprocessJ3MarkdownRefs(text);
+  if (preprocessedRefsCache.size >= PREPROCESSED_REFS_CACHE_LIMIT) {
+    const oldest = preprocessedRefsCache.keys().next().value;
+    if (oldest !== undefined) preprocessedRefsCache.delete(oldest);
+  }
+  preprocessedRefsCache.set(text, result);
+  return result;
+}
+
 const markdownRenderers = new WeakMap<
   WordsHastOptions,
   ReturnType<typeof createMarkdownRenderer>
@@ -2436,7 +2456,7 @@ function ChatMarkdown({
   renderInsights = false,
   ...props
 }: ChatMarkdownProps) {
-  const text = props.onTaskListChange ? rawText : preprocessJ3MarkdownRefs(rawText);
+  const text = props.onTaskListChange ? rawText : preprocessChatMarkdownRefs(rawText);
   const { isStreaming, streamingId } = props;
   // Merging the blocks at completion would clear the reader's selection and reset code wrapping.
   const [streamedId, setStreamedId] = useState(isStreaming ? streamingId : undefined);

@@ -5,10 +5,9 @@ import { useEffect, useRef } from "react";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadStateAtom } from "~/state/threads";
 
-const INTENT_DELAY_MS = 20;
 // ThreadRouteView keeps visited threads warm longer, so hover only needs a short grace period.
-const RELEASE_DELAY_MS = 2_000;
-const PREFETCH_LIMIT = 3;
+const RELEASE_DELAY_MS = 5_000;
+const PREFETCH_LIMIT = 8;
 
 interface PrefetchEntry {
   dispose: () => void;
@@ -92,8 +91,7 @@ export function useThreadIntentPrefetch(threadRef: ScopedThreadRef) {
   return {
     onPointerEnter: (event: React.PointerEvent) => {
       if (event.pointerType !== "mouse") return;
-      clearTimeout(timer.current);
-      timer.current = setTimeout(start, lease.current?.isActive() ? 0 : INTENT_DELAY_MS);
+      start();
     },
     onPointerLeave: () => {
       clearTimeout(timer.current);
