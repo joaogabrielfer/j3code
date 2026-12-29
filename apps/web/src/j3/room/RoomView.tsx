@@ -45,8 +45,10 @@ const ignore = () => undefined;
 export function RoomView(props: { readonly channelId: string }) {
   const { channelId } = props;
   const status = useJ3Workspace((state) => state.status);
-  const room = useJ3Workspace((state) =>
-    state.workspace.rooms.find((candidate) => candidate.channel.id === channelId),
+  const room = useJ3Workspace(
+    (state) =>
+      state.workspace.rooms.find((candidate) => candidate.channel.id === channelId) ??
+      state.workspace.subagentRooms?.find((candidate) => candidate.channel.id === channelId),
   );
   const environmentId = usePrimaryEnvironmentId();
   if (room === undefined || environmentId === null) {
@@ -223,12 +225,30 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               await messages.reload();
             }}
           />
-          <RoomComposer
-            key={channel.id}
-            environmentId={panelRef.environmentId}
-            room={room}
-            onSent={messages.reload}
-          />
+          {channel.kind === "subagent" && !channel.userJoined ? (
+            <div className="chat-composer-lane shrink-0 pb-4 sm:pb-5">
+              <div className="mx-auto flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-3 rounded-2xl border border-border/70 bg-card/70 px-4 py-3 text-sm">
+                <span className="text-muted-foreground">
+                  Watching this subagent room quietly. Join to send messages or ping members.
+                </span>
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    void runJ3("Could not join room", () => j3Api.joinChannelAsUser(channel.id))
+                  }
+                >
+                  Join room
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <RoomComposer
+              key={channel.id}
+              environmentId={panelRef.environmentId}
+              room={room}
+              onSent={messages.reload}
+            />
+          )}
         </div>
         {rightPanelPresence.present ? (
           <RoomPanel

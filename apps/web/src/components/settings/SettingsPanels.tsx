@@ -5,6 +5,7 @@ import { NotificationSettings } from "./NotificationSettings";
 import { SidebarNavigationSettings } from "./SidebarNavigationSettings";
 import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
 import { UserHandleSettingControl } from "../../j3/UserHandleSettingRow";
+import { AgentPermissionDefaultsSettings } from "../../j3/AgentPermissionsControls";
 import { useRightPanelStore } from "../../rightPanelStore";
 import {
   DEFAULT_RESIZE_IMAGE_ATTACHMENTS,
@@ -904,6 +905,14 @@ export function GeneralSettingsPanel() {
             />
           }
         />
+      </SettingsSection>
+
+      <SettingsSection
+        id="agent-permissions"
+        // oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass
+        title="Agent permissions"
+      >
+        <AgentPermissionDefaultsSettings />
       </SettingsSection>
 
       <SettingsSection id="sidebar" title={gt`Sidebar`}>

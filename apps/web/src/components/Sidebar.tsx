@@ -14,7 +14,6 @@ import { requestCustomSnooze } from "./customSnoozeDialogStore";
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
-import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import * as Schema from "effect/Schema";
 import * as DateTime from "effect/DateTime";
 import {
@@ -82,6 +81,7 @@ import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/th
 
 import { ChevronDownIcon, PlusIcon } from "~/classicIcons";
 import {
+  Fragment,
   memo,
   useEffect,
   useLayoutEffect,
@@ -529,6 +529,10 @@ function holdsOnlyRouteThread(
   return threads.length === 1 && threadShellKey(threads[0]!) === routeThreadKey;
 }
 
+const EMPTY_SUBAGENT_ROOMS: ReadonlyArray<
+  ReturnType<typeof useJ3Workspace.getState>["workspace"]["rooms"][number]
+> = [];
+
 const toggleSidebarSubagentParent = (threadKey: string) =>
   useJ3Ui.getState().toggleSubagentParent(threadKey);
 
@@ -826,21 +830,12 @@ function useSidebarThreads(input: {
   const isRouteThread = (thread: EnvironmentThreadShell) =>
     threadShellKey(thread) === routeRowThreadKey;
   const threadsByKey = new Map(threads.map((thread) => [threadShellKey(thread) as string, thread]));
-  // Agents' own chats join the tree while there is something to watch or answer in them.
+  // Agents' own chats (subagents/forks) stay in the tree even after completion so they never
+  // vanish; parents collapse them by default until expanded.
   const innerThreads =
     folderGroups === null
       ? EMPTY_THREADS
-      : threads.filter((thread) => {
-          if (!isInnerThread(thread) || thread.archivedAt !== null) return false;
-          const status = resolveThreadListRowStatus(thread);
-          return (
-            isThreadWorking(thread) ||
-            status === "approval" ||
-            status === "input" ||
-            status === "action" ||
-            threadShellKey(thread) === input.routeThreadKey
-          );
-        });
+      : threads.filter((thread) => isInnerThread(thread) && thread.archivedAt === null);
   /** Rows of a list, each inner chat under the listed thread it belongs to. */
   const treeOf = (listed: readonly EnvironmentThreadShell[]) => {
     const keys = new Set(listed.map(threadShellKey));
@@ -1411,6 +1406,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     draftBotId,
   ];
   const mutedThreadIds = getMutedThreadIds(useJ3Workspace((state) => state.workspace.policies));
+  const subagentRooms = useJ3Workspace(
+    (state) => state.workspace.subagentRooms ?? EMPTY_SUBAGENT_ROOMS,
+  );
+  const expandedSubagentParents = useJ3Ui((state) => state.expandedSubagentParents);
   const botHandles = useBotHandles();
   const rooms = useJ3Workspace((state) => state.workspace.rooms).toSorted((left, right) =>
     right.channel.updatedAt.localeCompare(left.channel.updatedAt),
@@ -4409,6 +4408,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         section === "active" || section === "pinned" || section === "working";
                       const outline = outlines.get(threadKey);
                       const isBot = botIds.includes(thread.id);
+                      const attachedSubagentRooms = subagentRooms.filter(
+                        (room) => room.channel.parentChannelId === `thread_${thread.id}`,
+                      );
+                      const totalChildCount = childCount + attachedSubagentRooms.length;
+                      const isExpanded =
+                        subagentsExpanded ||
+                        (attachedSubagentRooms.length > 0 &&
+                          expandedSubagentParents[threadKey] === true);
                       const rowVariant = outline
                         ? "outline"
                         : folderRow
@@ -4418,7 +4425,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           : isCard
                             ? "card"
                             : "slim";
-                      return (
+                      const rowNode = (
                         <MemoSortableThreadRow
                           key={threadKey}
                           sortableId={threadKey}
@@ -4432,10 +4439,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           }
                           thread={thread}
                           depth={depth}
-                          childCount={childCount}
-                          subagentsExpanded={subagentsExpanded}
+                          childCount={totalChildCount}
+                          subagentsExpanded={isExpanded}
                           onToggleSubagents={
-                            childCount > 0 ? toggleSidebarSubagentParent : undefined
+                            totalChildCount > 0 ? toggleSidebarSubagentParent : undefined
                           }
                           isMuted={mutedThreadIds.has(thread.id)}
                           botHandle={isBot ? (botHandles.get(thread.id) ?? undefined) : undefined}
@@ -4551,6 +4558,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           onAcknowledgeWoke={acknowledgeWoke}
                           onFileDropThreads={handleThreadFileDrop}
                         />
+                      );
+                      if (attachedSubagentRooms.length === 0 || !isExpanded) return rowNode;
+                      return (
+                        <Fragment key={threadKey}>
+                          {rowNode}
+                          <RoomRows
+                            rooms={attachedSubagentRooms}
+                            parentRow={threadKey}
+                            depth={depth + 1}
+                          />
+                        </Fragment>
                       );
                     };
                     const from =

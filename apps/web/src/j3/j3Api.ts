@@ -23,7 +23,9 @@ import {
   J3CreateInboxItemInput,
   J3CreateQueueTaskInput,
   J3CreateScratchInput,
+  J3DefaultAgentConfig,
   J3DelegationPolicy,
+  J3AgentPermissions,
   J3DmBufferMessage,
   J3DistillChannelInput,
   J3EnqueueUsageResetInput,
@@ -136,6 +138,28 @@ export const j3Api = {
       method: "PATCH",
       body: JSON.stringify({ handle }),
     });
+  },
+
+  async getDefaultAgentConfig(): Promise<J3DefaultAgentConfig> {
+    return j3Fetch<J3DefaultAgentConfig>("/api/j3/defaults/permissions");
+  },
+
+  async setDefaultAgentConfig(input: {
+    readonly permissions?: J3AgentPermissions;
+    readonly delegation?: J3DelegationPolicy;
+  }): Promise<J3DefaultAgentConfig> {
+    return j3Fetch<J3DefaultAgentConfig>("/api/j3/defaults/permissions", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async joinChannelAsUser(channelId: string): Promise<J3Channel> {
+    const data = await j3Fetch<{ readonly channel: J3Channel }>(
+      `/api/j3/channels/${encodeURIComponent(channelId)}/join`,
+      { method: "POST" },
+    );
+    return data.channel;
   },
 
   async markRoomRead(channelId: string): Promise<void> {

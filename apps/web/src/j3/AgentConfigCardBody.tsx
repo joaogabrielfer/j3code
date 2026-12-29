@@ -1,7 +1,9 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
 import {
+  DEFAULT_J3_AGENT_PERMISSIONS,
   DEFAULT_J3_DELEGATION_POLICY,
   type EnvironmentId,
+  type J3AgentPermissions,
   type J3DelegationPolicy,
   type J3DmDeliveryMode,
   type J3IsolationDefault,
@@ -10,6 +12,7 @@ import {
   type J3SwarmEffort,
   type ScheduledTask,
   type ThreadId,
+  resolveJ3AgentPermissions,
 } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useAtomValue } from "@effect/atom-react";
@@ -56,11 +59,16 @@ import { useEnvironmentQuery } from "~/state/query";
 import { serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { j3Api } from "./j3Api";
+import {
+  AgentPermissionsMatrix,
+  permissionSummaryLabel,
+  permissionsEqual,
+} from "./AgentPermissionsControls";
 import { memoryTreeOf, parsePolicy, runJ3, threadChannelId, useJ3Workspace } from "./j3Store";
 import { SharedMediaSubmenu, SharedMediaSummaryRows } from "./SharedMediaSection";
 import { useJ3Query } from "./useJ3Query";
 
-type AgentSubView = "root" | "swarm" | "models" | "instructions" | "media";
+type AgentSubView = "root" | "permissions" | "swarm" | "models" | "instructions" | "media";
 
 const EFFORT_PRESETS: ReadonlyArray<{
   readonly id: J3SwarmEffort;
@@ -104,7 +112,21 @@ export function AgentConfigCardBody(props: {
   const rawPolicy = useJ3Workspace(
     (state) => state.workspace.policies.find((entry) => entry.threadId === threadId)?.policyJson,
   );
-  const policy = parsePolicy(rawPolicy) ?? DEFAULT_J3_DELEGATION_POLICY;
+  const globalDefaultPermissions = useJ3Workspace(
+    (state) => state.workspace.defaultPermissions ?? DEFAULT_J3_AGENT_PERMISSIONS,
+  );
+  const globalDefaultDelegation = useJ3Workspace(
+    (state) => state.workspace.defaultDelegationPolicy ?? DEFAULT_J3_DELEGATION_POLICY,
+  );
+  const parsedOverride = parsePolicy(rawPolicy);
+  const policy: J3DelegationPolicy = parsedOverride
+    ? { ...globalDefaultDelegation, ...parsedOverride }
+    : globalDefaultDelegation;
+  const permissions: J3AgentPermissions = resolveJ3AgentPermissions(
+    parsedOverride ?? policy,
+    globalDefaultPermissions,
+  );
+  const permissionsDifferFromDefault = !permissionsEqual(permissions, globalDefaultPermissions);
   const effort = resolveEffort(policy);
   const dmDelivery: J3DmDeliveryMode = policy.dmDelivery ?? "wake";
   const muted = policy.muted === true;
@@ -181,6 +203,27 @@ export function AgentConfigCardBody(props: {
     savePolicy({
       ...policy,
       muted: nextMuted,
+    });
+  };
+
+  const savePermissions = (nextPermissions: J3AgentPermissions) => {
+    savePolicy({
+      ...policy,
+      permissions: nextPermissions,
+      mode:
+        nextPermissions.spawnSubagents === "deny"
+          ? "off"
+          : nextPermissions.spawnSubagents === "ask"
+            ? "ask"
+            : nextPermissions.siblingThreads === "deny"
+              ? "subchats"
+              : "subchats_and_siblings",
+      siblingPolicy:
+        nextPermissions.siblingThreads === "deny"
+          ? "off"
+          : nextPermissions.siblingThreads === "allow"
+            ? "auto"
+            : "propose",
     });
   };
 
@@ -275,6 +318,53 @@ export function AgentConfigCardBody(props: {
         panelRef={threadRef}
         onBack={() => go("root", "back")}
       />
+    );
+  }
+
+  if (nav.view === "permissions") {
+    return (
+      <div className="flex flex-col" data-details-stack data-j3-drill={nav.dir ?? "forward"}>
+        <section data-workspace-tray className="flex flex-col">
+          <div data-workspace-rows>
+            <div data-thread-details-block>
+              <div className="flex items-center justify-between gap-1">
+                <button
+                  type="button"
+                  onClick={() => go("root", "back")}
+                  className={cn(
+                    THREAD_DETAILS_PANEL_ROW_CLASS,
+                    "flex flex-1 cursor-pointer items-center gap-2 outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                  )}
+                >
+                  <ArrowLeftIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                  <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Permissions</span>
+                </button>
+                {permissionsDifferFromDefault ? (
+                  <button
+                    type="button"
+                    onClick={() => savePermissions(globalDefaultPermissions)}
+                    className={cn(
+                      "me-1 inline-flex shrink-0 cursor-pointer items-center outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+                      THREAD_DETAILS_PANEL_META_ACTION_CLASS,
+                    )}
+                  >
+                    Use defaults
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+          <div data-workspace-rows>
+            <div data-thread-details-block className="py-1">
+              <AgentPermissionsMatrix
+                compact
+                permissions={permissions}
+                onChange={savePermissions}
+              />
+            </div>
+          </div>
+        </section>
+      </div>
     );
   }
 
@@ -679,9 +769,28 @@ export function AgentConfigCardBody(props: {
           </div>
         </div>
 
-        {/* Tray 2: Delegation, DM delivery & Notifications */}
+        {/* Tray 2: Permissions, Delegation, DM delivery & Notifications */}
         <div data-workspace-rows>
           <div data-thread-details-block>
+            <button
+              type="button"
+              onClick={() => go("permissions", "forward")}
+              className={cn(
+                THREAD_DETAILS_PANEL_ROW_CLASS,
+                "flex cursor-pointer items-center justify-between outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring",
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <ShieldCheckIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                <span className={cn("truncate", THREAD_DETAILS_PANEL_LABEL_CLASS)}>
+                  Permissions
+                </span>
+              </span>
+              <span className="ms-auto flex shrink-0 items-center gap-1 text-xs font-normal text-muted-foreground">
+                <span>{permissionSummaryLabel(permissions)}</span>
+                <ChevronRightIcon aria-hidden className={THREAD_DETAILS_PANEL_CHEVRON_CLASS} />
+              </span>
+            </button>
             <button
               type="button"
               onClick={() => go("swarm", "forward")}
