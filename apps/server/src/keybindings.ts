@@ -134,6 +134,12 @@ const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
     rule: defaultKeybinding("usage.period.quarter", "mod+alt+4"),
     replaceAlongsideWith: defaultKeybinding("usage.period.quarter", "mod+shift+4"),
   },
+  {
+    id: "commandPalette.toggle:mod+p",
+    alongside: { key: "mod+p", command: "filePicker.toggle", when: "!terminalFocus" },
+    rule: defaultKeybinding("commandPalette.toggle", "mod+p"),
+    replaceAlongsideWith: defaultKeybinding("filePicker.toggle", "mod+alt+p"),
+  },
 ];
 
 function keybindingShortcutContext(rule: KeybindingRule): string | null {
@@ -551,15 +557,16 @@ const make = Effect.gen(function* () {
         }
         missingDefaults.push(defaultRule);
       }
-      for (const { alongside, rule } of pendingLateDefaults) {
-        if (
-          customConfig.some((entry) => isSameKeybindingRule(entry, alongside)) &&
-          !customConfig.some(
-            (entry) =>
-              hasSameShortcutContext(entry, rule) ||
-              isSameKeybindingRule(entry, { ...rule, when: "false" }),
-          )
-        ) {
+      for (const late of pendingLateDefaults) {
+        const { alongside, rule } = late;
+        const hasAlongside = customConfig.some((entry) => isSameKeybindingRule(entry, alongside));
+        const hasRule = customConfig.some(
+          (entry) =>
+            !(late.replaceAlongsideWith && isSameKeybindingRule(entry, alongside)) &&
+            (hasSameShortcutContext(entry, rule) ||
+              isSameKeybindingRule(entry, { ...rule, when: "false" })),
+        );
+        if (hasAlongside && !hasRule) {
           missingDefaults.push(rule);
         }
       }

@@ -5,6 +5,11 @@ import {
   J3BoardNodeKind,
   J3DmBufferMessage,
   J3EntityLink,
+  J3Graph,
+  J3GraphEdge,
+  J3GraphKind,
+  J3GraphNode,
+  J3GraphRun,
   J3OptMemEntry,
   J3OptMemNode,
   J3QueueTask,
@@ -20,6 +25,7 @@ import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as AgentRegistryService from "../../../j3/AgentRegistryService.ts";
 import * as ArtifactService from "../../../j3/ArtifactService.ts";
 import * as ChannelOrchestratorService from "../../../j3/ChannelOrchestratorService.ts";
+import * as GraphService from "../../../j3/GraphService.ts";
 import * as InboxActivityService from "../../../j3/InboxActivityService.ts";
 import * as OptMemService from "../../../j3/OptMemService.ts";
 import * as QueueService from "../../../j3/QueueService.ts";
@@ -40,6 +46,7 @@ const shared = {
     AgentRegistryService.AgentRegistryService,
     ArtifactService.ArtifactService,
     ChannelOrchestratorService.ChannelOrchestratorService,
+    GraphService.GraphService,
     InboxActivityService.InboxActivityService,
     OptMemService.OptMemService,
     QueueService.QueueService,
@@ -163,7 +170,12 @@ const BoardView = Schema.Struct({
     }),
   ),
   edges: Schema.Array(
-    Schema.Struct({ from: Schema.String, to: Schema.String, label: Schema.NullOr(Schema.String) }),
+    Schema.Struct({
+      id: Schema.String,
+      from: Schema.String,
+      to: Schema.String,
+      label: Schema.NullOr(Schema.String),
+    }),
   ),
 });
 const BoardRead = reading(
@@ -181,18 +193,37 @@ const nodeFields = {
   status: Schema.optionalKey(TrimmedNonEmptyString),
   ref: Schema.optionalKey(TrimmedNonEmptyString),
 };
+const BoardAction = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("pin"),
+    nodeId: TrimmedNonEmptyString,
+    x: Schema.NullOr(Schema.Number),
+    y: Schema.NullOr(Schema.Number),
+  }),
+  Schema.Struct({
+    action: Schema.Literal("disconnect"),
+    edgeId: TrimmedNonEmptyString,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("update_edge"),
+    edgeId: TrimmedNonEmptyString,
+    label: Schema.NullOr(Schema.String),
+  }),
+]);
 const BoardEdit = writing(
   "Edit the board",
   Tool.make("board_edit", {
     ...shared,
     description:
-      "Change the chat's idea board in one call. Describe nodes and connections; positions are laid out for you. `group`, `from` and `to` take a node id, or the `key` of a node added in this call.",
+      "Change the chat's idea board in one call. Describe nodes and connections; positions are laid out for you unless you pin nodes with `x`/`y` on `add` or the `pin` action. Use `update_edge` to set or clear an edge label and `disconnect` to remove an edge. `group`, `from` and `to` take a node id, or the `key` of a node added in this call; edge ids come from `board_read`.",
     parameters: Schema.Struct({
       add: Schema.optionalKey(
         Schema.Array(
           Schema.Struct({
             key: Schema.optionalKey(TrimmedNonEmptyString),
             label: TrimmedNonEmptyString,
+            x: Schema.optionalKey(Schema.Number),
+            y: Schema.optionalKey(Schema.Number),
             ...nodeFields,
           }),
         ),
@@ -215,10 +246,60 @@ const BoardEdit = writing(
           }),
         ),
       ),
+      actions: Schema.optionalKey(Schema.Array(BoardAction)),
       remove: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
       room,
     }),
     success: BoardView,
+  }),
+  true,
+);
+
+const GraphList = reading(
+  "List graphs and routines",
+  Tool.make("graph_list", {
+    ...shared,
+    description:
+      "List programmatic graphs and routines stored on this server, newest first. Optionally filter by `agentId` or `projectId`.",
+    parameters: Schema.Struct({
+      agentId: Schema.optionalKey(TrimmedNonEmptyString),
+      projectId: Schema.optionalKey(TrimmedNonEmptyString),
+    }),
+    success: Schema.Struct({ graphs: Schema.Array(J3Graph) }),
+  }),
+);
+const GraphCreate = writing(
+  "Create or update a graph",
+  Tool.make("graph_create", {
+    ...shared,
+    description:
+      "Create a programmatic graph or routine from `name`, `nodes` and `edges`, or update an existing one by passing its `id` with the fields to change. Nodes have `id`, `kind`, `label`, `config`; edges have `id`, `from`, `to`.",
+    parameters: Schema.Struct({
+      id: Schema.optionalKey(TrimmedNonEmptyString),
+      name: Schema.optionalKey(TrimmedNonEmptyString),
+      description: Schema.optionalKey(Schema.String),
+      enabled: Schema.optionalKey(Schema.Boolean),
+      kind: Schema.optionalKey(J3GraphKind),
+      agentId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+      projectId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+      nodes: Schema.optionalKey(Schema.Array(J3GraphNode)),
+      edges: Schema.optionalKey(Schema.Array(J3GraphEdge)),
+    }),
+    success: J3Graph,
+  }),
+);
+const GraphRun = writing(
+  "Run a graph or routine",
+  Tool.make("graph_run", {
+    ...shared,
+    description:
+      "Run a saved graph or routine by id with optional `triggerKind` and `input` context. Returns the run with per-node states and outputs.",
+    parameters: Schema.Struct({
+      graphId: TrimmedNonEmptyString,
+      triggerKind: Schema.optionalKey(TrimmedNonEmptyString),
+      input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+    }),
+    success: J3GraphRun,
   }),
   true,
 );
@@ -658,6 +739,9 @@ export const J3Toolkit = Toolkit.make(
   ArtifactExport,
   BoardRead,
   BoardEdit,
+  GraphList,
+  GraphCreate,
+  GraphRun,
   QueueList,
   QueueAdd,
   QueueClaim,

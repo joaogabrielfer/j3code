@@ -98,6 +98,37 @@ describe("SemanticBoardService", () => {
     );
   });
 
+  it("updates edge labels and rejects missing edges", async () => {
+    await runWithLayer(
+      Effect.gen(function* () {
+        const boards = yield* SemanticBoardService;
+
+        const a = yield* boards.addNode({ boardId: "edge-labels", label: "A" });
+        const b = yield* boards.addNode({ boardId: "edge-labels", label: "B" });
+        const edge = yield* boards.connect({
+          boardId: "edge-labels",
+          fromNodeId: a.id,
+          toNodeId: b.id,
+          label: "depends on",
+        });
+
+        const renamed = yield* boards.updateEdge({ id: edge.id, label: "informs" });
+        expect(renamed.id).toBe(edge.id);
+        expect(renamed.label).toBe("informs");
+        const renamedLayout = yield* boards.compileLayout("edge-labels");
+        expect(renamedLayout.edges.find((entry) => entry.id === edge.id)?.label).toBe("informs");
+
+        const cleared = yield* boards.updateEdge({ id: edge.id, label: null });
+        expect(cleared.label).toBeNull();
+        const clearedLayout = yield* boards.compileLayout("edge-labels");
+        expect(clearedLayout.edges.find((entry) => entry.id === edge.id)?.label).toBeNull();
+
+        const missing = yield* Effect.flip(boards.updateEdge({ id: "edge_missing", label: "x" }));
+        expect(missing._tag).toBe("J3OperationError");
+      }),
+    );
+  });
+
   it("removes incident edges when a node is removed", async () => {
     await runWithLayer(
       Effect.gen(function* () {
@@ -178,6 +209,68 @@ describe("SemanticBoardService", () => {
             expect(overlap).toBe(false);
           }
         }
+      }),
+    );
+  });
+
+  it("frames unpinned group nodes around their members and keeps pinned groups in place", async () => {
+    await runWithLayer(
+      Effect.gen(function* () {
+        const boards = yield* SemanticBoardService;
+
+        const group = yield* boards.addNode({
+          boardId: "group-frame",
+          label: "Group",
+          kind: "group",
+        });
+        const first = yield* boards.addNode({
+          boardId: "group-frame",
+          label: "First",
+          parentGroupId: group.id,
+        });
+        const second = yield* boards.addNode({
+          boardId: "group-frame",
+          label: "Second",
+          parentGroupId: group.id,
+        });
+
+        const layout = yield* boards.compileLayout("group-frame");
+        const groupLayout = layout.nodes.find((entry) => entry.node.id === group.id);
+        const memberLayouts = layout.nodes.filter(
+          (entry) => entry.node.id === first.id || entry.node.id === second.id,
+        );
+        expect(groupLayout).toBeDefined();
+        expect(memberLayouts).toHaveLength(2);
+        if (!groupLayout) return;
+
+        const minX = Math.min(...memberLayouts.map((entry) => entry.x));
+        const minY = Math.min(...memberLayouts.map((entry) => entry.y));
+        const maxX = Math.max(...memberLayouts.map((entry) => entry.x + entry.width));
+        const maxY = Math.max(...memberLayouts.map((entry) => entry.y + entry.height));
+        expect(groupLayout.x).toBe(minX - 24);
+        expect(groupLayout.y).toBe(minY - 40);
+        expect(groupLayout.width).toBe(maxX - minX + 48);
+        expect(groupLayout.height).toBe(maxY - minY + 64);
+        expect(groupLayout.isPinned).toBe(false);
+        for (const member of memberLayouts) {
+          expect(member.x).toBeGreaterThanOrEqual(groupLayout.x + 24);
+          expect(member.y).toBeGreaterThanOrEqual(groupLayout.y + 40);
+          expect(member.x + member.width).toBeLessThanOrEqual(
+            groupLayout.x + groupLayout.width - 24,
+          );
+          expect(member.y + member.height).toBeLessThanOrEqual(
+            groupLayout.y + groupLayout.height - 24,
+          );
+        }
+
+        yield* boards.pinNodePosition({ id: group.id, x: 500, y: 600 });
+        const pinned = yield* boards.compileLayout("group-frame");
+        const pinnedGroup = pinned.nodes.find((entry) => entry.node.id === group.id);
+        expect(pinnedGroup?.isPinned).toBe(true);
+        expect(pinnedGroup?.x).toBe(500);
+        expect(pinnedGroup?.y).toBe(600);
+        expect(pinnedGroup?.width).toBe(208);
+        expect(pinnedGroup?.height).toBe(56);
       }),
     );
   });

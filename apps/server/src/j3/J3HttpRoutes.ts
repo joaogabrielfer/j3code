@@ -1330,6 +1330,22 @@ export const routesLayer = Layer.unwrap(
         ),
       ),
       HttpRouter.add(
+        "PATCH",
+        "/api/j3/boards/edges/:edgeId",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const edgeId = yield* pathSegment("/api/j3/boards/edges/");
+            const raw = yield* readBodyWithPathId(edgeId, ["edgeId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(
+              Schema.Struct({ label: Schema.NullOr(Schema.String) }),
+            )(raw);
+            const edge = yield* boards.updateEdge({ id: edgeId, label: input.label });
+            return jsonResponse({ edge });
+          }),
+        ),
+      ),
+      HttpRouter.add(
         "DELETE",
         "/api/j3/boards/edges/:edgeId",
         handleRoute(

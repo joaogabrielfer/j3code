@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import { AgentRegistryService, normalizeAgentHandle } from "../../../j3/AgentRegistryService.ts";
 import { ArtifactService, artifactRefUri } from "../../../j3/ArtifactService.ts";
 import { ChannelOrchestratorService } from "../../../j3/ChannelOrchestratorService.ts";
+import { GraphService } from "../../../j3/GraphService.ts";
 import { InboxActivityService } from "../../../j3/InboxActivityService.ts";
 import { OptMemService } from "../../../j3/OptMemService.ts";
 import { QueueService } from "../../../j3/QueueService.ts";
@@ -223,7 +224,12 @@ const boardView = ({ nodes, edges }: J3BoardCompiledLayout) => ({
     status: node.status,
     ref: node.refUri,
   })),
-  edges: edges.map((edge) => ({ from: edge.fromNodeId, to: edge.toNodeId, label: edge.label })),
+  edges: edges.map((edge) => ({
+    id: edge.id,
+    from: edge.fromNodeId,
+    to: edge.toNodeId,
+    label: edge.label,
+  })),
 });
 
 const slugOf = (ref: string) => ref.replace(/^(art|adr):/, "");
@@ -291,13 +297,13 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       return boardView(yield* (yield* SemanticBoardService).compileLayout(boardId));
     }).pipe(failing),
   ),
-  board_edit: McpToolAccess.actsAsCaller(({ add, update, connect, remove, room }) =>
+  board_edit: McpToolAccess.actsAsCaller(({ add, update, connect, actions, remove, room }) =>
     Effect.gen(function* () {
       const { boardId } = yield* place(room);
       const boards = yield* SemanticBoardService;
-      const existing = new Set(
-        (yield* boards.compileLayout(boardId)).nodes.map(({ node }) => node.id),
-      );
+      const layout = yield* boards.compileLayout(boardId);
+      const existing = new Set(layout.nodes.map(({ node }) => node.id));
+      const existingEdges = new Set(layout.edges.map((edge) => edge.id));
       const keys = new Map<string, string>();
       const known = new Set([...existing, ...(add ?? []).flatMap(({ key }) => key ?? [])]);
       const named = [
@@ -310,13 +316,21 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
         ...[...(update ?? []).map(({ id }) => id), ...(remove ?? [])].filter(
           (id) => !existing.has(id),
         ),
+        ...(actions ?? []).flatMap((action) => {
+          if (action.action === "pin") {
+            return known.has(action.nodeId) ? [] : [action.nodeId];
+          }
+          return existingEdges.has(action.edgeId) ? [] : [action.edgeId];
+        }),
       ];
       if (unknown.length > 0) {
-        return yield* invalid(`Not on this board: ${unknown.join(", ")}. Nothing was changed.`);
+        return yield* invalid(
+          `Not on this board: ${[...new Set(unknown)].join(", ")}. Nothing was changed.`,
+        );
       }
       const idOf = (id: string) => keys.get(id) ?? id;
       const added: Array<{ readonly id: string; readonly group: string }> = [];
-      for (const { key, label, kind, group, status, ref } of add ?? []) {
+      for (const { key, label, kind, group, status, ref, x, y } of add ?? []) {
         const node = yield* boards.addNode({
           boardId,
           label,
@@ -324,6 +338,9 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
           ...(status === undefined ? {} : { status }),
           ...(ref === undefined ? {} : { refUri: ref }),
         });
+        if (x !== undefined && y !== undefined) {
+          yield* boards.pinNodePosition({ id: node.id, x, y });
+        }
         if (key !== undefined) keys.set(key, node.id);
         if (group !== undefined) added.push({ id: node.id, group });
       }
@@ -349,8 +366,74 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
           ...(label === undefined ? {} : { label }),
         });
       }
+      for (const action of actions ?? []) {
+        if (action.action === "pin") {
+          yield* boards.pinNodePosition({
+            id: idOf(action.nodeId),
+            x: action.x,
+            y: action.y,
+          });
+        } else if (action.action === "disconnect") {
+          yield* boards.disconnect(action.edgeId);
+        } else {
+          yield* boards.updateEdge({ id: action.edgeId, label: action.label });
+        }
+      }
       for (const id of remove ?? []) yield* boards.removeNode(id);
       return boardView(yield* boards.compileLayout(boardId));
+    }).pipe(failing),
+  ),
+  graph_list: McpToolAccess.readsAsCaller(({ agentId, projectId }) =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      return {
+        graphs: yield* graphs.listGraphs({
+          ...(agentId === undefined ? {} : { agentId }),
+          ...(projectId === undefined ? {} : { projectId }),
+        }),
+      };
+    }).pipe(failing),
+  ),
+  graph_create: McpToolAccess.actsAsCaller(
+    ({ id, name, description, enabled, kind, agentId, projectId, nodes, edges }) =>
+      Effect.gen(function* () {
+        const graphs = yield* GraphService;
+        if (id !== undefined) {
+          return yield* graphs.updateGraph(id, {
+            ...(name === undefined ? {} : { name }),
+            ...(description === undefined ? {} : { description }),
+            ...(enabled === undefined ? {} : { enabled }),
+            ...(kind === undefined ? {} : { kind }),
+            ...(agentId === undefined ? {} : { agentId }),
+            ...(projectId === undefined ? {} : { projectId }),
+            ...(nodes === undefined ? {} : { nodes }),
+            ...(edges === undefined ? {} : { edges }),
+          });
+        }
+        if (name === undefined || nodes === undefined || edges === undefined) {
+          return yield* invalid(
+            "Pass `name`, `nodes`, and `edges` to create a graph, or `id` to update an existing graph.",
+          );
+        }
+        return yield* graphs.createGraph({
+          name,
+          nodes,
+          edges,
+          ...(description === undefined ? {} : { description }),
+          ...(enabled === undefined ? {} : { enabled }),
+          ...(kind === undefined ? {} : { kind }),
+          ...(agentId === undefined ? {} : { agentId }),
+          ...(projectId === undefined ? {} : { projectId }),
+        });
+      }).pipe(failing),
+  ),
+  graph_run: McpToolAccess.actsAsCaller(({ graphId, triggerKind, input }) =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      return yield* graphs.runGraph(graphId, {
+        ...(triggerKind === undefined ? {} : { triggerKind }),
+        ...(input === undefined ? {} : { input }),
+      });
     }).pipe(failing),
   ),
   queue_list: McpToolAccess.readsAsCaller(({ status, room }) =>

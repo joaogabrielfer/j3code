@@ -27,6 +27,8 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { ArtifactService } from "./ArtifactService.ts";
 import { ChannelOrchestratorService } from "./ChannelOrchestratorService.ts";
 import { InboxActivityService } from "./InboxActivityService.ts";
+import { OptMemService } from "./OptMemService.ts";
+import { QueueService } from "./QueueService.ts";
 import { J3Database } from "./persistence/J3Database.ts";
 
 export type J3GraphPatch = Omit<J3UpdateGraphInput, "id">;
@@ -350,8 +352,34 @@ const compareValues = (left: unknown, right: unknown): number => {
   return String(left).localeCompare(String(right));
 };
 
+const isTruthyValue = (value: unknown): boolean => {
+  if (value === null || value === undefined || value === false) return false;
+  if (typeof value === "number") return value !== 0 && !Number.isNaN(value);
+  if (typeof value === "string") {
+    const lowered = value.trim().toLowerCase();
+    return (
+      lowered.length > 0 &&
+      lowered !== "false" &&
+      lowered !== "0" &&
+      lowered !== "null" &&
+      lowered !== "undefined"
+    );
+  }
+  if (Array.isArray(value)) return value.length > 0;
+  return true;
+};
+
+const containsValue = (left: unknown, right: unknown): boolean => {
+  if (typeof left === "string") return left.includes(String(right));
+  if (Array.isArray(left)) return left.some((candidate) => valuesEqual(candidate, right));
+  if (isPlainRecord(left)) return Object.prototype.hasOwnProperty.call(left, String(right));
+  return false;
+};
+
 const PREDICATE_PATTERN =
-  /^\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*(===|!==|==|!=|>=|<=|>|<|\bin\b)\s*(.+?)\s*$/;
+  /^\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*(===|!==|==|!=|>=|<=|>|<|\bcontains\b|\bin\b)\s*(.+?)\s*$/;
+const UNARY_FUNCTION_PATTERN = /^\s*(truthy|falsy)\s*\(\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s*\)\s*$/;
+const UNARY_INFIX_PATTERN = /^\s*([A-Za-z_$][A-Za-z0-9_$.]*)\s+(truthy|falsy)\s*$/;
 
 const evaluatePredicate = (expression: string, context: Record<string, unknown>): boolean => {
   const trimmed = expression.trim();
@@ -364,9 +392,21 @@ const evaluatePredicate = (expression: string, context: Record<string, unknown>)
   if (andParts.length > 1) {
     return andParts.every((part) => evaluatePredicate(part, context));
   }
+  const unaryFunctionMatch = UNARY_FUNCTION_PATTERN.exec(trimmed);
+  if (unaryFunctionMatch) {
+    const [, kind = "truthy", path = ""] = unaryFunctionMatch;
+    const truthy = isTruthyValue(resolveGateVariable(path, context));
+    return kind === "truthy" ? truthy : !truthy;
+  }
+  const unaryInfixMatch = UNARY_INFIX_PATTERN.exec(trimmed);
+  if (unaryInfixMatch) {
+    const [, path = "", kind = "truthy"] = unaryInfixMatch;
+    const truthy = isTruthyValue(resolveGateVariable(path, context));
+    return kind === "truthy" ? truthy : !truthy;
+  }
   const match = PREDICATE_PATTERN.exec(trimmed);
   if (!match) {
-    throw new J3OperationError({ message: `Invalid gate expression: ${expression}` });
+    throw new J3OperationError({ message: `Invalid predicate expression: ${expression}` });
   }
   const [, leftRaw = "", opRaw = "", rightRaw = ""] = match;
   const left = resolveGateVariable(leftRaw, context);
@@ -375,6 +415,9 @@ const evaluatePredicate = (expression: string, context: Record<string, unknown>)
     return parseListLiteral(rightRaw).some((candidate) => valuesEqual(left, candidate));
   }
   const right = parseScalarLiteral(rightRaw);
+  if (op === "contains") {
+    return containsValue(left, right);
+  }
   switch (op) {
     case "==":
       return valuesEqual(left, right);
@@ -393,11 +436,18 @@ const evaluatePredicate = (expression: string, context: Record<string, unknown>)
   }
 };
 
+const readPredicateExpression = (config: Record<string, unknown>): string => {
+  if (typeof config.expr === "string") return config.expr;
+  if (typeof config.predicate === "string") return config.predicate;
+  if (typeof config.expression === "string") return config.expression;
+  return "";
+};
+
 const evaluateGateNode = (
   node: J3GraphNode,
   context: Record<string, unknown>,
 ): { readonly matched: boolean; readonly selectedBranches: ReadonlyArray<string> } => {
-  const expression = typeof node.config.expression === "string" ? node.config.expression : "";
+  const expression = readPredicateExpression(node.config);
   const matched = evaluatePredicate(expression, context);
   const selected = new Set<string>();
   selected.add(matched ? "true" : "false");
@@ -408,6 +458,99 @@ const evaluateGateNode = (
     }
   }
   return { matched, selectedBranches: [...selected] };
+};
+
+const evaluateConditionNode = (
+  node: J3GraphNode,
+  context: Record<string, unknown>,
+): Record<string, unknown> => {
+  const expression = readPredicateExpression(node.config);
+  const branches = isPlainRecord(node.config.branches)
+    ? node.config.branches
+    : isPlainRecord(node.config.cases)
+      ? node.config.cases
+      : null;
+  const matchedBranches: string[] = [];
+  if (branches) {
+    for (const [branchName, branchExpression] of Object.entries(branches)) {
+      if (typeof branchExpression !== "string") continue;
+      if (evaluatePredicate(branchExpression, context)) matchedBranches.push(branchName);
+    }
+  }
+  const hasExpression = expression.trim().length > 0;
+  const passed = hasExpression
+    ? evaluatePredicate(expression, context)
+    : matchedBranches.length > 0;
+  const output: Record<string, unknown> = {
+    passed,
+    branch: passed ? "true" : "false",
+  };
+  if (branches) {
+    output.selectedBranches = [...new Set([passed ? "true" : "false", ...matchedBranches])];
+  }
+  return output;
+};
+
+const tryParseStructuredJson = (stdout: string): unknown => {
+  const trimmed = stdout.trim();
+  if (
+    trimmed.length === 0 ||
+    !(
+      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+      (trimmed.startsWith("[") && trimmed.endsWith("]"))
+    )
+  ) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(trimmed) as unknown;
+  } catch {
+    return undefined;
+  }
+};
+
+const stringConfigValue = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+
+const parseBrowserProfileIdFromPolicy = (raw: string): string | undefined => {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return isPlainRecord(parsed) ? stringConfigValue(parsed.browserProfileId) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+const interpolateTemplates = (value: unknown, context: Record<string, unknown>): unknown => {
+  if (typeof value === "string") return renderTemplate(value, context);
+  if (Array.isArray(value)) return value.map((item) => interpolateTemplates(item, context));
+  if (isPlainRecord(value)) {
+    const next: Record<string, unknown> = {};
+    for (const [key, nested] of Object.entries(value)) {
+      next[key] = interpolateTemplates(nested, context);
+    }
+    return next;
+  }
+  return value;
+};
+
+const buildStructuredOutputFooter = (node: J3GraphNode): string => {
+  if (node.outputType !== "json" && node.outputSchema === undefined) return "";
+  const entries = node.outputSchema ? Object.entries(node.outputSchema) : [];
+  if (entries.length === 0) {
+    return "\n\nStructured output required: end your reply with a valid fenced ```json code block.";
+  }
+  const lines = entries
+    .map(([key, type]) => `  ${JSON.stringify(key)}: ${JSON.stringify(type)}`)
+    .join(",\n");
+  return [
+    "\n\nStructured output required: end your reply with a fenced ```json code block matching these keys:",
+    "```json",
+    "{",
+    lines,
+    "}",
+    "```",
+  ].join("\n");
 };
 
 const applyOutputToContext = (
@@ -760,6 +903,28 @@ export const layer = Layer.effect(
         WHERE id = ${run.id}
       `.pipe(Effect.mapError(toOpError("Failed to save graph run")));
 
+    const resolveBrowserProfileId = Effect.fn("GraphService.resolveBrowserProfileId")(function* (
+      graph: J3Graph,
+      config: Record<string, unknown>,
+    ) {
+      const direct =
+        stringConfigValue(config.profileId) ?? stringConfigValue(config.browserProfileId);
+      if (direct) return direct;
+      if (graph.agentId) {
+        const rows = yield* sql<{ readonly policy: string | null }>`
+          SELECT delegation_policy_json AS policy FROM j3_channels
+          WHERE t3_thread_id = ${graph.agentId} AND delegation_policy_json IS NOT NULL
+          LIMIT 1
+        `.pipe(Effect.mapError(toOpError("Failed to resolve browser profile")));
+        const raw = rows[0]?.policy;
+        if (raw) {
+          const fromPolicy = parseBrowserProfileIdFromPolicy(raw);
+          if (fromPolicy) return fromPolicy;
+        }
+      }
+      return "default";
+    });
+
     const executeNode = (
       graph: J3Graph,
       runId: string,
@@ -805,7 +970,14 @@ export const layer = Layer.effect(
                   catch: toOpError(`Shell node ${node.id} produced invalid JSON stdout`),
                 });
               }
-              return Effect.succeed({ stdout, stderr });
+              const parsedJson = tryParseStructuredJson(stdout);
+              return Effect.succeed({
+                stdout,
+                stderr,
+                exitCode: 0,
+                ok: true,
+                ...(parsedJson !== undefined ? { json: parsedJson } : {}),
+              });
             }),
           );
         }
@@ -844,6 +1016,196 @@ export const layer = Layer.effect(
             status: "recorded",
           });
         }
+        case "mcp_tool": {
+          const rawToolName =
+            typeof config.toolName === "string"
+              ? config.toolName
+              : typeof config.tool === "string"
+                ? config.tool
+                : "";
+          const toolName = renderTemplate(rawToolName, context).trim();
+          if (toolName.length === 0) {
+            return Effect.fail(
+              new J3OperationError({
+                message: `MCP tool node ${node.id} requires toolName`,
+              }),
+            );
+          }
+          const rawArgs = isPlainRecord(config.args) ? config.args : {};
+          const interpolated = interpolateTemplates(rawArgs, context);
+          const args = isPlainRecord(interpolated) ? interpolated : {};
+          return Effect.gen(function* () {
+            switch (toolName) {
+              case "artifact_create": {
+                const artifacts = Option.getOrUndefined(
+                  yield* Effect.serviceOption(ArtifactService),
+                );
+                const title = stringConfigValue(args.title);
+                if (!artifacts || !title) {
+                  return { toolName, args, status: "recorded" as const };
+                }
+                const slug = stringConfigValue(args.slug);
+                const kindRaw = stringConfigValue(args.kind);
+                const kind =
+                  kindRaw === "code" ||
+                  kindRaw === "design" ||
+                  kindRaw === "spec" ||
+                  kindRaw === "adr" ||
+                  kindRaw === "markdown"
+                    ? kindRaw
+                    : "markdown";
+                const channelId =
+                  stringConfigValue(args.channelId) ??
+                  graph.projectId ??
+                  (graph.agentId ? `thread_${graph.agentId}` : `graph_${graph.id}`);
+                const created = yield* artifacts.createArtifact({
+                  channelId,
+                  title,
+                  content: typeof args.content === "string" ? args.content : "",
+                  author: stringConfigValue(args.author) ?? graph.agentId ?? "graph",
+                  kind,
+                  ...(slug ? { slug } : {}),
+                });
+                return {
+                  toolName,
+                  args,
+                  status: "executed" as const,
+                  result: {
+                    artifactId: created.id,
+                    slug: created.slug,
+                    title: created.title,
+                    version: created.version,
+                  },
+                };
+              }
+              case "queue_add": {
+                const queue = Option.getOrUndefined(yield* Effect.serviceOption(QueueService));
+                const channelId = stringConfigValue(args.channelId);
+                const title = stringConfigValue(args.title);
+                if (!queue || !channelId || !title) {
+                  return { toolName, args, status: "recorded" as const };
+                }
+                const details = stringConfigValue(args.details);
+                const assigneeAgentId = stringConfigValue(args.assigneeAgentId);
+                const refUri = stringConfigValue(args.refUri);
+                const task = yield* queue.addTask({
+                  channelId,
+                  title,
+                  ...(details ? { details } : {}),
+                  ...(assigneeAgentId ? { assigneeAgentId } : {}),
+                  ...(typeof args.priority === "number" ? { priority: args.priority } : {}),
+                  ...(refUri ? { refUri } : {}),
+                });
+                return {
+                  toolName,
+                  args,
+                  status: "executed" as const,
+                  result: {
+                    taskId: task.id,
+                    channelId: task.channelId,
+                    title: task.title,
+                    status: task.status,
+                  },
+                };
+              }
+              case "memo_note": {
+                const memory = Option.getOrUndefined(yield* Effect.serviceOption(OptMemService));
+                const treeId = stringConfigValue(args.treeId);
+                const content = stringConfigValue(args.content);
+                if (!memory || !treeId || !content) {
+                  return { toolName, args, status: "recorded" as const };
+                }
+                const entry = yield* memory.memoNote({
+                  treeId,
+                  author: stringConfigValue(args.author) ?? graph.agentId ?? "graph",
+                  content,
+                });
+                return {
+                  toolName,
+                  args,
+                  status: "executed" as const,
+                  result: { entryId: entry.id, treeId: entry.treeId, idx: entry.idx },
+                };
+              }
+              case "channel_post": {
+                const channels = Option.getOrUndefined(
+                  yield* Effect.serviceOption(ChannelOrchestratorService),
+                );
+                const channelId = stringConfigValue(args.channelId);
+                const body = stringConfigValue(args.body);
+                if (!channels || !channelId || !body) {
+                  return { toolName, args, status: "recorded" as const };
+                }
+                const posted = yield* channels.postMessage({
+                  channelId,
+                  body,
+                  senderKind: "agent",
+                  senderId: graph.agentId ?? "graph",
+                });
+                return {
+                  toolName,
+                  args,
+                  status: "executed" as const,
+                  result: {
+                    messageId: posted.message.id,
+                    channelId,
+                    wakeAgentIds: [...posted.wakeAgentIds],
+                  },
+                };
+              }
+              default:
+                return { toolName, args, status: "recorded" as const };
+            }
+          });
+        }
+        case "browser": {
+          const rawAction = typeof config.action === "string" ? config.action.trim() : "open";
+          const action =
+            rawAction === "snapshot" || rawAction === "upload" || rawAction === "script"
+              ? rawAction
+              : "open";
+          const url = typeof config.url === "string" ? renderTemplate(config.url, context) : "";
+          return Effect.gen(function* () {
+            const profileId = yield* resolveBrowserProfileId(graph, config);
+            if (config.command !== undefined) {
+              const rawCommand = config.command;
+              if (
+                !Array.isArray(rawCommand) ||
+                rawCommand.length === 0 ||
+                !rawCommand.every((part): part is string => typeof part === "string")
+              ) {
+                return yield* new J3OperationError({
+                  message: `Browser node ${node.id} has invalid command argv`,
+                });
+              }
+              const command = rawCommand.map((part) => renderTemplate(part, context));
+              const cwd =
+                typeof config.cwd === "string" && config.cwd.length > 0 ? config.cwd : undefined;
+              const timeoutSec =
+                typeof config.timeoutSec === "number" ? config.timeoutSec : undefined;
+              const timeoutMs =
+                timeoutSec !== undefined && timeoutSec > 0 ? timeoutSec * 1000 : 60_000;
+              const { stdout, stderr } = yield* runArgv(command, cwd, timeoutMs);
+              const parsedJson = tryParseStructuredJson(stdout);
+              return {
+                profileId,
+                url,
+                action,
+                ok: true,
+                exitCode: 0,
+                stdout,
+                stderr,
+                ...(parsedJson !== undefined ? { json: parsedJson } : {}),
+              };
+            }
+            return {
+              profileId,
+              url,
+              action,
+              ok: true,
+            };
+          });
+        }
         case "gpu_lease": {
           const resource = typeof config.resource === "string" ? config.resource.trim() : "";
           if (resource.length === 0) {
@@ -879,6 +1241,15 @@ export const layer = Layer.effect(
               isJ3OperationError(cause) ? cause : toOpError(`Gate node ${node.id} failed`)(cause),
           });
         }
+        case "condition": {
+          return Effect.try({
+            try: () => evaluateConditionNode(node, context),
+            catch: (cause) =>
+              isJ3OperationError(cause)
+                ? cause
+                : toOpError(`Condition node ${node.id} failed`)(cause),
+          });
+        }
         case "agent": {
           const agentId = typeof config.agentId === "string" ? config.agentId.trim() : "";
           if (agentId.length === 0) {
@@ -888,7 +1259,8 @@ export const layer = Layer.effect(
           }
           const promptTemplate =
             typeof config.promptTemplate === "string" ? config.promptTemplate : "";
-          const rendered = renderTemplate(promptTemplate, context);
+          const renderedPrompt = renderTemplate(promptTemplate, context);
+          const rendered = `[Routine: ${graph.name}]\n${renderedPrompt}${buildStructuredOutputFooter(node)}`;
           const channelId =
             typeof config.channelId === "string" && config.channelId.trim().length > 0
               ? config.channelId.trim()
@@ -1030,31 +1402,59 @@ export const layer = Layer.effect(
       }
     };
 
+    const edgeSourcePort = (
+      edge: J3GraphEdge,
+    ): { readonly port: string; readonly explicitPort: boolean } | null => {
+      if (typeof edge.fromPort === "string" && edge.fromPort.trim().length > 0) {
+        return { port: edge.fromPort.trim(), explicitPort: true };
+      }
+      const legacyCondition = (edge as J3GraphEdge & { readonly condition?: unknown }).condition;
+      if (typeof legacyCondition === "string" && legacyCondition.trim().length > 0) {
+        return { port: legacyCondition.trim(), explicitPort: true };
+      }
+      if (typeof edge.branch === "string" && edge.branch.trim().length > 0) {
+        return { port: edge.branch.trim(), explicitPort: false };
+      }
+      return null;
+    };
+
     const isEdgeActive = (
       edge: J3GraphEdge,
       sourceNode: J3GraphNode,
       sourceState: J3GraphNodeRunState,
     ): boolean => {
       if (sourceState.status !== "succeeded") return false;
-      if (sourceNode.kind === "gate") {
+      const sourcePort = edgeSourcePort(edge);
+      if (sourceNode.kind === "condition" || sourceNode.kind === "gate") {
         const output = sourceState.output;
-        if (isPlainRecord(output)) {
-          const selectedBranches = Array.isArray(output.selectedBranches)
+        const passed = isPlainRecord(output)
+          ? sourceNode.kind === "condition"
+            ? output.passed === true
+            : output.matched === true
+          : false;
+        const selectedBranches =
+          isPlainRecord(output) && Array.isArray(output.selectedBranches)
             ? output.selectedBranches.filter(
                 (branch): branch is string => typeof branch === "string",
               )
             : [];
-          if (edge.branch === undefined) return output.matched === true;
-          return selectedBranches.includes(edge.branch);
-        }
-        return edge.branch === undefined || edge.branch === "true";
+        if (!sourcePort) return passed;
+        const port = sourcePort.port;
+        if (port === "true" || port === "yes" || port === "on") return passed;
+        if (port === "false" || port === "no" || port === "off") return !passed;
+        if (port === "out" || port === "default") return passed;
+        return selectedBranches.includes(port);
       }
-      if (edge.branch === undefined || edge.branch === "true" || edge.branch === "default") {
+      if (!sourcePort) return true;
+      if (sourcePort.explicitPort) {
+        return sourcePort.port !== "error";
+      }
+      if (sourcePort.port === "true" || sourcePort.port === "default") {
         return true;
       }
       const output = sourceState.output;
       if (isPlainRecord(output) && Array.isArray(output.selectedBranches)) {
-        return output.selectedBranches.includes(edge.branch);
+        return output.selectedBranches.includes(sourcePort.port);
       }
       return false;
     };
@@ -1138,13 +1538,22 @@ export const layer = Layer.effect(
               ? node.config.channelId.trim()
               : (graph.projectId ??
                 (graph.agentId ? `thread_${graph.agentId}` : `graph_${graph.id}`));
+          const flowRef = `flow:${graph.id}?run=${run.id}&node=${node.id}`;
+          const approvalSummary =
+            description !== undefined
+              ? `Approval requested: ${title} (${description}) [${flowRef}]`
+              : `Approval requested: ${title} [${flowRef}]`;
           yield* inbox.pingUserInbox({
             channelId,
             agentId: graph.agentId ?? "system",
-            summary:
-              description !== undefined
-                ? `Approval requested: ${title} (${description})`
-                : `Approval requested: ${title}`,
+            summary: approvalSummary,
+          });
+          yield* inbox.recordActivity({
+            channelId,
+            actor: graph.agentId ?? "graph",
+            eventType: "graph_approval_requested",
+            summary: approvalSummary,
+            refUri: flowRef,
           });
           nodeStates[node.id] = { nodeId: node.id, status: "waiting_approval", startedAt };
           status = "waiting_approval";

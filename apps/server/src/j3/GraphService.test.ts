@@ -9,11 +9,19 @@ import * as Layer from "effect/Layer";
 import type { J3GraphEdge, J3GraphNode } from "@t3tools/contracts";
 
 import { GraphService, layer as graphLayer } from "./GraphService.ts";
+import { layer as agentRegistryLayer } from "./AgentRegistryService.ts";
+import {
+  ChannelOrchestratorService,
+  layer as channelOrchestratorLayer,
+} from "./ChannelOrchestratorService.ts";
 import { InboxActivityService, layer as inboxLayer } from "./InboxActivityService.ts";
 import { layerMemory } from "./persistence/J3Database.ts";
 
 const baseLayer = inboxLayer.pipe(Layer.provideMerge(layerMemory));
 const testLayer = graphLayer.pipe(Layer.provideMerge(baseLayer));
+const agentRegistryWithBaseLayer = agentRegistryLayer.pipe(Layer.provideMerge(baseLayer));
+const channelLayer = channelOrchestratorLayer.pipe(Layer.provideMerge(agentRegistryWithBaseLayer));
+const testLayerWithChannels = graphLayer.pipe(Layer.provideMerge(channelLayer));
 
 const triggerNode = (id = "trigger"): J3GraphNode => ({
   id,
@@ -214,6 +222,174 @@ describe("GraphService", () => {
     }).pipe(Effect.provide(testLayer)),
   );
 
+  it.effect("auto-parses shell JSON output and routes condition true/false branches", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const makeGraph = (name: string, views: number) =>
+        graphs.createGraph({
+          name,
+          nodes: [
+            triggerNode(),
+            {
+              id: "metrics",
+              kind: "shell",
+              label: "Metrics",
+              config: {
+                argv: nodeJsonScript({ views, winner: "alpha" }),
+              },
+            },
+            {
+              id: "condition",
+              kind: "condition",
+              label: "Viral?",
+              config: {
+                expr: 'metrics.json.views > 10000 && metrics.json.winner contains "alp" && truthy(metrics.json.views)',
+              },
+            },
+            { id: "high", kind: "tool", label: "High", config: { tool: "celebrate" } },
+            { id: "low", kind: "tool", label: "Low", config: { tool: "archive" } },
+          ],
+          edges: [
+            edge("t-m", "trigger", "metrics"),
+            edge("m-c", "metrics", "condition"),
+            { id: "c-high", from: "condition", to: "high", fromPort: "true" },
+            { id: "c-low", from: "condition", to: "low", fromPort: "false" },
+          ],
+        });
+
+      const highGraph = yield* makeGraph("High views", 15000);
+      const highRun = yield* graphs.runGraph(highGraph.id);
+      expect(highRun.status).toBe("succeeded");
+      expect(highRun.nodeStates["metrics"]?.output).toMatchObject({
+        ok: true,
+        exitCode: 0,
+        json: { views: 15000, winner: "alpha" },
+      });
+      expect(highRun.nodeStates["condition"]?.output).toEqual({
+        passed: true,
+        branch: "true",
+      });
+      expect(highRun.nodeStates["high"]?.status).toBe("succeeded");
+      expect(highRun.nodeStates["low"]?.status).toBe("skipped");
+
+      const lowGraph = yield* makeGraph("Low views", 500);
+      const lowRun = yield* graphs.runGraph(lowGraph.id);
+      expect(lowRun.status).toBe("succeeded");
+      expect(lowRun.nodeStates["condition"]?.output).toEqual({
+        passed: false,
+        branch: "false",
+      });
+      expect(lowRun.nodeStates["high"]?.status).toBe("skipped");
+      expect(lowRun.nodeStates["low"]?.status).toBe("succeeded");
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("executes mcp_tool and browser nodes with interpolated typed outputs", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const graph = yield* graphs.createGraph({
+        name: "Publish Pipeline",
+        nodes: [
+          triggerNode(),
+          {
+            id: "queue",
+            kind: "mcp_tool",
+            label: "Queue add",
+            inputType: "json",
+            outputType: "json",
+            config: {
+              toolName: "queue_add",
+              args: {
+                channelId: "chan_routine",
+                title: "Publish {{topic}}",
+                priority: 5,
+                metadata: { topic: "{{topic}}", labels: ["{{topic}}"] },
+              },
+            },
+          },
+          {
+            id: "browser",
+            kind: "browser",
+            label: "Upload",
+            inputType: "json",
+            outputType: "json",
+            config: {
+              profileId: "canal2",
+              url: "https://studio.example/{{topic}}",
+              action: "upload",
+              script: "await page.goto('https://studio.example')",
+            },
+          },
+        ],
+        edges: [edge("t-q", "trigger", "queue"), edge("q-b", "queue", "browser")],
+      });
+
+      const run = yield* graphs.runGraph(graph.id, { input: { topic: "rust" } });
+      expect(run.status).toBe("succeeded");
+      expect(run.nodeStates["queue"]?.output).toEqual({
+        toolName: "queue_add",
+        args: {
+          channelId: "chan_routine",
+          title: "Publish rust",
+          priority: 5,
+          metadata: { topic: "rust", labels: ["rust"] },
+        },
+        status: "recorded",
+      });
+      expect(run.nodeStates["browser"]?.output).toMatchObject({
+        profileId: "canal2",
+        url: "https://studio.example/rust",
+        action: "upload",
+        ok: true,
+      });
+    }).pipe(Effect.provide(testLayer)),
+  );
+
+  it.effect("tags agent dispatch with Routine header and structured output schema footer", () =>
+    Effect.gen(function* () {
+      const graphs = yield* GraphService;
+      const channels = yield* ChannelOrchestratorService;
+      const channel = yield* channels.createChannel({
+        kind: "group",
+        title: "routine-room",
+        agentIds: ["agent_1"],
+      });
+      const graph = yield* graphs.createGraph({
+        name: "Morning Digest",
+        agentId: "agent_1",
+        nodes: [
+          triggerNode(),
+          {
+            id: "digest",
+            kind: "agent",
+            label: "Digest",
+            outputType: "json",
+            outputSchema: { winner: "string", score: "number", publish: "boolean" },
+            config: {
+              agentId: "agent_1",
+              channelId: channel.id,
+              promptTemplate: "Summarize {{topic}}",
+            },
+          },
+        ],
+        edges: [edge("t-a", "trigger", "digest")],
+      });
+
+      const run = yield* graphs.runGraph(graph.id, { input: { topic: "today" } });
+      expect(run.status).toBe("succeeded");
+      expect(run.nodeStates["digest"]?.status).toBe("succeeded");
+      const messages = yield* channels.listMessages(channel.id);
+      expect(messages).toHaveLength(1);
+      const body = messages[0]?.body ?? "";
+      expect(body.startsWith("[Routine: Morning Digest]\n")).toBe(true);
+      expect(body).toContain("Summarize today");
+      expect(body).toContain("```json");
+      expect(body).toContain('"winner"');
+      expect(body).toContain('"score"');
+      expect(body).toContain('"publish"');
+    }).pipe(Effect.provide(testLayerWithChannels)),
+  );
+
   it.effect(
     "pauses on human_approval, pings # Inbox, and resumes or fails on resolveApproval",
     () =>
@@ -269,6 +445,10 @@ describe("GraphService", () => {
         expect(unread).toHaveLength(1);
         expect(unread[0]?.channelId).toBe("chan_approval");
         expect(unread[0]?.summary).toContain("Approve publish");
+        const flowRef = `flow:${graph.id}?run=${paused.id}&node=approval`;
+        expect(unread[0]?.summary).toContain(flowRef);
+        const activity = yield* inbox.listActivity();
+        expect(activity.some((event) => event.refUri === flowRef)).toBe(true);
 
         const approved = yield* graphs.resolveApproval(paused.id, "approval", "approve", "LGTM");
         expect(approved.status).toBe("succeeded");

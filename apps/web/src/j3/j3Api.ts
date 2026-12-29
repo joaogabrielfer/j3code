@@ -612,6 +612,14 @@ export const j3Api = {
       method: "DELETE",
     });
   },
+
+  async updateEdge(edgeId: string, label: string | null): Promise<J3BoardEdge> {
+    const data = await j3Fetch<{ edge: J3BoardEdge }>(
+      `/api/j3/boards/edges/${encodeURIComponent(edgeId)}`,
+      { method: "PATCH", body: JSON.stringify({ label }) },
+    );
+    return data.edge;
+  },
   async listQueueTasks(filter?: {
     channelId?: string;
     status?: J3QueueTaskStatus;

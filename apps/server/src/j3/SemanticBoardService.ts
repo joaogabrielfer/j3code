@@ -30,6 +30,10 @@ export interface SemanticBoardServiceShape {
   ) => Effect.Effect<J3BoardNode, J3OperationError>;
   readonly removeNode: (id: string) => Effect.Effect<void, J3OperationError>;
   readonly connect: (input: J3BoardConnectInput) => Effect.Effect<J3BoardEdge, J3OperationError>;
+  readonly updateEdge: (input: {
+    readonly id: string;
+    readonly label: string | null;
+  }) => Effect.Effect<J3BoardEdge, J3OperationError>;
   readonly disconnect: (edgeId: string) => Effect.Effect<void, J3OperationError>;
   readonly compileLayout: (
     boardId: string,
@@ -94,6 +98,9 @@ const NODE_HEIGHT = 56;
 const HORIZONTAL_GAP = 56;
 const VERTICAL_GAP = 64;
 const NOTE_GAP = 28;
+const GROUP_PADDING_X = 24;
+const GROUP_PADDING_BOTTOM = 24;
+const GROUP_HEADER_HEIGHT = 40;
 /** Two columns for edge-less boards; layered graphs place each rank on one centered row. */
 const COLUMNS = 2;
 
@@ -364,6 +371,38 @@ const compileLayoutForBoard = (
         notesY += dims.height + NOTE_GAP;
       }
     }
+  }
+
+  // Unpinned groups frame their direct members with room for the header.
+  for (const id of sortedNodeIds) {
+    const groupNode = nodeById.get(id);
+    if (!groupNode || groupNode.kind !== "group") continue;
+    const groupLayout = layoutById.get(id);
+    if (!groupLayout || groupLayout.isPinned) continue;
+    const memberLayouts: Array<J3BoardLayoutNode> = [];
+    for (const node of nodes) {
+      if (node.id === id || node.parentGroupId !== id) continue;
+      const memberLayout = layoutById.get(node.id);
+      if (memberLayout) memberLayouts.push(memberLayout);
+    }
+    if (memberLayouts.length === 0) continue;
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const member of memberLayouts) {
+      minX = Math.min(minX, member.x);
+      minY = Math.min(minY, member.y);
+      maxX = Math.max(maxX, member.x + member.width);
+      maxY = Math.max(maxY, member.y + member.height);
+    }
+    layoutById.set(id, {
+      ...groupLayout,
+      x: minX - GROUP_PADDING_X,
+      y: minY - GROUP_HEADER_HEIGHT,
+      width: maxX - minX + GROUP_PADDING_X * 2,
+      height: maxY - minY + GROUP_HEADER_HEIGHT + GROUP_PADDING_BOTTOM,
+    });
   }
 
   const layoutNodes: Array<J3BoardLayoutNode> = [];
@@ -697,6 +736,23 @@ export const layer = Layer.effect(
         };
       });
 
+    const updateEdge: SemanticBoardServiceShape["updateEdge"] = (input) =>
+      Effect.gen(function* () {
+        const rows = yield* sql<BoardEdgeRow>`
+          SELECT * FROM j3_board_edges WHERE id = ${input.id} LIMIT 1
+        `.pipe(Effect.mapError(toOpError("Failed to get board edge")));
+        const existing = rows[0] ? mapEdgeRow(rows[0]) : null;
+        if (!existing) {
+          return yield* new J3OperationError({ message: `Board edge not found: ${input.id}` });
+        }
+        yield* sql`
+          UPDATE j3_board_edges
+          SET label = ${input.label}
+          WHERE id = ${input.id}
+        `.pipe(Effect.mapError(toOpError("Failed to update board edge")));
+        return { ...existing, label: input.label };
+      });
+
     const disconnect: SemanticBoardServiceShape["disconnect"] = (edgeId) =>
       sql`
         DELETE FROM j3_board_edges WHERE id = ${edgeId}
@@ -725,6 +781,7 @@ export const layer = Layer.effect(
       pinNodePosition,
       removeNode,
       connect,
+      updateEdge,
       disconnect,
       compileLayout,
     };

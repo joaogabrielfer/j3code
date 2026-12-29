@@ -202,7 +202,7 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         configState.keybindings
           .filter((entry) => entry.command === "commandPalette.toggle")
           .map((entry) => entry.shortcut.key),
-        ["k"],
+        ["k", "p"],
       );
     }).pipe(Effect.provide(layerKeybindings())),
   );
@@ -273,6 +273,49 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen && !isMac" },
         { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen && !isMac" },
       ]);
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
+
+  it.effect("migrates saved Mod+P file picker shortcuts to the command palette and Mod+Alt+P", () =>
+    Effect.gen(function* () {
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      yield* writeKeybindingsConfig(keybindingsConfigPath, [
+        { key: "mod+p", command: "filePicker.toggle", when: "!terminalFocus" },
+      ]);
+
+      const keybindings = yield* Keybindings.Keybindings;
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+
+      const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
+      assert.deepEqual(
+        persisted.filter(
+          (entry) =>
+            entry.command === "commandPalette.toggle" || entry.command === "filePicker.toggle",
+        ),
+        [
+          { key: "mod+k", command: "commandPalette.toggle", when: "!terminalFocus" },
+          { key: "mod+p", command: "commandPalette.toggle", when: "!terminalFocus" },
+          { key: "mod+alt+p", command: "filePicker.toggle", when: "!terminalFocus" },
+        ],
+      );
+
+      const configState = yield* keybindings.loadConfigState;
+      assert.deepEqual(
+        configState.keybindings
+          .filter(
+            (entry) =>
+              entry.command === "commandPalette.toggle" || entry.command === "filePicker.toggle",
+          )
+          .map(({ command, shortcut }) => [command, shortcut.altKey, shortcut.key]),
+        [
+          ["commandPalette.toggle", false, "k"],
+          ["commandPalette.toggle", false, "p"],
+          ["filePicker.toggle", true, "p"],
+        ],
+      );
+
+      yield* keybindings.syncDefaultKeybindingsOnStartup;
+      assert.deepEqual(yield* readKeybindingsConfig(keybindingsConfigPath), persisted);
     }).pipe(Effect.provide(layerKeybindings())),
   );
 

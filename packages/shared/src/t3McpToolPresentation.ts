@@ -97,7 +97,14 @@ export type T3McpToolSummaryAction =
   | "html-render"
   | "send-to-user"
   | "feedback"
-  | "tool-search";
+  | "tool-search"
+  | "artifact"
+  | "board"
+  | "task-queue"
+  | "memory"
+  | "room"
+  | "inbox-ping"
+  | "shelf-pin";
 
 export interface T3McpToolDefinition {
   readonly displayName: string;
@@ -487,6 +494,45 @@ const T3_MCP_TOOL_DEFINITIONS = {
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_feedback: tool(["Write", "Writing", "Wrote", "T3 feedback"], "feedback"),
+  artifact_read: tool(["Read", "Reading", "Read", "artifacts"], "artifact"),
+  artifact_create: tool(["Create", "Creating", "Created", "an artifact"], "artifact"),
+  artifact_patch: tool(["Update", "Updating", "Updated", "an artifact"], "artifact"),
+  board_read: tool(["Read", "Reading", "Read", "the board"], "board"),
+  board_edit: tool(["Edit", "Editing", "Edited", "the board"], "board"),
+  queue_list: tool(["List", "Listing", "Listed", "queue tasks"], "task-queue"),
+  queue_add: tool(["Add", "Adding", "Added", "a queue task"], "task-queue"),
+  queue_claim: tool(["Claim", "Claiming", "Claimed", "a queue task"], "task-queue"),
+  queue_update: tool(["Update", "Updating", "Updated", "a queue task"], "task-queue"),
+  memo_wake: tool(["Load", "Loading", "Loaded", "memory"], "memory"),
+  memo_note: tool(["Remember", "Remembering", "Remembered", "a note"], "memory"),
+  memo_recall: tool(["Search", "Searching", "Searched", "memory"], "memory"),
+  memo_zoom: tool(["Open", "Opening", "Opened", "a memory span"], "memory"),
+  memo_nap: tool(["Summarize", "Summarizing", "Summarized", "memory"], "memory"),
+  memo_forget: tool(["Forget", "Forgetting", "Forgot", "a memory span"], "memory"),
+  channel_read: tool(["Read", "Reading", "Read", "a room"], "room"),
+  channel_post: tool(["Post", "Posting", "Posted", "in a room"], "room"),
+  channel_create: tool(["Create", "Creating", "Created", "a room"], "room"),
+  channel_delete: tool(["Delete", "Deleting", "Deleted", "a room"], "room"),
+  channel_add_member: tool(["Add", "Adding", "Added", "a room member"], "room"),
+  channel_move_project: tool(["Move", "Moving", "Moved", "a room"], "room"),
+  channel_check_unread: tool(["Check", "Checking", "Checked", "room messages"], "room"),
+  channel_broadcast_whisper: tool(["Share", "Sharing", "Shared", "a whisper"], "room"),
+  channel_spawn_subchat: tool(["Create", "Creating", "Created", "a subagent room"], "room"),
+  schedule_check_inbox: tool(["Schedule", "Scheduling", "Scheduled", "an inbox check"], "room"),
+  bot_make: tool(["Configure", "Configuring", "Configured", "a bot"], "room"),
+  bot_remove: tool(["Remove", "Removing", "Removed", "a bot"], "room"),
+  dm_check_buffer: tool(["Check", "Checking", "Checked", "buffered DM notes"], "room"),
+  dm_send_silent: tool(["Send", "Sending", "Sent", "a quiet DM update"], "room"),
+  thread_move_project: tool(["Move", "Moving", "Moved", "a chat to a project"], "thread-update"),
+  distill_to_artifact: tool(["Distill", "Distilling", "Distilled", "an artifact"], "artifact"),
+  ref_backlinks: tool(["Read", "Reading", "Read", "reference backlinks"], "artifact"),
+  inbox_ping_user: tool(["Ask for", "Asking for", "Asked for", "your attention"], "inbox-ping"),
+  working_set_list: tool(["List", "Listing", "Listed", "pinned references"], "shelf-pin"),
+  working_set_pin: tool(["Pin", "Pinning", "Pinned", "a reference"], "shelf-pin"),
+  working_set_unpin: tool(["Unpin", "Unpinning", "Unpinned", "a reference"], "shelf-pin"),
+  graph_list: tool(["List", "Listing", "Listed", "routine graphs"], "schedule-run"),
+  graph_create: tool(["Save", "Saving", "Saved", "a routine graph"], "schedule-run"),
+  graph_run: tool(["Run", "Running", "Ran", "a routine graph"], "schedule-run"),
   tool_search: tool(["Search", "Searching", "Searched", "T3 tools"], "tool-search"),
 } satisfies Record<string, T3McpToolDefinition>;
 

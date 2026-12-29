@@ -678,6 +678,7 @@ export const J3DelegationPolicy = Schema.Struct({
   oversight: J3OversightStance,
   siblingPolicy: J3SiblingPolicy,
   maxSiblings: Schema.Number,
+  browserProfileId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type J3DelegationPolicy = typeof J3DelegationPolicy.Type;
 
@@ -781,15 +782,29 @@ export type J3GraphKind = typeof J3GraphKind.Type;
 
 export const J3GraphNodeKind = Schema.Literals([
   "trigger",
-  "tool",
   "shell",
+  "tool",
+  "mcp_tool",
+  "browser",
   "gpu_lease",
   "gate",
+  "condition",
   "agent",
   "human_approval",
   "artifact_publish",
 ]);
 export type J3GraphNodeKind = typeof J3GraphNodeKind.Type;
+
+export const J3GraphPortType = Schema.Literals([
+  "trigger",
+  "json",
+  "text",
+  "boolean",
+  "media",
+  "artifact",
+  "signal",
+]);
+export type J3GraphPortType = typeof J3GraphPortType.Type;
 
 export const J3GraphNode = Schema.Struct({
   id: Schema.String,
@@ -798,6 +813,10 @@ export const J3GraphNode = Schema.Struct({
   config: Schema.Record(Schema.String, Schema.Unknown),
   x: Schema.optionalKey(Schema.Number),
   y: Schema.optionalKey(Schema.Number),
+  position: Schema.optional(Schema.Struct({ x: Schema.Number, y: Schema.Number })),
+  inputType: Schema.optional(J3GraphPortType),
+  outputType: Schema.optional(J3GraphPortType),
+  outputSchema: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 export type J3GraphNode = typeof J3GraphNode.Type;
 
@@ -806,6 +825,9 @@ export const J3GraphEdge = Schema.Struct({
   from: Schema.String,
   to: Schema.String,
   branch: Schema.optionalKey(Schema.String),
+  fromPort: Schema.optional(Schema.String),
+  toPort: Schema.optional(Schema.String),
+  portType: Schema.optional(J3GraphPortType),
 });
 export type J3GraphEdge = typeof J3GraphEdge.Type;
 
