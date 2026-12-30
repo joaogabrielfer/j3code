@@ -79,7 +79,14 @@ import {
 } from "@t3tools/contracts";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
-import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from "~/classicIcons";
+import {
+  ArchiveIcon,
+  ArchiveX,
+  ArrowLeftRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  PlusIcon,
+} from "~/classicIcons";
 import {
   Fragment,
   memo,
@@ -706,6 +713,103 @@ function NestedSubagentRooms(props: {
       ) : null}
     </>
   );
+}
+
+function AgentDmRoomRows(props: {
+  readonly rooms: ReadonlyArray<(typeof EMPTY_SUBAGENT_ROOMS)[number]>;
+  readonly parentRow: string;
+  readonly openChannelId: string | null;
+  readonly openOnly: boolean;
+  readonly archived: boolean;
+}) {
+  const gt = useGT();
+  const { rooms, parentRow, openChannelId, openOnly, archived } = props;
+  const visibleRooms = rooms.filter((room) => !openOnly || room.channel.id === openChannelId);
+  return visibleRooms.map((room) => {
+    const isOpen = room.channel.id === openChannelId;
+    const mentionCount = isOpen ? 0 : (room.mentionCount ?? 0);
+    const unreadCount = isOpen ? 0 : (room.unreadCount ?? 0);
+    const hasMention = mentionCount > 0;
+    const hasAmbientUnread = !hasMention && unreadCount > 0;
+    const displayTitle = room.channel.title;
+    const archiveActionLabel = archived
+      ? gt`Unarchive ${displayTitle}`
+      : gt`Archive ${displayTitle}`;
+    return (
+      <li key={room.channel.id} className="group/agent-dm relative list-none">
+        <Link
+          to="/rooms/$channelId"
+          params={{ channelId: room.channel.id }}
+          data-sidebar-row={`j3:room:${room.channel.id}`}
+          data-sidebar-parent={parentRow}
+          aria-label={gt`Agent chat ${displayTitle}`}
+          className={cn(J3_ROW_CLASS, "pe-7", archived && "text-sidebar-muted-foreground/75")}
+        >
+          <span
+            aria-hidden
+            className="flex size-4 shrink-0 items-center justify-center text-sidebar-muted-foreground"
+          >
+            <ArrowLeftRightIcon className="size-3.5" />
+          </span>
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-inbox-title transition-colors group-hover/j3-row:text-sidebar-foreground group-aria-[current=page]/j3-row:text-sidebar-foreground",
+              archived
+                ? "font-normal text-sidebar-muted-foreground"
+                : hasMention
+                  ? "font-semibold text-sidebar-foreground"
+                  : hasAmbientUnread
+                    ? "font-medium text-sidebar-foreground/95"
+                    : "font-medium text-sidebar-foreground/70",
+            )}
+          >
+            {displayTitle}
+          </span>
+          <span className="flex shrink-0 items-center group-focus-within/agent-dm:invisible group-hover/agent-dm:invisible">
+            {room.thinkingBotIds.length > 0 ? (
+              <InboxRowMark kind="quiet" activity="working" label={gt`Working`} />
+            ) : hasMention ? (
+              <span
+                aria-label={gt`${plural({ count: mentionCount }, { one: part`${mentionCount} ping`, other: part`${mentionCount} pings` })}`}
+                className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-2xs font-semibold text-primary-foreground tabular-nums"
+              >
+                {mentionCount > 99 ? "99+" : mentionCount}
+              </span>
+            ) : hasAmbientUnread ? (
+              <span
+                aria-label={gt`${unreadCount} unread`}
+                className="size-1.5 shrink-0 rounded-full bg-sidebar-foreground/55"
+              />
+            ) : null}
+          </span>
+        </Link>
+        <SharedTooltipTrigger
+          label={archiveActionLabel}
+          render={
+            <button
+              type="button"
+              aria-label={archiveActionLabel}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                void runJ3(
+                  archived ? gt`Could not unarchive agent chat` : gt`Could not archive agent chat`,
+                  () => j3Api.archiveChannel(room.channel.id, !archived),
+                );
+              }}
+              className="absolute inset-y-0 end-1 my-auto flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 transition-opacity group-hover/agent-dm:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
+            />
+          }
+        >
+          {archived ? (
+            <ArchiveX aria-hidden className="size-3.5" />
+          ) : (
+            <ArchiveIcon aria-hidden className="size-3.5" />
+          )}
+        </SharedTooltipTrigger>
+      </li>
+    );
+  });
 }
 
 type J3PolicyEntry = ReturnType<typeof useJ3Workspace.getState>["workspace"]["policies"][number];
@@ -1667,15 +1771,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
   };
   const openChannelId = useParams({ strict: false, select: (params) => params.channelId ?? null });
+  const roomsSectionClosed = useJ3Ui((state) => state.closed.rooms === true);
+  const archivedShelfOpen = useJ3Ui((state) => state.archivedOpen);
   const botHandles = useBotHandles();
   const rooms = rawRooms.toSorted((left, right) =>
     right.channel.updatedAt.localeCompare(left.channel.updatedAt),
   );
+  const activeGlobalAgentDmRooms = rooms.filter(
+    ({ channel }) => channel.kind === "agent_dm" && !channel.archivedAt,
+  );
+  const archivedGlobalAgentDmRooms = rooms.filter(
+    ({ channel }) => channel.kind === "agent_dm" && Boolean(channel.archivedAt),
+  );
   const roomsIn = (group: SidebarProjectSnapshot) =>
-    rooms.filter(({ channel }) =>
-      group.memberProjectRefs.some(
-        (ref) => ref.environmentId === primaryEnvironmentId && ref.projectId === channel.projectId,
-      ),
+    rooms.filter(
+      ({ channel }) =>
+        channel.kind !== "agent_dm" &&
+        group.memberProjectRefs.some(
+          (ref) =>
+            ref.environmentId === primaryEnvironmentId && ref.projectId === channel.projectId,
+        ),
     );
   useJ3WorkspaceSync();
   const manualProjectOrder = useClientSettings(
@@ -5032,9 +5147,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               );
                           }}
                         />,
-                        <SidebarRooms
-                          key="j3:rooms"
-                          rooms={
+                        (() => {
+                          const regularGlobalRooms = (
                             lens === "bots"
                               ? rooms
                               : rooms.filter(
@@ -5046,8 +5160,51 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                         project.id === channel.projectId,
                                     ),
                                 )
-                          }
-                        />,
+                          ).filter(({ channel }) => channel.kind !== "agent_dm");
+                          const needsRoomsFoldFallback =
+                            regularGlobalRooms.length === 0 &&
+                            rawBots.length === 0 &&
+                            activeGlobalAgentDmRooms.length > 0;
+                          return (
+                            <Fragment key="j3:rooms">
+                              {needsRoomsFoldFallback ? (
+                                <SidebarFold
+                                  rowId="j3:rooms"
+                                  label={gt`Rooms`}
+                                  count={activeGlobalAgentDmRooms.length}
+                                  expanded={!roomsSectionClosed}
+                                  onToggle={() => useJ3Ui.getState().toggleSection("rooms")}
+                                  action={
+                                    <SharedTooltipTrigger
+                                      label={gt`New room`}
+                                      render={
+                                        <button
+                                          type="button"
+                                          aria-label={gt`New room`}
+                                          onClick={() => openNewRoom(null)}
+                                          className="flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                                        />
+                                      }
+                                    >
+                                      <PlusIcon className="size-3.5" />
+                                    </SharedTooltipTrigger>
+                                  }
+                                />
+                              ) : (
+                                <SidebarRooms rooms={regularGlobalRooms} />
+                              )}
+                              {activeGlobalAgentDmRooms.length > 0 ? (
+                                <AgentDmRoomRows
+                                  rooms={activeGlobalAgentDmRooms}
+                                  parentRow="j3:rooms"
+                                  openChannelId={openChannelId}
+                                  openOnly={roomsSectionClosed}
+                                  archived={false}
+                                />
+                              ) : null}
+                            </Fragment>
+                          );
+                        })(),
                       );
                     }
                     for (const item of sidebarListItems) {
@@ -5408,11 +5565,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     </li>
                   ) : null}
                   {lens === homeLens ? (
-                    <ArchivedShelf
-                      environmentIds={connectedEnvironmentIds}
-                      onArchiveProject={archiveProjectByKey}
-                      className="mt-auto"
-                    />
+                    <>
+                      <ArchivedShelf
+                        environmentIds={connectedEnvironmentIds}
+                        onArchiveProject={archiveProjectByKey}
+                        className="mt-auto"
+                      />
+                      {archivedGlobalAgentDmRooms.length > 0 ? (
+                        <AgentDmRoomRows
+                          rooms={archivedGlobalAgentDmRooms}
+                          parentRow="shelf:archived"
+                          openChannelId={openChannelId}
+                          openOnly={!archivedShelfOpen}
+                          archived
+                        />
+                      ) : null}
+                    </>
                   ) : null}
                 </ul>
               </SidebarSortableContext>

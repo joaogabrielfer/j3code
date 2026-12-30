@@ -2,7 +2,10 @@
 import {
   DEFAULT_J3_AGENT_PERMISSIONS,
   DEFAULT_J3_DELEGATION_POLICY,
+  EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
+  RunId,
   ThreadId,
   resolveJ3AgentPermissions,
   type OrchestrationV2ThreadShell,
@@ -11,9 +14,16 @@ import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as J3McpHandlers from "../mcp/toolkits/j3/handlers.ts";
+import { J3Toolkit } from "../mcp/toolkits/j3/tools.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
 import { AgentRegistryService, layer as agentLayer } from "./AgentRegistryService.ts";
+import * as ArtifactService from "./ArtifactService.ts";
 import {
   AGENT_HOP_COOLDOWN_MS,
   ChannelOrchestratorService,
@@ -24,11 +34,16 @@ import {
   parseChannelMentions,
   slugifySubagentHandle,
 } from "./ChannelOrchestratorService.ts";
+import * as GraphService from "./GraphService.ts";
+import * as HeadlessVerifyService from "./HeadlessVerifyService.ts";
 import { InboxActivityService, layer as inboxLayer } from "./InboxActivityService.ts";
 import { MobileProjectionService, layer as mobileLayer } from "./MobileProjectionService.ts";
+import * as OptMemService from "./OptMemService.ts";
 import { layerMemory } from "./persistence/J3Database.ts";
+import * as QueueService from "./QueueService.ts";
 import { layer as refGraphLayer } from "./RefGraphService.ts";
 import * as RoomService from "./RoomService.ts";
+import * as SemanticBoardService from "./SemanticBoardService.ts";
 import { getJ3EffectivePolicy } from "./threadContext.ts";
 
 const baseLayer = Layer.mergeAll(agentLayer, inboxLayer, refGraphLayer).pipe(
@@ -878,5 +893,264 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
         expect(defaultMembers.map((member) => member.memberId)).not.toContain(topicChildId);
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "opens and reuses an agent_dm (foo:bar), enforces the 2-agent cap, and includes active & archived agent_dms in snapshot",
+    () =>
+      Effect.gen(function* () {
+        const agents = yield* AgentRegistryService;
+        const channels = yield* ChannelOrchestratorService;
+        const rooms = yield* RoomService.RoomService;
+
+        const foo = yield* agents.createAgent({ name: "foo", systemPrompt: "Foo" });
+        const bar = yield* agents.createAgent({ name: "bar", systemPrompt: "Bar" });
+        const baz = yield* agents.createAgent({ name: "baz", systemPrompt: "Baz" });
+
+        const opened = yield* rooms.openOrReuseAgentDm({
+          creatorAgentId: foo.id,
+          targetAgentId: bar.id,
+        });
+        expect(opened.reused).toBe(false);
+        expect(opened.channel.kind).toBe("agent_dm");
+        expect(opened.channel.title).toBe("foo:bar");
+        expect(opened.channel.projectId).toBeNull();
+        expect(opened.channel.userJoined).toBe(false);
+        expect(opened.channel.pingByDefault).toBe(true);
+        expect(opened.channel.creatorAgentId).toBe(foo.id);
+        expect(opened.channel.autoArchiveAfterHours).toBe(24);
+
+        // Reusing from the opposite direction returns the same active 1:1 channel.
+        const reused = yield* rooms.openOrReuseAgentDm({
+          creatorAgentId: bar.id,
+          targetAgentId: foo.id,
+          autoArchiveHours: 48,
+        });
+        expect(reused.reused).toBe(true);
+        expect(reused.channel.id).toBe(opened.channel.id);
+        expect(reused.channel.autoArchiveAfterHours).toBe(48);
+
+        // Strictly reject adding a 3rd agent member.
+        const thirdExit = yield* Effect.exit(
+          channels.addMember({
+            channelId: opened.channel.id,
+            memberKind: "agent",
+            memberId: baz.id,
+          }),
+        );
+        expect(thirdExit._tag).toBe("Failure");
+
+        // Active agent_dm appears in snapshot().rooms.
+        const snapActive = yield* rooms.snapshot();
+        const activeEntry = snapActive.rooms.find((r) => r.channel.id === opened.channel.id);
+        expect(activeEntry?.channel.kind).toBe("agent_dm");
+        expect(activeEntry?.channel.archivedAt).toBeNull();
+
+        // Archived agent_dm also remains in snapshot().rooms for the Archived section.
+        yield* channels.setChannelArchived(opened.channel.id, true);
+        const snapArchived = yield* rooms.snapshot();
+        const archivedEntry = snapArchived.rooms.find((r) => r.channel.id === opened.channel.id);
+        expect(archivedEntry?.channel.kind).toBe("agent_dm");
+        expect(archivedEntry?.channel.archivedAt).not.toBeNull();
+      }).pipe(Effect.provide(roomServiceLayer)),
+  );
+
+  it.effect(
+    "lets creator archive agent_dm immediately while non-creator sends an archive request ping",
+    () =>
+      Effect.gen(function* () {
+        const agents = yield* AgentRegistryService;
+        const channels = yield* ChannelOrchestratorService;
+        const toolkit = yield* J3Toolkit;
+
+        const alice = yield* agents.createAgent({ name: "alice", systemPrompt: "Alice" });
+        const bob = yield* agents.createAgent({ name: "bob", systemPrompt: "Bob" });
+
+        const scopeFor = (agentId: string): McpInvocationContext.McpInvocationScope => ({
+          environmentId: EnvironmentId.make("env:test"),
+          capabilities: new Set(),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: "test",
+          thread: {
+            threadId: ThreadId.make(agentId),
+            providerSessionId: "sess:test",
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+        });
+
+        const dmParts = yield* toolkit
+          .handle("agent_dm", { targetAgent: "bob", message: "Quick handoff" })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(alice.id)),
+          );
+        const dmRes = dmParts.at(-1);
+        expect(dmRes?.result).toMatchObject({ title: "alice:bob", reused: false });
+        expect(dmRes?.isFailure).toBe(false);
+        if (!dmRes || dmRes.isFailure || !("channelId" in dmRes.result)) return;
+        const dmChannelId = dmRes.result.channelId;
+        expect(dmRes.result.title).toBe("alice:bob");
+        expect(dmRes.result.reused).toBe(false);
+
+        // Non-creator (bob) requesting archive pings creator instead of force-closing.
+        const bobParts = yield* toolkit
+          .handle("channel_archive", { channelId: dmChannelId })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(bob.id)),
+          );
+        const bobArchive = bobParts.at(-1);
+        expect(bobArchive?.isFailure).toBe(false);
+        if (!bobArchive || bobArchive.isFailure || !("archived" in bobArchive.result)) return;
+        expect(bobArchive.result.archived).toBe(false);
+        expect(bobArchive.result.archiveRequested).toBe(true);
+        expect(bobArchive.result.archivedAt).toBeNull();
+        expect((yield* channels.getChannel(dmChannelId))?.archivedAt).toBeNull();
+
+        const messagesAfterRequest = yield* channels.listMessages(dmChannelId);
+        const requestMsg = messagesAfterRequest.at(-1);
+        expect(requestMsg?.senderId).toBe(bob.id);
+        expect(requestMsg?.body).toContain("Ready to archive");
+        expect(requestMsg?.targetAgentIds).toContain(alice.id);
+
+        // Creator (alice) archives immediately.
+        const aliceParts = yield* toolkit
+          .handle("channel_archive", { channelId: dmChannelId })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(alice.id)),
+          );
+        const aliceArchive = aliceParts.at(-1);
+        expect(aliceArchive?.isFailure).toBe(false);
+        if (!aliceArchive || aliceArchive.isFailure || !("archived" in aliceArchive.result)) return;
+        expect(aliceArchive.result.archived).toBe(true);
+        expect(aliceArchive.result.archivedAt).not.toBeNull();
+        expect((yield* channels.getChannel(dmChannelId))?.archivedAt).not.toBeNull();
+      }).pipe(
+        Effect.provide(
+          McpToolAccess.HandlersLayer.layer(J3McpHandlers.layer).pipe(
+            Layer.provideMerge(
+              RoomService.layer.pipe(
+                Layer.provideMerge(orchLayer),
+                Layer.provideMerge(
+                  Layer.succeed(ThreadManagementService.ThreadManagementService, {
+                    getThreadShell: (threadId: ThreadId) =>
+                      Effect.succeed({
+                        id: threadId,
+                        title: String(threadId),
+                        projectId: ProjectId.make("project:j3-test"),
+                        providerInstanceId: ProviderInstanceId.make("codex"),
+                        archivedAt: null,
+                        deletedAt: null,
+                        latestRunId: null,
+                        activeRunId: RunId.make("run:mcp-test"),
+                        status: "running",
+                        runtimeMode: "full-access",
+                        interactionMode: "default",
+                        lineage: {
+                          parentThreadId: null,
+                          relationshipToParent: null,
+                          rootThreadId: threadId,
+                        },
+                      } as unknown as OrchestrationV2ThreadShell),
+                    listActiveShellIndex: () => Effect.succeed([]),
+                  } as unknown as ThreadManagementService.ThreadManagementService["Service"]),
+                ),
+              ),
+            ),
+            Layer.provideMerge(
+              Layer.mergeAll(
+                Layer.succeed(
+                  ThreadWorkspaceService.ThreadWorkspaceService,
+                  {} as ThreadWorkspaceService.ThreadWorkspaceService["Service"],
+                ),
+                Layer.succeed(
+                  ArtifactService.ArtifactService,
+                  {} as ArtifactService.ArtifactService["Service"],
+                ),
+                Layer.succeed(
+                  GraphService.GraphService,
+                  {} as GraphService.GraphService["Service"],
+                ),
+                Layer.succeed(
+                  HeadlessVerifyService.HeadlessVerifyService,
+                  {} as HeadlessVerifyService.HeadlessVerifyService["Service"],
+                ),
+                Layer.succeed(
+                  OptMemService.OptMemService,
+                  {} as OptMemService.OptMemService["Service"],
+                ),
+                Layer.succeed(
+                  QueueService.QueueService,
+                  {} as QueueService.QueueService["Service"],
+                ),
+                Layer.succeed(
+                  SemanticBoardService.SemanticBoardService,
+                  {} as SemanticBoardService.SemanticBoardService["Service"],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "autoArchiveInactiveAgentDms archives stale 1:1s and respects disabled or custom autoArchiveAfterHours",
+    () =>
+      Effect.gen(function* () {
+        const agents = yield* AgentRegistryService;
+        const channels = yield* ChannelOrchestratorService;
+        const rooms = yield* RoomService.RoomService;
+
+        const a = yield* agents.createAgent({ name: "alpha", systemPrompt: "A" });
+        const b = yield* agents.createAgent({ name: "beta", systemPrompt: "B" });
+        const c = yield* agents.createAgent({ name: "gamma", systemPrompt: "C" });
+
+        // 1. Default 24h DM
+        const dmDefault = yield* rooms.openOrReuseAgentDm({
+          creatorAgentId: a.id,
+          targetAgentId: b.id,
+        });
+        // 2. Custom 48h DM
+        const dmCustom = yield* rooms.openOrReuseAgentDm({
+          creatorAgentId: a.id,
+          targetAgentId: c.id,
+          autoArchiveHours: 48,
+        });
+        // 3. Disabled (null) DM
+        const dmDisabled = yield* rooms.openOrReuseAgentDm({
+          creatorAgentId: b.id,
+          targetAgentId: c.id,
+        });
+        const disabledUpdated = yield* channels.setChannelAutoArchiveHours(
+          dmDisabled.channel.id,
+          null,
+        );
+        expect(disabledUpdated.autoArchiveAfterHours).toBeNull();
+
+        const baseTime = DateTime.makeUnsafe(dmDefault.channel.updatedAt);
+
+        // At +25h: only dmDefault (24h) should auto-archive.
+        const archivedAt25h = yield* channels.autoArchiveInactiveAgentDms(
+          DateTime.formatIso(DateTime.add(baseTime, { hours: 25 })),
+        );
+        expect(archivedAt25h).toEqual([dmDefault.channel.id]);
+        expect((yield* channels.getChannel(dmDefault.channel.id))?.archivedAt).not.toBeNull();
+        expect((yield* channels.getChannel(dmCustom.channel.id))?.archivedAt).toBeNull();
+        expect((yield* channels.getChannel(dmDisabled.channel.id))?.archivedAt).toBeNull();
+
+        // At +50h: dmCustom (48h) auto-archives, while dmDisabled (null) stays active.
+        const archivedAt50h = yield* channels.autoArchiveInactiveAgentDms(
+          DateTime.formatIso(DateTime.add(baseTime, { hours: 50 })),
+        );
+        expect(archivedAt50h).toEqual([dmCustom.channel.id]);
+        expect((yield* channels.getChannel(dmCustom.channel.id))?.archivedAt).not.toBeNull();
+        expect((yield* channels.getChannel(dmDisabled.channel.id))?.archivedAt).toBeNull();
+      }).pipe(Effect.provide(roomServiceLayer)),
   );
 });

@@ -146,7 +146,10 @@ export interface ChannelOrchestratorServiceShape {
   }) => Effect.Effect<ReadonlyArray<J3Channel>, J3OperationError>;
   readonly getChannel: (channelId: string) => Effect.Effect<J3Channel | null, J3OperationError>;
   readonly createChannel: (
-    input: J3CreateChannelInput,
+    input: J3CreateChannelInput & {
+      readonly creatorAgentId?: string | null;
+      readonly autoArchiveAfterHours?: number | null;
+    },
   ) => Effect.Effect<J3Channel, J3OperationError>;
   readonly listMembers: (
     channelId: string,
@@ -195,6 +198,13 @@ export interface ChannelOrchestratorServiceShape {
     channelId: string,
     archived: boolean,
   ) => Effect.Effect<J3Channel, J3OperationError>;
+  readonly setChannelAutoArchiveHours: (
+    channelId: string,
+    hours: number | null,
+  ) => Effect.Effect<J3Channel, J3OperationError>;
+  readonly autoArchiveInactiveAgentDms: (
+    nowIso?: string,
+  ) => Effect.Effect<ReadonlyArray<string>, J3OperationError>;
 }
 
 export class ChannelOrchestratorService extends Context.Service<
@@ -217,6 +227,8 @@ interface ChannelRow {
   readonly max_agent_hops: number;
   readonly memory_tree_id: string | null;
   readonly archived_at: string | null;
+  readonly creator_agent_id: string | null;
+  readonly auto_archive_after_hours: number | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -270,6 +282,8 @@ const mapChannelRow = (row: ChannelRow): J3Channel => ({
   maxAgentHops: row.max_agent_hops,
   memoryTreeId: row.memory_tree_id,
   archivedAt: row.archived_at ?? null,
+  creatorAgentId: row.creator_agent_id ?? null,
+  autoArchiveAfterHours: row.auto_archive_after_hours ?? null,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -357,6 +371,20 @@ export const layer = Layer.effect(
 
     const addMember: ChannelOrchestratorServiceShape["addMember"] = (input) =>
       Effect.gen(function* () {
+        if (input.memberKind === "agent") {
+          const channel = yield* getChannel(input.channelId);
+          if (channel?.kind === "agent_dm") {
+            const members = yield* listMembers(input.channelId);
+            const existingAgentIds = new Set(
+              members.filter((m) => m.memberKind === "agent").map((m) => m.memberId),
+            );
+            if (!existingAgentIds.has(input.memberId) && existingAgentIds.size >= 2) {
+              return yield* new J3OperationError({
+                message: "Agent 1:1 DMs are limited to 2 agents.",
+              });
+            }
+          }
+        }
         const ambientMode = input.ambientMode ?? "passive";
         yield* sql`
           INSERT INTO j3_channel_members (
@@ -381,22 +409,38 @@ export const layer = Layer.effect(
       Effect.gen(function* () {
         const id = `chan_${NodeCrypto.randomUUID().slice(0, 12)}`;
         const now = new Date().toISOString();
-        const pingByDefault = input.pingByDefault ?? input.kind === "direct";
-        const userJoined = input.userJoined ?? input.kind !== "subagent";
+        const isAgentDm = input.kind === "agent_dm";
+        const pingByDefault = input.pingByDefault ?? (input.kind === "direct" || isAgentDm);
+        const userJoined = input.userJoined ?? (input.kind !== "subagent" && !isAgentDm);
+        const parentChannelId = isAgentDm ? null : (input.parentChannelId ?? null);
+        const projectId = isAgentDm ? null : (input.projectId ?? null);
         const maxAgentHops = Math.max(0, Math.floor(input.maxAgentHops ?? 8));
         const memoryTreeId = `mem_${id}`;
         const defaultAgentId = input.defaultAgentId ?? input.agentIds?.[0] ?? null;
+        const creatorAgentId = input.creatorAgentId ?? null;
+        const autoArchiveAfterHours =
+          input.autoArchiveAfterHours !== undefined
+            ? input.autoArchiveAfterHours !== null &&
+              Number.isFinite(input.autoArchiveAfterHours) &&
+              input.autoArchiveAfterHours > 0
+              ? input.autoArchiveAfterHours
+              : null
+            : isAgentDm
+              ? 24
+              : null;
 
         yield* sql`
           INSERT INTO j3_channels (
             id, kind, parent_channel_id, t3_thread_id, project_id,
             title, ping_by_default, user_joined, default_agent_id,
-            max_agent_hops, memory_tree_id, created_at, updated_at
+            max_agent_hops, memory_tree_id, creator_agent_id,
+            auto_archive_after_hours, created_at, updated_at
           ) VALUES (
-            ${id}, ${input.kind}, ${input.parentChannelId ?? null},
-            ${input.t3ThreadId ?? null}, ${input.projectId ?? null},
+            ${id}, ${input.kind}, ${parentChannelId},
+            ${input.t3ThreadId ?? null}, ${projectId},
             ${input.title}, ${pingByDefault ? 1 : 0}, ${userJoined ? 1 : 0},
-            ${defaultAgentId}, ${maxAgentHops}, ${memoryTreeId}, ${now}, ${now}
+            ${defaultAgentId}, ${maxAgentHops}, ${memoryTreeId}, ${creatorAgentId},
+            ${autoArchiveAfterHours}, ${now}, ${now}
           )
         `.pipe(Effect.mapError(toOpError("Failed to create channel")));
 
@@ -410,9 +454,9 @@ export const layer = Layer.effect(
         return {
           id,
           kind: input.kind,
-          parentChannelId: input.parentChannelId ?? null,
+          parentChannelId,
           t3ThreadId: input.t3ThreadId ?? null,
-          projectId: input.projectId ?? null,
+          projectId,
           title: input.title,
           pingByDefault,
           userJoined,
@@ -420,6 +464,8 @@ export const layer = Layer.effect(
           maxAgentHops,
           memoryTreeId,
           archivedAt: null,
+          creatorAgentId,
+          autoArchiveAfterHours,
           createdAt: now,
           updatedAt: now,
         };
@@ -529,6 +575,10 @@ export const layer = Layer.effect(
           deliveryMode = "ping";
           const fallbackTarget = channel.defaultAgentId ?? agentMembers[0]?.memberId;
           if (fallbackTarget) resolvedTargets.add(fallbackTarget);
+        } else if (channel.kind === "agent_dm" && channel.pingByDefault && senderKind === "agent") {
+          deliveryMode = "ping";
+          const peerAgentId = agentMembers.find((m) => m.memberId !== senderId)?.memberId;
+          if (peerAgentId) resolvedTargets.add(peerAgentId);
         } else {
           deliveryMode = "ambient";
         }
@@ -899,6 +949,63 @@ export const layer = Layer.effect(
         return { ...existing, archivedAt, updatedAt: now };
       });
 
+    const setChannelAutoArchiveHours: ChannelOrchestratorServiceShape["setChannelAutoArchiveHours"] =
+      (channelId, hours) =>
+        Effect.gen(function* () {
+          const existing = yield* getChannel(channelId);
+          if (!existing) {
+            return yield* new J3OperationError({ message: `Channel not found: ${channelId}` });
+          }
+          const normalized = hours !== null && Number.isFinite(hours) && hours > 0 ? hours : null;
+          const now = new Date().toISOString();
+          yield* sql`
+            UPDATE j3_channels
+            SET auto_archive_after_hours = ${normalized}, updated_at = ${now}
+            WHERE id = ${channelId}
+          `.pipe(Effect.mapError(toOpError("Failed to update channel auto-archive hours")));
+          return { ...existing, autoArchiveAfterHours: normalized, updatedAt: now };
+        });
+
+    const autoArchiveInactiveAgentDms: ChannelOrchestratorServiceShape["autoArchiveInactiveAgentDms"] =
+      (nowIso) =>
+        Effect.gen(function* () {
+          const effectiveNowIso = nowIso ?? new Date().toISOString();
+          const nowMs = Date.parse(effectiveNowIso);
+          if (!Number.isFinite(nowMs)) return [];
+          const rows = yield* sql<{
+            readonly id: string;
+            readonly auto_archive_after_hours: number;
+            readonly last_activity_at: string;
+          }>`
+            SELECT
+              c.id,
+              c.auto_archive_after_hours,
+              COALESCE(
+                (SELECT MAX(m.created_at) FROM j3_messages m WHERE m.channel_id = c.id),
+                c.updated_at
+              ) AS last_activity_at
+            FROM j3_channels c
+            WHERE c.kind = 'agent_dm'
+              AND c.archived_at IS NULL
+              AND c.auto_archive_after_hours IS NOT NULL
+              AND c.auto_archive_after_hours > 0
+          `.pipe(Effect.mapError(toOpError("Failed to query inactive agent DMs")));
+
+          const archivedIds: Array<string> = [];
+          for (const row of rows) {
+            const lastMs = Date.parse(row.last_activity_at);
+            const thresholdMs = row.auto_archive_after_hours * 3_600_000;
+            if (!Number.isFinite(lastMs) || nowMs - lastMs < thresholdMs) continue;
+            yield* sql`
+              UPDATE j3_channels
+              SET archived_at = ${effectiveNowIso}, updated_at = ${effectiveNowIso}
+              WHERE id = ${row.id}
+            `.pipe(Effect.mapError(toOpError("Failed to auto-archive inactive agent DM")));
+            archivedIds.push(row.id);
+          }
+          return archivedIds;
+        });
+
     return {
       listChannels,
       getChannel,
@@ -917,6 +1024,8 @@ export const layer = Layer.effect(
       selfRenameChannel,
       moveChannelProject,
       setChannelArchived,
+      setChannelAutoArchiveHours,
+      autoArchiveInactiveAgentDms,
     };
   }),
 );

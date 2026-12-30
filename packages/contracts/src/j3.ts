@@ -3,7 +3,13 @@ import { TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
 
 export const J3_CLIENT_CAPABILITY = "j3" as const;
 
-export const J3ChannelKind = Schema.Literals(["direct", "group", "subagent", "scratch"]);
+export const J3ChannelKind = Schema.Literals([
+  "direct",
+  "group",
+  "subagent",
+  "scratch",
+  "agent_dm",
+]);
 export type J3ChannelKind = typeof J3ChannelKind.Type;
 
 export const J3DeliveryMode = Schema.Literals(["ambient", "ping", "whisper"]);
@@ -170,6 +176,8 @@ export const J3Channel = Schema.Struct({
   maxAgentHops: Schema.Number,
   memoryTreeId: Schema.NullOr(Schema.String),
   archivedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  creatorAgentId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  autoArchiveAfterHours: Schema.optionalKey(Schema.NullOr(Schema.Number)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });

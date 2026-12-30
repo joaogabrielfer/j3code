@@ -148,6 +148,7 @@ export const botContextText = (
     `A message that opens with [room] comes from a group room. Your final answer is posted there as is, so write only what the room should read. Mention @another-bot to wake it. Answer exactly ${NO_REPLY} when you have nothing to add.`,
     `The user's handle is @${userHandle}. In group rooms, only ping @${userHandle} when you genuinely need the user's input, approval, or review; normal bot-to-bot talk should stay ambient so it only lights up subtly without notifying.`,
     `You decide how to organize subagents into group rooms under you: keep them in one general #subagents room, or create topic-specific subagent rooms via channel_spawn_subchat (e.g. #tiktok-studio). They stay quiet to the user unless they join or someone explicitly pings @${userHandle}. Coordinate subagents there (@ping to wake, @!whisper for private guidance), and when a subagent group's task is finished and you won't reuse it, archive it manually with channel_archive (recoverable in the Archived dropdown under you).`,
+    "For quick 1:1 handoffs with another agent without creating a persistent project group, use agent_dm, and archive it with channel_archive once done (auto-archives after 24h inactive by default).",
     "In DMs, replies notify the user by default unless muted; use dm_send_silent for minor mid-turn progress updates and dm_check_buffer to inspect any buffered notes the user left while you worked.",
     "Your memory outlives this conversation: load it with memo_wake when a task starts, and keep lasting facts, decisions and preferences with memo_note.",
     permissionsText(permissions, policy),
@@ -170,6 +171,14 @@ export class RoomService extends Context.Service<
     ) => Effect.Effect<J3Agent, J3OperationError>;
     readonly removeBot: (threadId: string) => Effect.Effect<void, J3OperationError>;
     readonly deleteRoom: (channelId: string) => Effect.Effect<void, J3OperationError>;
+    readonly openOrReuseAgentDm: (input: {
+      readonly creatorAgentId: string;
+      readonly targetAgentId: string;
+      readonly autoArchiveHours?: number | null;
+    }) => Effect.Effect<
+      { readonly channel: J3Channel; readonly reused: boolean },
+      J3OperationError
+    >;
     readonly setThreadPolicy: (
       threadId: string,
       policy: J3DelegationPolicy,
@@ -332,7 +341,8 @@ export const layer = Layer.effect(
         registeredBots ? Effect.succeed(registeredBots) : agents.listAgents(),
       ]);
       const summaryChannels = allChannels.filter(
-        (channel) => channel.kind === "group" || channel.kind === "subagent",
+        (channel) =>
+          channel.kind === "group" || channel.kind === "subagent" || channel.kind === "agent_dm",
       );
       const membersByChannel = yield* Effect.forEach(summaryChannels, (channel) =>
         channels.listMembers(channel.id),
@@ -739,7 +749,8 @@ export const layer = Layer.effect(
       const syncedBots = yield* syncBots();
       const room = yield* channels.getChannel(input.channelId);
       const subagentProfiles =
-        room !== null && (room.kind === "subagent" || room.kind === "group")
+        room !== null &&
+        (room.kind === "subagent" || room.kind === "group" || room.kind === "agent_dm")
           ? yield* resolveWorkspaceSubagentProfiles(syncedBots).pipe(
               Effect.orElseSucceed(() => [] as ReadonlyArray<J3SubagentProfile>),
             )
@@ -756,7 +767,7 @@ export const layer = Layer.effect(
       if (
         input.senderKind === "agent" &&
         input.senderId !== undefined &&
-        room.kind === "group" &&
+        (room.kind === "group" || room.kind === "agent_dm") &&
         (result.message.visibleTo === null || result.message.visibleTo.includes("user"))
       ) {
         const userHandle = yield* getUserHandle();
@@ -1060,7 +1071,10 @@ export const layer = Layer.effect(
     /** Takes the room, its messages and its shelf. Artifacts and boards made there stay stored. */
     const deleteRoom = Effect.fn("RoomService.deleteRoom")(function* (channelId: string) {
       const room = yield* channels.getChannel(channelId);
-      if (room === null || (room.kind !== "group" && room.kind !== "subagent")) {
+      if (
+        room === null ||
+        (room.kind !== "group" && room.kind !== "subagent" && room.kind !== "agent_dm")
+      ) {
         return yield* new J3OperationError({ message: "This room no longer exists." });
       }
       yield* Effect.all([
@@ -1074,6 +1088,62 @@ export const layer = Layer.effect(
       for (const key of checkTokens.keys()) {
         if (key.startsWith(`${channelId}:`)) checkTokens.delete(key);
       }
+    });
+
+    const openOrReuseAgentDm: RoomService["Service"]["openOrReuseAgentDm"] = Effect.fn(
+      "RoomService.openOrReuseAgentDm",
+    )(function* ({ creatorAgentId, targetAgentId, autoArchiveHours }) {
+      if (creatorAgentId === targetAgentId) {
+        return yield* new J3OperationError({
+          message: "Cannot open an agent 1:1 DM with yourself.",
+        });
+      }
+      const existingDms = yield* channels.listChannels({ kind: "agent_dm" });
+      for (const candidate of existingDms) {
+        if (candidate.archivedAt) continue;
+        const members = yield* channels.listMembers(candidate.id);
+        const agentIds = new Set(
+          members.filter((m) => m.memberKind === "agent").map((m) => m.memberId),
+        );
+        if (agentIds.size === 2 && agentIds.has(creatorAgentId) && agentIds.has(targetAgentId)) {
+          if (autoArchiveHours !== undefined) {
+            const updated = yield* channels.setChannelAutoArchiveHours(
+              candidate.id,
+              autoArchiveHours,
+            );
+            return { channel: updated, reused: true };
+          }
+          return { channel: candidate, reused: true };
+        }
+      }
+
+      const allAgents = yield* agents.listAgents();
+      const resolveHandle = Effect.fn("RoomService.resolveAgentDmHandle")(function* (
+        agentId: string,
+      ) {
+        const registered = allAgents.find((agent) => agent.id === agentId);
+        if (registered) {
+          const handle = normalizeAgentHandle(registered.name);
+          if (handle) return handle;
+        }
+        const shell = yield* readShell(agentId);
+        return slugifySubagentHandle(shell?.title, agentId);
+      });
+      const [creatorHandle, targetHandle] = yield* Effect.all([
+        resolveHandle(creatorAgentId),
+        resolveHandle(targetAgentId),
+      ]);
+      const channel = yield* channels.createChannel({
+        kind: "agent_dm",
+        title: `${creatorHandle}:${targetHandle}`,
+        userJoined: false,
+        pingByDefault: true,
+        creatorAgentId,
+        autoArchiveAfterHours: autoArchiveHours !== undefined ? autoArchiveHours : 24,
+        defaultAgentId: targetAgentId,
+        agentIds: [creatorAgentId, targetAgentId],
+      });
+      return { channel, reused: false };
     });
 
     const setThreadPolicy = Effect.fn("RoomService.setThreadPolicy")(function* (
@@ -1440,6 +1510,7 @@ export const layer = Layer.effect(
     const snapshot = Effect.fn("RoomService.snapshot")(function* () {
       const syncedBots = yield* syncBots();
       yield* ensureSubagentRooms();
+      yield* channels.autoArchiveInactiveAgentDms().pipe(Effect.ignore({ log: true }));
       const [all, unread, activity, userHandle, defaultConfig, dmCountRows] = yield* Effect.all([
         channels.listChannels(),
         inbox.listInbox("unread"),
@@ -1459,7 +1530,8 @@ export const layer = Layer.effect(
         ),
       ).pipe(Effect.map((list) => list.filter((bot): bot is J3Agent => bot !== null)));
       const summaryChannels = all.filter(
-        (channel) => channel.kind === "group" || channel.kind === "subagent",
+        (channel) =>
+          channel.kind === "group" || channel.kind === "subagent" || channel.kind === "agent_dm",
       );
       const members = yield* Effect.forEach(summaryChannels, (channel) =>
         channels.listMembers(channel.id),
@@ -1557,7 +1629,9 @@ export const layer = Layer.effect(
       return {
         bots,
         rooms: summaries.filter(
-          (summary) => summary.channel.kind === "group" && !summary.channel.archivedAt,
+          (summary) =>
+            (summary.channel.kind === "group" && !summary.channel.archivedAt) ||
+            summary.channel.kind === "agent_dm",
         ),
         subagentRooms: summaries.filter((summary) => summary.channel.kind === "subagent"),
         subagentProfiles,
@@ -1668,6 +1742,7 @@ export const layer = Layer.effect(
       makeBot,
       removeBot,
       deleteRoom,
+      openOrReuseAgentDm,
       setThreadPolicy,
       post,
       scheduleCheckInbox,

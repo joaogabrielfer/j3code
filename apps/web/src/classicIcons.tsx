@@ -271,6 +271,7 @@ export const ArrowDownIcon = /* @__PURE__ */ pierre("arrow-down", IconArrowDown)
 export const ArrowDownUpIcon = /* @__PURE__ */ pierre("arrow-down-up", IconArrowUpDown);
 export const ArrowLeft = /* @__PURE__ */ pierre("arrow-left", IconArrowLeft);
 export const ArrowRight = /* @__PURE__ */ pierre("arrow-right", IconArrowRight);
+export const ArrowLeftRightIcon = /* @__PURE__ */ pierre("arrow-left-right", IconSwap);
 export const ArrowRightLeftIcon = /* @__PURE__ */ pierre("arrow-right-left", IconSwap);
 export const ArrowUpIcon = /* @__PURE__ */ pierre("arrow-up", IconArrowUp);
 export const ArrowUpCircleIcon = /* @__PURE__ */ pierre("arrow-up-circle", IconStatePush);

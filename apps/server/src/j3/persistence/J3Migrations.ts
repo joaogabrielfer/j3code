@@ -424,6 +424,16 @@ const migration008ChannelArchive: J3Migration = {
   run: (sql) => sql`ALTER TABLE j3_channels ADD COLUMN archived_at TEXT`.pipe(Effect.asVoid),
 };
 
+const migration009AgentDm: J3Migration = {
+  id: 9,
+  name: "009_j3_agent_dm",
+  run: (sql) =>
+    Effect.gen(function* () {
+      yield* sql`ALTER TABLE j3_channels ADD COLUMN creator_agent_id TEXT`;
+      yield* sql`ALTER TABLE j3_channels ADD COLUMN auto_archive_after_hours REAL`;
+    }),
+};
+
 export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
   migration001Foundation,
   migration002PoliciesAndShelf,
@@ -433,6 +443,7 @@ export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
   migration006GraphsAndRoutines,
   migration007ArtifactState,
   migration008ChannelArchive,
+  migration009AgentDm,
 ];
 
 export const J3_MIGRATION_HEAD = J3_MIGRATIONS[J3_MIGRATIONS.length - 1]?.id ?? 0;

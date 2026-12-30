@@ -7,7 +7,9 @@ import {
   ArchiveIcon,
   ArchiveX,
   ArrowLeftIcon,
+  ArrowLeftRightIcon,
   ChevronRightIcon,
+  ClockIcon,
   HashIcon,
   PencilIcon,
   PlusIcon,
@@ -26,6 +28,13 @@ import {
   THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
 } from "~/components/chat/threadDetailsPanelStyles";
 import { ScrollArea } from "~/components/ui/scroll-area";
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from "~/components/ui/select";
 import { cn } from "~/lib/utils";
 import { readProject, readThreadShell } from "~/state/entities";
 import { buildThreadRouteParams } from "~/threadRoutes";
@@ -37,6 +46,21 @@ import { useRoomMembers } from "../useBots";
 
 type RoomEntry = ReturnType<typeof useJ3Workspace.getState>["workspace"]["rooms"][number];
 type RoomSubView = "root" | "members" | "media";
+
+const AGENT_DM_AUTO_ARCHIVE_OPTIONS = [
+  { value: "12", hours: 12, label: "12h" },
+  { value: "24", hours: 24, label: "24h" },
+  { value: "48", hours: 48, label: "48h" },
+  { value: "168", hours: 168, label: "7d" },
+  { value: "off", hours: null, label: "Off" },
+] as const;
+
+function resolveAutoArchiveValue(hours: number | null | undefined): string {
+  if (hours === null) return "off";
+  if (hours === undefined) return "24";
+  const match = AGENT_DM_AUTO_ARCHIVE_OPTIONS.find((option) => option.hours === hours);
+  return match ? match.value : "24";
+}
 
 /**
  * Floating room details & config card styled with the exact same
@@ -51,6 +75,11 @@ export function RoomConfigCard(props: {
 }) {
   const { room, panelRef } = props;
   const { channel } = room;
+  const isAgentDm = channel.kind === "agent_dm";
+  const autoArchiveValue = resolveAutoArchiveValue(channel.autoArchiveAfterHours);
+  const autoArchiveLabel =
+    AGENT_DM_AUTO_ARCHIVE_OPTIONS.find((option) => option.value === autoArchiveValue)?.label ??
+    "24h";
   const bots = useJ3Workspace((state) => state.workspace.bots);
   const members = useRoomMembers(room.botIds);
   const [nav, setNav] = useState<{
@@ -172,25 +201,42 @@ export function RoomConfigCard(props: {
                   <div data-thread-details-block>
                     <div
                       className={cn(
-                        "flex h-8 min-w-0 items-center justify-between",
+                        "flex min-w-0 items-center justify-between gap-2",
+                        isAgentDm ? "min-h-8 py-1.5" : "h-8",
                         THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
                       )}
                     >
                       <span className="flex min-w-0 items-center gap-2.5">
-                        <HashIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
-                        <span
-                          className={cn(
-                            "truncate text-inbox-title font-medium text-foreground/90",
-                            THREAD_DETAILS_PANEL_LABEL_CLASS,
-                          )}
-                        >
-                          {roomName(channel.title)}
-                        </span>
-                        {channel.archivedAt ? (
-                          <span className="shrink-0 text-2xs font-normal text-muted-foreground">
-                            Archived
+                        {isAgentDm ? (
+                          <ArrowLeftRightIcon
+                            aria-hidden
+                            className={THREAD_DETAILS_PANEL_ICON_CLASS}
+                          />
+                        ) : (
+                          <HashIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                        )}
+                        <span className="flex min-w-0 flex-col">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "truncate text-inbox-title font-medium text-foreground/90",
+                                THREAD_DETAILS_PANEL_LABEL_CLASS,
+                              )}
+                            >
+                              {isAgentDm ? channel.title : roomName(channel.title)}
+                            </span>
+                            {channel.archivedAt ? (
+                              <span className="shrink-0 text-2xs font-normal text-muted-foreground">
+                                Archived
+                              </span>
+                            ) : null}
                           </span>
-                        ) : null}
+                          {isAgentDm ? (
+                            <span className="truncate text-2xs font-normal text-muted-foreground">
+                              1:1 Agent DM
+                            </span>
+                          ) : null}
+                        </span>
                       </span>
                       <button
                         type="button"
@@ -213,19 +259,21 @@ export function RoomConfigCard(props: {
                     <div className="flex items-center justify-between px-2.5 pt-1 pb-0.5">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                         <UsersIcon aria-hidden className="size-3.5" />
-                        Members · {room.botIds.length + 1}
+                        Members · {room.botIds.length + (!isAgentDm || channel.userJoined ? 1 : 0)}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => go("members", "forward")}
-                        className={cn(
-                          "inline-flex cursor-pointer items-center gap-0.5",
-                          THREAD_DETAILS_PANEL_META_ACTION_CLASS,
-                        )}
-                      >
-                        <PlusIcon className="size-3" />
-                        Add
-                      </button>
+                      {isAgentDm ? null : (
+                        <button
+                          type="button"
+                          onClick={() => go("members", "forward")}
+                          className={cn(
+                            "inline-flex cursor-pointer items-center gap-0.5",
+                            THREAD_DETAILS_PANEL_META_ACTION_CLASS,
+                          )}
+                        >
+                          <PlusIcon className="size-3" />
+                          Add
+                        </button>
+                      )}
                     </div>
                     <div
                       className={cn(
@@ -239,7 +287,9 @@ export function RoomConfigCard(props: {
                           You
                         </span>
                       </span>
-                      <span className="text-2xs text-muted-foreground">Owner</span>
+                      <span className="text-2xs text-muted-foreground">
+                        {isAgentDm && !channel.userJoined ? "Watching" : "Owner"}
+                      </span>
                     </div>
                     {members.map((member) => {
                       const project = projectForBot(member.id);
@@ -311,14 +361,63 @@ export function RoomConfigCard(props: {
                 {/* Room actions */}
                 <div data-workspace-rows>
                   <div data-thread-details-block>
-                    {channel.kind === "group" || channel.kind === "subagent" ? (
+                    {isAgentDm ? (
+                      <div
+                        className={cn(
+                          "flex h-8 min-w-0 items-center justify-between gap-2",
+                          THREAD_DETAILS_PANEL_ROW_CONTENT_CLASS,
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          <ClockIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                          <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>Auto-archive</span>
+                        </span>
+                        <Select
+                          value={autoArchiveValue}
+                          onValueChange={(value) => {
+                            const option = AGENT_DM_AUTO_ARCHIVE_OPTIONS.find(
+                              (candidate) => candidate.value === value,
+                            );
+                            if (!option) return;
+                            void runJ3("Could not update auto-archive", () =>
+                              j3Api.setChannelAutoArchiveHours(channel.id, option.hours),
+                            );
+                          }}
+                        >
+                          <SelectTrigger
+                            size="xs"
+                            variant="ghost"
+                            aria-label="Auto-archive"
+                            className="w-auto min-w-0 shrink-0"
+                          >
+                            <SelectValue>{autoArchiveLabel}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup
+                            align="end"
+                            alignItemWithTrigger={false}
+                            matchTriggerWidth={false}
+                          >
+                            {AGENT_DM_AUTO_ARCHIVE_OPTIONS.map((option) => (
+                              <SelectItem hideIndicator key={option.value} value={option.value}>
+                                {option.label}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    ) : null}
+                    {channel.kind === "group" || channel.kind === "subagent" || isAgentDm ? (
                       <button
                         type="button"
                         onClick={() =>
                           void runJ3(
-                            channel.archivedAt
-                              ? "Could not unarchive group"
-                              : "Could not archive group",
+                            isAgentDm
+                              ? channel.archivedAt
+                                ? "Could not unarchive agent chat"
+                                : "Could not archive agent chat"
+                              : channel.archivedAt
+                                ? "Could not unarchive group"
+                                : "Could not archive group",
                             () => j3Api.archiveChannel(channel.id, !channel.archivedAt),
                           )
                         }
@@ -333,7 +432,13 @@ export function RoomConfigCard(props: {
                           <ArchiveIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
                         )}
                         <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>
-                          {channel.archivedAt ? "Unarchive group" : "Archive group"}
+                          {isAgentDm
+                            ? channel.archivedAt
+                              ? "Unarchive DM"
+                              : "Archive DM"
+                            : channel.archivedAt
+                              ? "Unarchive group"
+                              : "Archive group"}
                         </span>
                       </button>
                     ) : null}

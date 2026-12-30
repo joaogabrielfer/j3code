@@ -1593,9 +1593,7 @@ export const layerOrchestratorToolkit = servedToolkitRegistration(
   OrchestratorHandlers.layer,
 ).pipe(Layer.provide(OrchestratorMcpService.layer), Layer.provide(ThreadMetadataMcpService.layer));
 
-const layerJ3Toolkit = servedToolkitRegistration(J3Toolkit, J3Handlers.layer).pipe(
-  Layer.provide(J3HttpRoutes.layerServices),
-);
+const layerJ3Toolkit = servedToolkitRegistration(J3Toolkit, J3Handlers.layer);
 
 export const layerThreadToolkit = servedToolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = servedToolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
@@ -1725,7 +1723,7 @@ export const layerTools = Layer.mergeAll(
   layerHtmlToolkit,
   layerMessageToolkit,
   layerJ3Toolkit,
-);
+).pipe(Layer.provide(J3HttpRoutes.layerServices));
 
 const enabledWhenFallbackClient = {
   protocolVersion: "2025-06-18",

@@ -1728,6 +1728,42 @@ const make = Effect.gen(function* () {
     }
   >();
 
+  const resolveOrCreateJ3SubagentRoom = Effect.fn(
+    "OrchestratorMcpService.resolveOrCreateJ3SubagentRoom",
+  )(function* (parentThreadId: ThreadId) {
+    const channels = Option.getOrUndefined(yield* Effect.serviceOption(ChannelOrchestratorService));
+    if (channels === undefined) return undefined;
+    const parentChannelId = `thread_${parentThreadId}`;
+    const parentSubagentRooms = (yield* channels.listChannels({ kind: "subagent" })).filter(
+      (candidate) => candidate.parentChannelId === parentChannelId,
+    );
+    const defaultRoom = parentSubagentRooms.find(
+      (candidate) => !candidate.archivedAt && candidate.title.toLowerCase() === "subagents",
+    );
+    return (
+      defaultRoom ??
+      (yield* channels.createChannel({
+        kind: "subagent",
+        title: "subagents",
+        parentChannelId,
+        userJoined: false,
+        pingByDefault: false,
+      }))
+    );
+  });
+
+  const buildSubagentRoomChildGuidance = (
+    channel: { readonly id: string; readonly title: string },
+    parentThreadId: ThreadId,
+  ) =>
+    [
+      "<subagents_room>",
+      `You are a member of the #${channel.title} subagent group room (channelId: ${channel.id}) under parent agent ${parentThreadId}.`,
+      "This is a normal shared chat room for this parent's subagents. It stays quiet to the user unless they join or someone explicitly pings them.",
+      "Use channel_read / channel_post to coordinate with the parent and peer subagents: prefer @!whisper when speaking to a single peer to keep focus, @ping when waking peers, and avoid noisy status chatter.",
+      "</subagents_room>",
+    ].join("\n");
+
   const recordJ3SubagentStart = Effect.fn("OrchestratorMcpService.recordJ3SubagentStart")(
     function* (input: {
       readonly parentThreadId: ThreadId;
@@ -1735,6 +1771,7 @@ const make = Effect.gen(function* () {
       readonly title: string;
       readonly role: string | undefined;
       readonly task?: string;
+      readonly preResolvedChannel?: { readonly id: string; readonly title: string };
     }) {
       j3SubagentRecords.set(input.childThreadId, {
         parentThreadId: input.parentThreadId,
@@ -1748,30 +1785,21 @@ const make = Effect.gen(function* () {
       if (channels === undefined) return;
       const parentChannelId = `thread_${input.parentThreadId}`;
       const childIdStr = String(input.childThreadId);
-      const parentSubagentRooms = (yield* channels.listChannels({ kind: "subagent" })).filter(
-        (candidate) => candidate.parentChannelId === parentChannelId,
-      );
-      let existingAssigned: (typeof parentSubagentRooms)[number] | undefined;
-      for (const candidate of parentSubagentRooms) {
-        const members = yield* channels.listMembers(candidate.id);
-        if (members.some((member) => member.memberId === childIdStr)) {
-          existingAssigned = candidate;
-          break;
+      let channel = input.preResolvedChannel;
+      if (channel === undefined) {
+        const parentSubagentRooms = (yield* channels.listChannels({ kind: "subagent" })).filter(
+          (candidate) => candidate.parentChannelId === parentChannelId,
+        );
+        for (const candidate of parentSubagentRooms) {
+          const members = yield* channels.listMembers(candidate.id);
+          if (members.some((member) => member.memberId === childIdStr)) {
+            channel = candidate;
+            break;
+          }
         }
+        channel ??= yield* resolveOrCreateJ3SubagentRoom(input.parentThreadId);
       }
-      const defaultRoom = parentSubagentRooms.find(
-        (candidate) => !candidate.archivedAt && candidate.title.toLowerCase() === "subagents",
-      );
-      const channel =
-        existingAssigned ??
-        defaultRoom ??
-        (yield* channels.createChannel({
-          kind: "subagent",
-          title: "subagents",
-          parentChannelId,
-          userJoined: false,
-          pingByDefault: false,
-        }));
+      if (channel === undefined) return;
       yield* channels.addMember({
         channelId: channel.id,
         memberKind: "agent",
@@ -1782,13 +1810,7 @@ const make = Effect.gen(function* () {
         memberKind: "agent",
         memberId: childIdStr,
       });
-      const subagentRoomGuidance = [
-        "<subagents_room>",
-        `You are a member of the #${channel.title} subagent group room (channelId: ${channel.id}) under parent agent ${input.parentThreadId}.`,
-        "This is a normal shared chat room for this parent's subagents. It stays quiet to the user unless they join or someone explicitly pings them.",
-        "Use channel_read / channel_post to coordinate with the parent and peer subagents: prefer @!whisper when speaking to a single peer to keep focus, @ping when waking peers, and avoid noisy status chatter.",
-        "</subagents_room>",
-      ].join("\n");
+      const subagentRoomGuidance = buildSubagentRoomChildGuidance(channel, input.parentThreadId);
       setJ3ThreadContextPart(childIdStr, "subagents_room", subagentRoomGuidance);
       setJ3ThreadContextPart(
         String(input.parentThreadId),
@@ -3809,6 +3831,13 @@ const make = Effect.gen(function* () {
         };
       }
       const parentNodeId = parentRun.rootNodeId;
+      const preResolvedSubagentRoom = yield* resolveOrCreateJ3SubagentRoom(
+        scope.thread.threadId,
+      ).pipe(Effect.orElseSucceed(() => undefined));
+      const baseTaskPrompt = taskPrompt(input);
+      const dispatchedTaskPrompt = preResolvedSubagentRoom
+        ? `${buildSubagentRoomChildGuidance(preResolvedSubagentRoom, scope.thread.threadId)}\n\n${baseTaskPrompt}`
+        : baseTaskPrompt;
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
@@ -3825,7 +3854,7 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
-              task: taskPrompt(input),
+              task: dispatchedTaskPrompt,
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
               runtimeMode,
@@ -3881,6 +3910,7 @@ const make = Effect.gen(function* () {
               title: title ?? firstLineTitle(input.task) ?? "task",
               role: input.role,
               task: input.task,
+              ...(preResolvedSubagentRoom ? { preResolvedChannel: preResolvedSubagentRoom } : {}),
             }).pipe(Effect.ignore({ log: true }));
           }
           return yield* input.mode === "wait"

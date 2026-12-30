@@ -6,7 +6,13 @@ import { ThreadId } from "@t3tools/contracts";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { memo, useEffect, useState } from "react";
 
-import { EyeOffIcon, HashIcon, PanelRightIcon, SquareMenuIcon } from "~/classicIcons";
+import {
+  ArrowLeftRightIcon,
+  EyeOffIcon,
+  HashIcon,
+  PanelRightIcon,
+  SquareMenuIcon,
+} from "~/classicIcons";
 import { ChatRightPanel } from "../../components/chat/ChatRightPanel";
 import {
   RightPanelMaximizeControl,
@@ -86,6 +92,7 @@ type RoomEntry = ReturnType<typeof useJ3Workspace.getState>["workspace"]["rooms"
 function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThreadRef }) {
   const { room, panelRef } = props;
   const { channel } = room;
+  const isAgentDm = channel.kind === "agent_dm";
   const botName = useBotHandle();
   const navigate = useNavigate();
   const [layoutElement, setLayoutElement] = useState<HTMLElement | null>(null);
@@ -243,7 +250,11 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-36 [-webkit-app-region:no-drag]"
               />
             ) : null}
-            <HashIcon className="size-4 shrink-0 text-muted-foreground" />
+            {isAgentDm ? (
+              <ArrowLeftRightIcon className="size-4 shrink-0 text-muted-foreground" />
+            ) : (
+              <HashIcon className="size-4 shrink-0 text-muted-foreground" />
+            )}
             {renaming ? (
               <form
                 className="w-64 [-webkit-app-region:no-drag]"
@@ -262,7 +273,9 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
                 />
               </form>
             ) : (
-              <h1 className="min-w-0 truncate text-sm font-medium">{roomName(channel.title)}</h1>
+              <h1 className="min-w-0 truncate text-sm font-medium">
+                {isAgentDm ? channel.title : roomName(channel.title)}
+              </h1>
             )}
           </WorkspacePageHeader>
           {configPresence.present ? (
@@ -298,14 +311,17 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
             {channel.archivedAt ? (
               <div className="chat-composer-lane shrink-0 pb-2">
                 <div className="mx-auto flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2 text-xs">
-                  <span className="text-muted-foreground">This group is archived.</span>
+                  <span className="text-muted-foreground">
+                    {isAgentDm ? "This 1:1 agent chat is archived." : "This group is archived."}
+                  </span>
                   <Button
                     size="xs"
                     variant="outline"
                     className="shrink-0"
                     onClick={() =>
-                      void runJ3("Could not unarchive group", () =>
-                        j3Api.archiveChannel(channel.id, false),
+                      void runJ3(
+                        isAgentDm ? "Could not unarchive agent chat" : "Could not unarchive group",
+                        () => j3Api.archiveChannel(channel.id, false),
                       )
                     }
                   >
@@ -314,7 +330,30 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
                 </div>
               </div>
             ) : null}
-            {channel.kind === "subagent" && !channel.userJoined ? (
+            {isAgentDm && !channel.userJoined && !channel.archivedAt ? (
+              <div className="chat-composer-lane shrink-0">
+                <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-start justify-between gap-3 rounded-2xl border border-border/70 bg-card/70 px-4 py-3 text-sm sm:flex-row sm:items-center">
+                  <span className="text-muted-foreground">
+                    Watching this 1:1 agent chat quietly. Join to send messages or ping members.
+                  </span>
+                  <Button
+                    size="sm"
+                    className="shrink-0"
+                    onClick={() =>
+                      void runJ3("Could not join agent chat", () =>
+                        j3Api.joinChannelAsUser(channel.id),
+                      )
+                    }
+                  >
+                    Join
+                  </Button>
+                </div>
+                <div
+                  aria-hidden
+                  className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                />
+              </div>
+            ) : channel.kind === "subagent" && !channel.userJoined ? (
               <div className="chat-composer-lane shrink-0">
                 <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-start justify-between gap-3 rounded-2xl border border-border/70 bg-card/70 px-4 py-3 text-sm sm:flex-row sm:items-center">
                   <span className="text-muted-foreground">
@@ -335,6 +374,11 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
                   className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
                 />
               </div>
+            ) : isAgentDm && channel.archivedAt && !channel.userJoined ? (
+              <div
+                aria-hidden
+                className="h-[calc(env(safe-area-inset-bottom)+1rem)] shrink-0 sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+              />
             ) : (
               <div className="flex shrink-0 flex-col">
                 <RoomComposer

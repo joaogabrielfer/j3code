@@ -1548,6 +1548,22 @@ export const routesLayer = Layer.unwrap(
           }),
         ),
       ),
+      HttpRouter.add(
+        "PATCH",
+        "/api/j3/channels/:channelId/auto-archive",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const channelId = yield* pathSegment("/api/j3/channels/", "/auto-archive");
+            const raw = yield* readBodyWithPathId(channelId, ["channelId", "id"]);
+            const input = yield* Schema.decodeUnknownEffect(
+              Schema.Struct({ hours: Schema.NullOr(Schema.Number) }),
+            )(raw);
+            const channel = yield* channels.setChannelAutoArchiveHours(channelId, input.hours);
+            return jsonResponse({ channel });
+          }),
+        ),
+      ),
 
       // --- Phase 3: Semantic Idea Boards ---
       HttpRouter.add(

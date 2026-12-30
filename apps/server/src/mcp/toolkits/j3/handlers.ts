@@ -143,11 +143,12 @@ const memoryTreeId = Effect.fn("J3Tools.memoryTreeId")(function* (
 
 const roomsOf = Effect.fn("J3Tools.roomsOf")(function* (threadId: string) {
   const channels = yield* ChannelOrchestratorService;
-  const [groupRooms, subagentRooms] = yield* Effect.all([
+  const [groupRooms, subagentRooms, agentDmRooms] = yield* Effect.all([
     channels.listChannels({ kind: "group" }),
     channels.listChannels({ kind: "subagent" }),
+    channels.listChannels({ kind: "agent_dm" }),
   ]);
-  const rooms = [...groupRooms, ...subagentRooms];
+  const rooms = [...groupRooms, ...subagentRooms, ...agentDmRooms];
   const parentChannelId = `thread_${threadId}`;
   const joined = yield* Effect.forEach(rooms, (room) =>
     room.kind === "subagent" && room.parentChannelId === parentChannelId
@@ -893,7 +894,7 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       return { ok: true as const };
     }).pipe(failing),
   ),
-  channel_archive: McpToolAccess.actsAsCaller(({ channelId, archived }) =>
+  channel_archive: McpToolAccess.actsAsCaller(({ channelId, archived, autoArchiveHours }) =>
     Effect.gen(function* () {
       const ownThreadId = yield* callerId;
       const channels = yield* ChannelOrchestratorService;
@@ -901,8 +902,12 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       if (existing === null) {
         return yield* invalid(`Room not found: ${channelId}.`);
       }
-      if (existing.kind !== "subagent" && existing.kind !== "group") {
-        return yield* invalid("Only subagent or group rooms can be archived.");
+      if (
+        existing.kind !== "subagent" &&
+        existing.kind !== "group" &&
+        existing.kind !== "agent_dm"
+      ) {
+        return yield* invalid("Only subagent, group, or agent_dm rooms can be archived.");
       }
       const isParent = existing.parentChannelId === `thread_${ownThreadId}`;
       const members = yield* channels.listMembers(existing.id);
@@ -910,13 +915,110 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       if (!isParent && !isMember) {
         return yield* invalid(`You are not a member of room ${channelId}.`);
       }
+      let current = existing;
+      if (autoArchiveHours !== undefined) {
+        current = yield* channels.setChannelAutoArchiveHours(existing.id, autoArchiveHours);
+        if (archived === undefined) {
+          return {
+            channelId: current.id,
+            title: current.title,
+            archived: current.archivedAt !== null,
+            archivedAt: current.archivedAt ?? null,
+            autoArchiveAfterHours: current.autoArchiveAfterHours ?? null,
+          };
+        }
+      }
       const nextArchived = archived ?? true;
-      const updated = yield* channels.setChannelArchived(existing.id, nextArchived);
+      if (
+        current.kind === "agent_dm" &&
+        nextArchived &&
+        current.creatorAgentId !== null &&
+        current.creatorAgentId !== undefined &&
+        current.creatorAgentId !== ownThreadId
+      ) {
+        const latest = (yield* channels.listMessages(current.id, ownThreadId)).at(-1);
+        const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+        yield* (yield* RoomService).post({
+          channelId: current.id,
+          body: "Ready to archive this 1:1 when you're done.",
+          senderKind: "agent",
+          senderId: ownThreadId,
+          deliveryMode: "ping",
+          targetAgentIds: [current.creatorAgentId],
+          hopCount: computeNextAgentHopCount(latest, nowMs),
+        });
+        return {
+          channelId: current.id,
+          title: current.title,
+          archived: false,
+          archiveRequested: true,
+          archivedAt: null,
+          autoArchiveAfterHours: current.autoArchiveAfterHours ?? null,
+        };
+      }
+      const updated = yield* channels.setChannelArchived(current.id, nextArchived);
       return {
         channelId: updated.id,
         title: updated.title,
         archived: updated.archivedAt !== null,
         archivedAt: updated.archivedAt ?? null,
+        autoArchiveAfterHours: updated.autoArchiveAfterHours ?? null,
+      };
+    }).pipe(failing),
+  ),
+  agent_dm: McpToolAccess.actsAsCaller(({ targetAgent, message, autoArchiveHours }) =>
+    Effect.gen(function* () {
+      const ownThreadId = yield* callerId;
+      const registry = yield* AgentRegistryService;
+      const allBots = yield* registry.listAgents();
+      const clean = targetAgent.replace(/^@+/, "").trim();
+      const wanted = normalizeAgentHandle(targetAgent);
+      const matchedBot = allBots.find(
+        (candidate) =>
+          candidate.id === clean ||
+          candidate.name.toLowerCase() === clean.toLowerCase() ||
+          normalizeAgentHandle(candidate.name) === wanted,
+      );
+      let targetAgentId = matchedBot?.id ?? null;
+      if (targetAgentId === null) {
+        const threads = yield* ThreadManagementService;
+        const shell = yield* threads
+          .getThreadShell(ThreadId.make(clean))
+          .pipe(Effect.orElseSucceed(() => null));
+        if (shell !== null && shell.deletedAt === null) {
+          targetAgentId = String(shell.id);
+        }
+      }
+      if (targetAgentId === null) {
+        return yield* invalid(`Unknown agent ${targetAgent}.`);
+      }
+      if (targetAgentId === ownThreadId) {
+        return yield* invalid("Cannot open an agent 1:1 DM with yourself.");
+      }
+      const rooms = yield* RoomService;
+      const { channel, reused } = yield* rooms.openOrReuseAgentDm({
+        creatorAgentId: ownThreadId,
+        targetAgentId,
+        ...(autoArchiveHours === undefined ? {} : { autoArchiveHours }),
+      });
+      const channels = yield* ChannelOrchestratorService;
+      const latest = (yield* channels.listMessages(channel.id, ownThreadId)).at(-1);
+      const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+      const posted = yield* rooms.post({
+        channelId: channel.id,
+        body: message,
+        senderKind: "agent",
+        senderId: ownThreadId,
+        deliveryMode: "ping",
+        targetAgentIds: [targetAgentId],
+        hopCount: computeNextAgentHopCount(latest, nowMs),
+      });
+      return {
+        channelId: channel.id,
+        title: channel.title,
+        reused,
+        autoArchiveAfterHours: channel.autoArchiveAfterHours ?? null,
+        messageId: posted.message.id,
       };
     }).pipe(failing),
   ),

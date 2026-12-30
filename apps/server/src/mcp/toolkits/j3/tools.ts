@@ -630,16 +630,39 @@ const ChannelArchive = writing(
   Tool.make("channel_archive", {
     ...shared,
     description:
-      "Archive (or unarchive with `archived: false`) a subagent or group room when its task is finished. Keeps the sidebar uncluttered while remaining recoverable in the Archived dropdown.",
+      "Archive (or unarchive with `archived: false`) a subagent, group, or 1:1 agent_dm room when done. Pass `autoArchiveHours` (0 or null to disable) to adjust a 1:1's auto-archive timer without archiving.",
     parameters: Schema.Struct({
       channelId: TrimmedNonEmptyString,
       archived: Schema.optionalKey(Schema.Boolean),
+      autoArchiveHours: Schema.optionalKey(Schema.NullOr(Schema.Number)),
     }),
     success: Schema.Struct({
       channelId: Schema.String,
       title: Schema.String,
       archived: Schema.Boolean,
+      archiveRequested: Schema.optional(Schema.Boolean),
       archivedAt: Schema.NullOr(Schema.String),
+      autoArchiveAfterHours: Schema.optional(Schema.NullOr(Schema.Number)),
+    }),
+  }),
+);
+const AgentDm = writing(
+  "Message another agent 1:1",
+  Tool.make("agent_dm", {
+    ...shared,
+    description:
+      "Open or reuse a 1:1 DM channel with another agent and post a message waking it. Auto-archives after 24h inactive by default.",
+    parameters: Schema.Struct({
+      targetAgent: TrimmedNonEmptyString,
+      message: TrimmedNonEmptyString,
+      autoArchiveHours: Schema.optionalKey(Schema.NullOr(Schema.Number)),
+    }),
+    success: Schema.Struct({
+      channelId: Schema.String,
+      title: Schema.String,
+      reused: Schema.Boolean,
+      autoArchiveAfterHours: Schema.NullOr(Schema.Number),
+      messageId: Schema.String,
     }),
   }),
 );
@@ -886,6 +909,7 @@ export const J3Toolkit = Toolkit.make(
   ChannelJoin,
   ChannelDelete,
   ChannelArchive,
+  AgentDm,
   ChannelMoveProject,
   BotMake,
   BotRemove,
