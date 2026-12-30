@@ -1,8 +1,10 @@
-// oxlint-disable unicorn/require-post-message-target-origin t3code/no-low-value-comments t3code/prefer-effect-fn t3code/no-inline-schema-compile effecttsgo/any-unknown-in-error-context effecttsgo/effect-fn-opportunity effecttsgo/prefer-typed-schema-decoder -- pre-existing J3 HTTP routes; incremental cleanup tracked separately.
+// oxlint-disable unicorn/require-post-message-target-origin t3code/no-low-value-comments t3code/prefer-effect-fn t3code/no-inline-schema-compile effecttsgo/any-unknown-in-error-context effecttsgo/effect-fn-opportunity effecttsgo/node-builtin-import effecttsgo/prefer-typed-schema-decoder -- pre-existing J3 HTTP routes; incremental cleanup tracked separately.
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as NodeCrypto from "node:crypto";
 import {
   HttpClient,
   HttpClientRequest,
@@ -15,6 +17,7 @@ import {
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  CommandId,
   J3_CLIENT_CAPABILITY,
   J3AddChannelMemberInput,
   J3AgentPermissions,
@@ -59,6 +62,8 @@ import {
   J3UpdateQueuedMessageInput,
   J3UpdateQueueTaskInput,
   J3WorkingSetPinInput,
+  MessageId,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 
@@ -66,13 +71,16 @@ import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import {
   failEnvironmentAuthInvalid,
   failEnvironmentInternal,
+  failEnvironmentNotFound,
   failEnvironmentScopeRequired,
 } from "../auth/http.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AgentRegistryService from "./AgentRegistryService.ts";
 import * as ArtifactService from "./ArtifactService.ts";
 import * as ChannelOrchestratorService from "./ChannelOrchestratorService.ts";
 import * as GraphService from "./GraphService.ts";
+import * as HeadlessVerifyService from "./HeadlessVerifyService.ts";
 import * as InboxActivityService from "./InboxActivityService.ts";
 import * as MobileProjectionService from "./MobileProjectionService.ts";
 import * as OptMemService from "./OptMemService.ts";
@@ -213,6 +221,74 @@ const readBodyWithPathId = (pathId: string, bodyIdKeys: ReadonlyArray<string>) =
     return raw;
   });
 
+const isoString = (value: DateTime.Utc | string | null): string | null => {
+  if (value === null) return null;
+  return typeof value === "string" ? value : DateTime.formatIso(value);
+};
+
+const shellStatus = (shell: {
+  readonly archivedAt: unknown;
+  readonly activeRunId: unknown;
+}): "archived" | "running" | "idle" =>
+  shell.archivedAt ? "archived" : shell.activeRunId ? "running" : "idle";
+
+const resolveAgentTarget = (agentIdOrHandle: string) =>
+  Effect.gen(function* () {
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const agents = yield* AgentRegistryService.AgentRegistryService;
+    const clean = agentIdOrHandle.replace(/^@+/, "").trim();
+    const directShell =
+      clean.length === 0
+        ? null
+        : yield* threads
+            .getThreadShell(ThreadId.make(clean))
+            .pipe(Effect.orElseSucceed(() => null));
+    const allAgents = yield* agents.listAgents();
+    const byId = allAgents.find((candidate) => candidate.id === clean) ?? null;
+    if (directShell !== null) return { shell: directShell, agent: byId };
+    const wanted = AgentRegistryService.normalizeAgentHandle(agentIdOrHandle);
+    const matched = allAgents.find(
+      (candidate) => AgentRegistryService.normalizeAgentHandle(candidate.name) === wanted,
+    );
+    if (matched === undefined) {
+      return yield* failEnvironmentNotFound("thread_not_found");
+    }
+    const shell = yield* threads
+      .getThreadShell(ThreadId.make(matched.id))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (shell === null) return yield* failEnvironmentNotFound("thread_not_found");
+    return { shell, agent: matched };
+  });
+
+const VerifyActionSchema = Schema.Struct({
+  click: Schema.optionalKey(TrimmedNonEmptyString),
+  fill: Schema.optionalKey(
+    Schema.Struct({
+      selector: TrimmedNonEmptyString,
+      value: Schema.String,
+    }),
+  ),
+  waitMs: Schema.optionalKey(Schema.Number),
+});
+
+const VerifyRequestSchema = Schema.Struct({
+  target: Schema.Literals(["plugin", "artifact", "url"]),
+  idOrUrl: TrimmedNonEmptyString,
+  projectId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  width: Schema.optionalKey(Schema.Number),
+  height: Schema.optionalKey(Schema.Number),
+  theme: Schema.optionalKey(Schema.Literals(["dark", "light"])),
+  waitMs: Schema.optionalKey(Schema.Number),
+  actions: Schema.optionalKey(Schema.Array(VerifyActionSchema)),
+});
+
+const SendAgentMessageSchema = Schema.Struct({
+  text: TrimmedNonEmptyString,
+  mode: Schema.optionalKey(Schema.Literals(["queue", "steer", "auto"])),
+  wait: Schema.optionalKey(Schema.Boolean),
+  timeoutMs: Schema.optionalKey(Schema.Number),
+});
+
 export const routesLayer = Layer.unwrap(
   Effect.gen(function* () {
     const scratch = yield* ScratchChannelService.ScratchChannelService;
@@ -229,6 +305,8 @@ export const routesLayer = Layer.unwrap(
     const rooms = yield* RoomService.RoomService;
     const graphs = yield* GraphService.GraphService;
     const plugins = yield* PluginRegistryService.PluginRegistryService;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const headlessVerify = yield* HeadlessVerifyService.HeadlessVerifyService;
 
     return Layer.mergeAll(
       HttpRouter.add(
@@ -682,6 +760,164 @@ export const routesLayer = Layer.unwrap(
             if (!id) return jsonResponse({ error: "Invalid agent id" }, 400);
             yield* agents.deleteAgent(id);
             return jsonResponse({ ok: true });
+          }),
+        ),
+      ),
+
+      // --- Decoupled Headless Agent REST API ---
+      HttpRouter.add(
+        "GET",
+        "/api/j3/health",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const snapshot = yield* rooms.snapshot();
+            const activeAgentIds = [
+              ...new Set(
+                [...snapshot.rooms, ...(snapshot.subagentRooms ?? [])].flatMap(
+                  (room) => room.thinkingBotIds,
+                ),
+              ),
+            ];
+            return jsonResponse({
+              ok: true,
+              uptimeSec: Math.floor(process.uptime()),
+              botsCount: snapshot.bots.length,
+              roomsCount: snapshot.rooms.length,
+              subagentRoomsCount: (snapshot.subagentRooms ?? []).length,
+              activeAgentIds,
+            });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "GET",
+        "/api/j3/agents/:agentId/status",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const agentId = parsePathSegment(url.pathname, "/api/j3/agents/", "/status");
+            if (!agentId) return jsonResponse({ error: "Invalid agent id" }, 400);
+            const { shell, agent } = yield* resolveAgentTarget(agentId);
+            return jsonResponse({
+              agentId: String(shell.id),
+              name: agent?.name ?? shell.title,
+              title: shell.title,
+              projectId: String(shell.projectId),
+              status: shellStatus(shell),
+              activeRunId: shell.activeRunId === null ? null : String(shell.activeRunId),
+              latestRunId: shell.latestRunId === null ? null : String(shell.latestRunId),
+              archivedAt: isoString(shell.archivedAt),
+            });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "GET",
+        "/api/j3/agents/:agentId/messages",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationReadScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const agentId = parsePathSegment(url.pathname, "/api/j3/agents/", "/messages");
+            if (!agentId) return jsonResponse({ error: "Invalid agent id" }, 400);
+            const rawLimit = url.searchParams.get("limit");
+            const parsedLimit = rawLimit === null ? 50 : Number.parseInt(rawLimit, 10);
+            const limit = Number.isFinite(parsedLimit)
+              ? Math.min(200, Math.max(1, parsedLimit))
+              : 50;
+            const { shell } = yield* resolveAgentTarget(agentId);
+            const records = yield* threads.getProjectThreadRecords(
+              { projectId: shell.projectId, threadId: shell.id },
+              ["messages"],
+            );
+            return jsonResponse({
+              agentId: String(shell.id),
+              title: shell.title,
+              status: shellStatus(shell),
+              messages: records.messages.slice(-limit).map((message) => ({
+                id: String(message.id),
+                role: message.role,
+                text: message.text,
+                createdAt: isoString(message.createdAt),
+              })),
+            });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "POST",
+        "/api/j3/agents/:agentId/send",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const url = new URL(request.url, "http://localhost");
+            const agentId = parsePathSegment(url.pathname, "/api/j3/agents/", "/send");
+            if (!agentId) return jsonResponse({ error: "Invalid agent id" }, 400);
+            const input = yield* readJsonBody(SendAgentMessageSchema);
+            const { shell } = yield* resolveAgentTarget(agentId);
+            const sent = yield* threads.sendToThread({
+              projectId: shell.projectId,
+              threadId: shell.id,
+              commandId: CommandId.make("j3-api:" + NodeCrypto.randomUUID()),
+              messageId: MessageId.make(NodeCrypto.randomUUID()),
+              text: input.text,
+              attachments: [],
+              mode: input.mode ?? "queue",
+              createdBy: "user",
+              creationSource: "server",
+            });
+            if (input.wait !== true) {
+              return jsonResponse({
+                agentId: String(shell.id),
+                runId: String(sent.run.id),
+                status: "queued",
+              });
+            }
+            const timeoutMs = Math.min(600_000, Math.max(1_000, input.timeoutMs ?? 120_000));
+            const waited = yield* threads.waitForThread({
+              projectId: shell.projectId,
+              threadId: shell.id,
+              runId: sent.run.id,
+              timeoutMs,
+            });
+            const records = yield* threads.getProjectThreadRecords(
+              { projectId: shell.projectId, threadId: shell.id },
+              ["messages"],
+              { runIds: [sent.run.id] },
+            );
+            const runAssistant = records.messages.filter(
+              (message) =>
+                message.role === "assistant" && String(message.runId) === String(sent.run.id),
+            );
+            const fallbackAssistant = records.messages.filter(
+              (message) => message.role === "assistant",
+            );
+            const latestAssistant =
+              (runAssistant.length > 0 ? runAssistant : fallbackAssistant).at(-1) ?? null;
+            return jsonResponse({
+              agentId: String(shell.id),
+              runId: String(sent.run.id),
+              status: waited.run?.status ?? "unknown",
+              timedOut: waited.timedOut,
+              reply: latestAssistant?.text ?? null,
+            });
+          }),
+        ),
+      ),
+      HttpRouter.add(
+        "POST",
+        "/api/j3/verify",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const body = yield* readJsonBody(VerifyRequestSchema);
+            const result = yield* headlessVerify.verify(body);
+            return jsonResponse({ result });
           }),
         ),
       ),
@@ -1974,11 +2210,17 @@ const graphSchedulerLayer = Layer.effectDiscard(
   }),
 ).pipe(Layer.provide(graphServicesLayer));
 
+const headlessVerifyLayer = HeadlessVerifyService.layer.pipe(
+  Layer.provideMerge(PluginRegistryService.layer),
+  Layer.provide(graphServicesLayer),
+);
+
 /** One instance for the HTTP routes and the MCP tools: rooms track in memory who is answering. */
 export const layerServices = Layer.mergeAll(
   graphServicesLayer,
   graphSchedulerLayer,
   PluginRegistryService.layer,
+  headlessVerifyLayer,
 );
 
 export const layer = routesLayer.pipe(Layer.provide(layerServices));

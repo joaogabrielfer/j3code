@@ -17,6 +17,7 @@ import {
   computeNextAgentHopCount,
 } from "../../../j3/ChannelOrchestratorService.ts";
 import { GraphService } from "../../../j3/GraphService.ts";
+import { HeadlessVerifyService } from "../../../j3/HeadlessVerifyService.ts";
 import { InboxActivityService } from "../../../j3/InboxActivityService.ts";
 import { OptMemService } from "../../../j3/OptMemService.ts";
 import { QueueService } from "../../../j3/QueueService.ts";
@@ -1047,6 +1048,24 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
         refs.getOutgoingLinks(ref),
       ]);
       return { backlinks, outgoing };
+    }).pipe(failing),
+  ),
+  ui_verify: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const verify = yield* HeadlessVerifyService;
+      let projectId = input.projectId;
+      if (input.target === "plugin" && projectId === undefined) {
+        const threadId = yield* callerId;
+        const threads = yield* ThreadManagementService;
+        const shell = yield* threads
+          .getThreadShell(ThreadId.make(threadId))
+          .pipe(Effect.orElseSucceed(() => null));
+        projectId = shell === null ? null : String(shell.projectId);
+      }
+      return yield* verify.verify({
+        ...input,
+        ...(projectId === undefined ? {} : { projectId }),
+      });
     }).pipe(failing),
   ),
   thread_move_project: McpToolAccess.actsAsCaller(({ threadId, projectId, scratch }) =>

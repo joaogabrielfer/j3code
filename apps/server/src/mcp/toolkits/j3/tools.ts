@@ -26,6 +26,7 @@ import * as AgentRegistryService from "../../../j3/AgentRegistryService.ts";
 import * as ArtifactService from "../../../j3/ArtifactService.ts";
 import * as ChannelOrchestratorService from "../../../j3/ChannelOrchestratorService.ts";
 import * as GraphService from "../../../j3/GraphService.ts";
+import * as HeadlessVerifyService from "../../../j3/HeadlessVerifyService.ts";
 import * as InboxActivityService from "../../../j3/InboxActivityService.ts";
 import * as OptMemService from "../../../j3/OptMemService.ts";
 import * as QueueService from "../../../j3/QueueService.ts";
@@ -47,6 +48,7 @@ const shared = {
     ArtifactService.ArtifactService,
     ChannelOrchestratorService.ChannelOrchestratorService,
     GraphService.GraphService,
+    HeadlessVerifyService.HeadlessVerifyService,
     InboxActivityService.InboxActivityService,
     OptMemService.OptMemService,
     QueueService.QueueService,
@@ -789,6 +791,48 @@ const ThreadMoveProject = writing(
   true,
 );
 
+const UiVerifyAction = Schema.Struct({
+  click: Schema.optionalKey(TrimmedNonEmptyString),
+  fill: Schema.optionalKey(
+    Schema.Struct({
+      selector: TrimmedNonEmptyString,
+      value: Schema.String,
+    }),
+  ),
+  waitMs: Schema.optionalKey(Schema.Number),
+});
+const UiVerify = reading(
+  "Verify UI headlessly",
+  Tool.make("ui_verify", {
+    ...shared,
+    description:
+      "Render a J3 plugin, HTML artifact, or local loopback URL in a headless browser (never opens a desktop window). Returns console/page errors, overflow px, text preview, and a screenshotPath you can inspect with read_file.",
+    parameters: Schema.Struct({
+      target: Schema.Literals(["plugin", "artifact", "url"]),
+      idOrUrl: TrimmedNonEmptyString,
+      projectId: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+      width: Schema.optionalKey(Schema.Number),
+      height: Schema.optionalKey(Schema.Number),
+      theme: Schema.optionalKey(Schema.Literals(["dark", "light"])),
+      waitMs: Schema.optionalKey(Schema.Number),
+      actions: Schema.optionalKey(Schema.Array(UiVerifyAction)),
+    }),
+    success: Schema.Struct({
+      ok: Schema.Boolean,
+      screenshotPath: Schema.String,
+      viewport: Schema.Struct({ width: Schema.Number, height: Schema.Number }),
+      consoleErrors: Schema.Array(Schema.String),
+      consoleWarnings: Schema.Array(Schema.String),
+      pageErrors: Schema.Array(Schema.String),
+      horizontalOverflowPx: Schema.Number,
+      textPreview: Schema.String,
+      emittedMessages: Schema.Array(Schema.String),
+      openedRefs: Schema.Array(Schema.String),
+      durationMs: Schema.Number,
+    }),
+  }),
+);
+
 export const J3Toolkit = Toolkit.make(
   ArtifactRead,
   ArtifactCreate,
@@ -835,4 +879,5 @@ export const J3Toolkit = Toolkit.make(
   WorkingSetUnpin,
   RefBacklinks,
   ThreadMoveProject,
+  UiVerify,
 );
