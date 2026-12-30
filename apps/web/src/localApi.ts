@@ -66,7 +66,8 @@ export function createLocalApi(): AppLocalApi {
         source?: ContextMenuSource,
       ): Promise<T | null> => {
         const m = await getMessages();
-        if (window.desktopBridge && window.desktopBridge.getClientPlatform() !== "darwin") {
+        const platform = window.desktopBridge?.getClientPlatform();
+        if (window.desktopBridge && platform !== "darwin" && platform !== "linux") {
           return window.desktopBridge.showContextMenu(items, position, source) as Promise<T | null>;
         }
         return showContextMenuFallback(items, position, source, m);
