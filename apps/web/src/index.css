@@ -2010,6 +2010,17 @@ body {
   padding-right: var(--desktop-window-right-resize-inset);
 }
 
+/* Give installed iOS/mobile PWAs extra breathing room below the Dynamic Island & Live Activity blur. */
+@media (display-mode: standalone) {
+  :root {
+    --workspace-controls-top: calc(env(safe-area-inset-top) + 12px);
+  }
+
+  #root {
+    padding-top: calc(max(env(safe-area-inset-top), 0px) + 12px);
+  }
+}
+
 /* Pinch zoom pans the visual viewport only when scrolling chains out of every container, so
    containment (kept at scale 1 to stop rubber-banding) is released while zoomed. */
 :root[data-pinch-zoomed] :is(#root, #root *) {
