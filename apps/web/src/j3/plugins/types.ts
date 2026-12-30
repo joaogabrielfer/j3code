@@ -102,7 +102,7 @@ export const J3_PLUGINS = [
 const customPluginCache = new Map<string, J3InstalledPlugin>();
 
 export function registerInstalledJ3Plugins(plugins: ReadonlyArray<J3InstalledPlugin>) {
-  customPluginCache.clear();
+  // Merge by id so project-scoped fetches in one tab do not evict plugins registered for another project.
   for (const plugin of plugins) {
     customPluginCache.set(plugin.id, plugin);
   }

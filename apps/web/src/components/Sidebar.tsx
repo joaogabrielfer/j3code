@@ -93,7 +93,13 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { type AnyRouter, type HistoryState, useMatches, useRouter } from "@tanstack/react-router";
+import {
+  type AnyRouter,
+  type HistoryState,
+  useMatches,
+  useParams,
+  useRouter,
+} from "@tanstack/react-router";
 
 import {
   isAtomCommandInterrupted,
@@ -654,6 +660,10 @@ function useSidebarThreads(input: {
   readonly roomsActiveAt: (group: SidebarProjectSnapshot) => number | null;
   readonly isBot: (thread: EnvironmentThreadShell) => boolean;
   readonly isScratch: (thread: EnvironmentThreadShell) => boolean;
+  readonly subagentRoomsByParent: ReadonlyMap<
+    string,
+    ReadonlyArray<(typeof EMPTY_SUBAGENT_ROOMS)[number]>
+  >;
 }) {
   const {
     lens,
@@ -867,9 +877,22 @@ function useSidebarThreads(input: {
         cur = threadsByKey.get(parentKey);
       }
       if (ancestorKey) {
-        const bucket = innerByAncestorKey.get(ancestorKey);
-        if (bucket) bucket.push(inner);
-        else innerByAncestorKey.set(ancestorKey, [inner]);
+        const ancestor = threadsByKey.get(ancestorKey);
+        const parentHasSubagentRoom =
+          ancestor !== undefined &&
+          (input.subagentRoomsByParent.get(`thread_${ancestor.id}`)?.length ?? 0) > 0;
+        const innerKey = threadShellKey(inner);
+        const keepLooseSubagent =
+          !parentHasSubagentRoom ||
+          inner.lineage.relationshipToParent !== "subagent" ||
+          innerKey === input.routeThreadKey ||
+          innerKey === routeRowThreadKey ||
+          liftOf(inner)?.lift === "needs";
+        if (keepLooseSubagent) {
+          const bucket = innerByAncestorKey.get(ancestorKey);
+          if (bucket) bucket.push(inner);
+          else innerByAncestorKey.set(ancestorKey, [inner]);
+        }
       }
     }
   }
@@ -1472,6 +1495,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     else subagentRoomsByParent.set(parentId, [room]);
   }
   const expandedSubagentParents = useJ3Ui((state) => state.expandedSubagentParents);
+  const openChannelId = useParams({ strict: false, select: (params) => params.channelId ?? null });
   const botHandles = useBotHandles();
   const rooms = rawRooms.toSorted((left, right) =>
     right.channel.updatedAt.localeCompare(left.channel.updatedAt),
@@ -1916,6 +1940,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     isBot: (thread) => botIdSet.has(thread.id),
     isScratch: (thread) =>
       projectByKey.get(`${thread.environmentId}:${thread.projectId}`)?.isScratch === true,
+    subagentRoomsByParent,
   });
 
   // A closed Idle section lists only the open thread, so it takes no drops, as a closed Pinned.
@@ -4603,11 +4628,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const isBot = botIdSet.has(thread.id);
                       const attachedSubagentRooms =
                         subagentRoomsByParent.get(`thread_${thread.id}`) ?? EMPTY_SUBAGENT_ROOMS;
-                      const totalChildCount = childCount + attachedSubagentRooms.length;
+                      const hasOpenSubagentRoom =
+                        openChannelId !== null &&
+                        attachedSubagentRooms.some((room) => room.channel.id === openChannelId);
+                      const subagentMemberIds = new Set<string>();
+                      for (const room of attachedSubagentRooms) {
+                        for (const botId of room.botIds) {
+                          if (botId !== thread.id) subagentMemberIds.add(botId);
+                        }
+                      }
+                      const subagentRoomBadgeCount =
+                        attachedSubagentRooms.length === 0
+                          ? 0
+                          : subagentMemberIds.size > 0
+                            ? subagentMemberIds.size
+                            : attachedSubagentRooms.length;
+                      const totalChildCount =
+                        childCount === 0
+                          ? subagentRoomBadgeCount
+                          : Math.max(childCount, subagentRoomBadgeCount);
                       const isExpanded =
                         subagentsExpanded ||
                         (attachedSubagentRooms.length > 0 &&
-                          expandedSubagentParents[threadKey] === true);
+                          (expandedSubagentParents[threadKey] === true || hasOpenSubagentRoom));
                       const rowVariant = outline
                         ? "outline"
                         : folderRow

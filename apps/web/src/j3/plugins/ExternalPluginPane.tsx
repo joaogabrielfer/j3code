@@ -111,10 +111,14 @@ export function ExternalPluginPane(
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
 
-  const baseSrc = plugin
+  const rawSrc = plugin
     ? (plugin.entryUrl ??
       (plugin.backendUrl ? `/api/j3/plugins/${encodeURIComponent(plugin.id)}/proxy/` : null))
     : null;
+  const baseSrc =
+    rawSrc && projectId
+      ? `${rawSrc}${rawSrc.includes("?") ? "&" : "?"}projectId=${encodeURIComponent(projectId)}`
+      : rawSrc;
 
   // Fetch plugin HTML with J3 desktop/web auth credentials so sandboxed iframes (opaque origin)
   // never hit EnvironmentAuthInvalidError.

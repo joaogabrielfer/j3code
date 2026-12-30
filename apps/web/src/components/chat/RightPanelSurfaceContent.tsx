@@ -318,6 +318,7 @@ export function RightPanelSurfaceContent(props: {
           key={`${scopedThreadKey(threadRef)}:${surface.id}`}
           panelRef={threadRef}
           channelId={threadChannelId(threadRef.threadId)}
+          projectId={props.files.projectId ?? props.pullRequest.projectId ?? null}
           pluginId={surface.pluginId}
           refUri={surface.refUri}
           visible={visible}

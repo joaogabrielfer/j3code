@@ -182,6 +182,99 @@ const ROW_UNITS = 8;
 const ROW_SEPARATOR_UNITS = 0.5;
 const LIST_CHROME_UNITS = 15.5;
 
+const OPENCODE_GO_SECTION = "OpenCode Go";
+const OPENCODE_API_SECTION = "OpenCode API";
+const OPENCODE_GO_LEGACY_SECTION = "OpenCode Go Legacy";
+const LEGACY_SECTION = "Legacy";
+
+function isOpenCodeGoModel(model: { slug: string; subProvider?: string | undefined }): boolean {
+  const slugLower = model.slug.toLowerCase();
+  const subProviderLower = model.subProvider?.trim().toLowerCase() ?? "";
+  return (
+    slugLower.startsWith("opencode-go/") ||
+    subProviderLower === "opencode go" ||
+    subProviderLower === "opencode-go"
+  );
+}
+
+function synthesizeSubProviderSections<
+  T extends { slug: string; subProvider?: string | undefined; isLegacy?: boolean | undefined },
+>(input: {
+  instanceId: ProviderInstanceId;
+  driverKind: ProviderDriverKind | undefined;
+  models: ReadonlyArray<T>;
+  isLegacyModel: (model: T) => boolean;
+}): {
+  ungrouped: T[];
+  sections: Array<{
+    key: string;
+    name: string;
+    unavailableReason: string | undefined;
+    models: T[];
+  }>;
+} | null {
+  const isOpenCodeLike =
+    input.driverKind === "opencode" ||
+    input.models.some((model) => model.slug.toLowerCase().startsWith("opencode-go/"));
+  if (isOpenCodeLike) {
+    const goModels: T[] = [];
+    const apiModels: T[] = [];
+    const goLegacyModels: T[] = [];
+    const legacyModels: T[] = [];
+    for (const model of input.models) {
+      const legacy = input.isLegacyModel(model);
+      const go = isOpenCodeGoModel(model);
+      if (legacy) {
+        (go ? goLegacyModels : legacyModels).push(model);
+      } else {
+        (go ? goModels : apiModels).push(model);
+      }
+    }
+    const candidates = [
+      { name: OPENCODE_GO_SECTION, models: goModels },
+      { name: OPENCODE_API_SECTION, models: apiModels },
+      { name: OPENCODE_GO_LEGACY_SECTION, models: goLegacyModels },
+      { name: LEGACY_SECTION, models: legacyModels },
+    ].filter((bucket) => bucket.models.length > 0);
+    if (candidates.length < 2) return null;
+    return {
+      ungrouped: [],
+      sections: candidates.map((bucket) => ({
+        key: modelPickerSubProviderSectionKey(input.instanceId, bucket.name),
+        name: bucket.name,
+        unavailableReason: undefined,
+        models: bucket.models,
+      })),
+    };
+  }
+
+  const ungrouped: T[] = [];
+  const buckets = new Map<string, T[]>();
+  for (const model of input.models) {
+    const name = model.subProvider?.trim();
+    if (!name) {
+      ungrouped.push(model);
+      continue;
+    }
+    const existing = buckets.get(name);
+    if (existing) {
+      existing.push(model);
+    } else {
+      buckets.set(name, [model]);
+    }
+  }
+  if (buckets.size < 2) return null;
+  return {
+    ungrouped,
+    sections: [...buckets].map(([name, models]) => ({
+      key: modelPickerSubProviderSectionKey(input.instanceId, name),
+      name,
+      unavailableReason: undefined,
+      models,
+    })),
+  };
+}
+
 function ModelListSeparator() {
   return <div className="h-0.5" />;
 }
@@ -487,15 +580,39 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           : [],
       ),
   );
-  // The thread's backend opens expanded, so its models show without a click.
-  const [expandedSubProviderKeys, setExpandedSubProviderKeys] = useState(
-    () =>
-      new Set<string>(
+  // The thread's backend or synthesized sub-section opens expanded, so its models show without a click.
+  const [expandedSubProviderKeys, setExpandedSubProviderKeys] = useState(() => {
+    if (activeEntry?.snapshot.subProviders?.length) {
+      return new Set<string>(
         activeModel?.subProvider
           ? [modelPickerSubProviderSectionKey(props.activeInstanceId, activeModel.subProvider)]
           : [],
-      ),
-  );
+      );
+    }
+    const activeOptions = (modelOptionsByInstance.get(props.activeInstanceId) ?? []).filter(
+      (option) =>
+        activeEntry
+          ? shouldIncludeModelPickerOption({
+              entry: activeEntry,
+              option,
+              activeInstanceId: props.activeInstanceId,
+              activeModel: activeModelSlug,
+            })
+          : true,
+    );
+    const synthetic = synthesizeSubProviderSections({
+      instanceId: props.activeInstanceId,
+      driverKind: activeEntry?.driverKind,
+      models: activeOptions,
+      isLegacyModel: (model) =>
+        model.isLegacy === true &&
+        !favoritesSet.has(providerModelKey(props.activeInstanceId, model.slug)),
+    });
+    const activeSection = synthetic?.sections.find((section) =>
+      section.models.some((model) => model.slug === activeModelSlug),
+    );
+    return new Set<string>(activeSection ? [activeSection.key] : []);
+  });
   const serverKeybindings = useAtomValue(primaryServerKeybindingsAtom);
   const keybindings = providedKeybindings ?? serverKeybindings;
   const [searchHeight, setSearchHeight] = useState(0);
@@ -648,6 +765,30 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
         : [],
     ),
   );
+  const isModelItemLegacy = (model: ModelPickerItem) =>
+    model.isLegacy === true && !favoritesSet.has(providerModelKey(model.instanceId, model.slug));
+  const flatModelsByInstance = (() => {
+    const byInstance = new Map<ProviderInstanceId, ModelPickerItem[]>();
+    for (const model of flatModels) {
+      const existing = byInstance.get(model.instanceId);
+      if (existing) existing.push(model);
+      else byInstance.set(model.instanceId, [model]);
+    }
+    return byInstance;
+  })();
+  const syntheticSubProviderSectionsByInstance = new Map(
+    [...flatModelsByInstance].flatMap(([instanceId, models]) => {
+      if (subProvidersByInstance.has(instanceId)) return [];
+      const entry = entryByInstanceId.get(instanceId);
+      const synthetic = synthesizeSubProviderSections({
+        instanceId,
+        driverKind: entry?.driverKind,
+        models,
+        isLegacyModel: isModelItemLegacy,
+      });
+      return synthetic ? [[instanceId, synthetic] as const] : [];
+    }),
+  );
   const isLocked = lockedProvider !== null;
   const isSearching = searchQuery.trim().length > 0;
   // Fit the tallest tab so switching tabs never resizes the popup and moves the rail under the cursor.
@@ -665,7 +806,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       if (!matchesLockedProvider(model)) continue;
       const isFavorite = favoritesSet.has(providerModelKey(model.instanceId, model.slug));
       if (isFavorite) addRow("favorites");
-      if (model.isLegacy && !isFavorite) {
+      if (
+        model.isLegacy &&
+        !isFavorite &&
+        !syntheticSubProviderSectionsByInstance.has(model.instanceId)
+      ) {
         tabsWithLegacyRow.add(model.instanceId);
       } else {
         addRow(model.instanceId);
@@ -674,6 +819,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     for (const instanceId of tabsWithLegacyRow) addRow(instanceId);
     for (const [instanceId, subProviders] of subProvidersByInstance) {
       for (const _subProvider of subProviders) addRow(instanceId);
+    }
+    for (const [instanceId, synthetic] of syntheticSubProviderSectionsByInstance) {
+      for (const _section of synthetic.sections) addRow(instanceId);
     }
     return Math.max(0, ...unitsByTab.values());
   })();
@@ -767,31 +915,45 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
     };
   })();
 
-  // A provider whose models run on several backends, such as fx, lists each
-  // backend as a collapsible heading. Search and Favorites stay flat.
+  // A provider whose models run on several backends (e.g. fx) or have natural
+  // sub-groups (e.g. OpenCode Go / API) lists each group as a collapsible heading.
+  // Search and Favorites stay flat.
   const subProviderSections = (() => {
-    const subProviders =
-      isSearching || selectedInstanceId === "favorites"
-        ? undefined
-        : subProvidersByInstance.get(selectedInstanceId);
-    if (!subProviders || selectedInstanceId === "favorites") return null;
-    const { ungrouped, groups } = groupModelsBySubProvider(
-      filteredModels,
-      subProviders,
-      (model) => model.subProvider,
-    );
+    if (isSearching || selectedInstanceId === "favorites") return null;
+    const subProviders = subProvidersByInstance.get(selectedInstanceId);
+    if (subProviders) {
+      const { ungrouped, groups } = groupModelsBySubProvider(
+        filteredModels,
+        subProviders,
+        (model) => model.subProvider,
+      );
+      return {
+        ungrouped,
+        sections: groups.map(({ subProvider, models }) => {
+          const key = modelPickerSubProviderSectionKey(selectedInstanceId, subProvider.name);
+          return {
+            key,
+            name: subProvider.name,
+            unavailableReason: subProvider.unavailableReason,
+            models,
+            isExpanded: expandedSubProviderKeys.has(key),
+          };
+        }),
+      };
+    }
+    const synthetic = synthesizeSubProviderSections({
+      instanceId: selectedInstanceId,
+      driverKind: entryByInstanceId.get(selectedInstanceId)?.driverKind,
+      models: filteredModels,
+      isLegacyModel: isModelItemLegacy,
+    });
+    if (!synthetic) return null;
     return {
-      ungrouped,
-      sections: groups.map(({ subProvider, models }) => {
-        const key = modelPickerSubProviderSectionKey(selectedInstanceId, subProvider.name);
-        return {
-          key,
-          name: subProvider.name,
-          unavailableReason: subProvider.unavailableReason,
-          models,
-          isExpanded: expandedSubProviderKeys.has(key),
-        };
-      }),
+      ungrouped: synthetic.ungrouped,
+      sections: synthetic.sections.map((section) => ({
+        ...section,
+        isExpanded: expandedSubProviderKeys.has(section.key),
+      })),
     };
   })();
   const subProviderSectionByKey = new Map(
@@ -866,6 +1028,9 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       subProviders.map((subProvider) =>
         modelPickerSubProviderSectionKey(instanceId, subProvider.name),
       ),
+    ),
+    ...[...syntheticSubProviderSectionsByInstance.values()].flatMap((synthetic) =>
+      synthetic.sections.map((section) => section.key),
     ),
   ])();
   const filteredItemKeys = ((): string[] => {

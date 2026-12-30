@@ -1,5 +1,7 @@
 /* oxlint-disable t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */
 import { useAtomValue } from "@effect/atom-react";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { resolveThreadListRowStatus } from "@t3tools/client-runtime/state/thread-status";
 import type { J3ChannelMessage, ScopedThreadRef } from "@t3tools/contracts";
 import { ThreadId } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
@@ -18,6 +20,7 @@ import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { SidebarInset } from "../../components/ui/sidebar";
 import { Toggle } from "../../components/ui/toggle";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -29,13 +32,15 @@ import {
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "../../rightPanelStore";
+import { useQuietThreadShells } from "../../state/entities";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { primaryServerKeybindingsAtom } from "../../state/server";
+import { buildThreadRouteParams } from "../../threadRoutes";
 import { j3Api } from "../j3Api";
 import { runJ3, useJ3Workspace } from "../j3Store";
 import { J3PluginSurface } from "../plugins/J3PluginSurface";
 import { roomName } from "../roomName";
-import { useBotHandle } from "../useBots";
+import { useBotHandle, useBotHandles } from "../useBots";
 import { useJ3Query } from "../useJ3Query";
 import { BotAvatar } from "./BotAvatar";
 import { RoomComposer } from "./RoomComposer";
@@ -123,6 +128,19 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
     panelAnimationDurationMs,
   );
   const thinking = room.thinkingBotIds;
+  const channelMembers = useJ3Query(
+    `members:${channel.id}`,
+    () => j3Api.listChannelMembers(channel.id),
+    {
+      visible: channel.kind === "subagent",
+      everyMs: thinking.length > 0 ? BUSY_MS : IDLE_MS,
+    },
+  );
+  const subagentMemberIds = channelMembers.data
+    ? channelMembers.data
+        .filter((member) => member.memberKind === "agent")
+        .map((member) => member.memberId)
+    : room.botIds;
   const messages = useJ3Query(
     `messages:${channel.id}`,
     () => j3Api.listChannelMessages(channel.id),
@@ -275,6 +293,13 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               effectiveConfigOpen && "lg:pr-76",
             )}
           >
+            {channel.kind === "subagent" && subagentMemberIds.length > 0 ? (
+              <SubagentMemberStrip
+                memberIds={subagentMemberIds}
+                thinkingIds={thinking}
+                environmentId={panelRef.environmentId}
+              />
+            ) : null}
             <Messages
               messages={messages.data ?? []}
               loading={messages.loading}
@@ -313,6 +338,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
         {rightPanelPresence.present ? (
           <RoomPanel
             channelId={channel.id}
+            projectId={channel.projectId}
             panelRef={panelRef}
             layoutElement={layoutElement}
             open={panel.isOpen}
@@ -333,6 +359,93 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
         {panelToggleControls}
       </WorkspaceTitlebarControls>
     </SidebarInset>
+  );
+}
+
+const UNTITLED_THREAD_TITLES = new Set(["", "New thread", "New chat"]);
+
+function SubagentMemberStrip(props: {
+  readonly memberIds: ReadonlyArray<string>;
+  readonly thinkingIds: ReadonlyArray<string>;
+  readonly environmentId: ScopedThreadRef["environmentId"];
+}) {
+  const navigate = useNavigate();
+  const threads = useQuietThreadShells();
+  const botHandles = useBotHandles();
+  const threadById = new Map(threads.map((thread) => [String(thread.id), thread] as const));
+  const thinkingSet = new Set(props.thinkingIds);
+  const seen = new Set<string>();
+  const uniqueMemberIds = props.memberIds.filter((id) => {
+    if (seen.has(id)) return false;
+    seen.add(id);
+    return true;
+  });
+
+  return (
+    <div
+      role="navigation"
+      aria-label="Subagent members"
+      className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-border/60 bg-muted/20 px-4 py-1.5"
+    >
+      {uniqueMemberIds.map((memberId) => {
+        const thread = threadById.get(memberId);
+        const rawTitle = thread?.title.trim() ?? "";
+        const handle = botHandles.get(memberId) ?? null;
+        const label =
+          rawTitle && !UNTITLED_THREAD_TITLES.has(rawTitle)
+            ? rawTitle
+            : (handle ?? memberId.slice(0, 8));
+        const status = thread
+          ? resolveThreadListRowStatus({ ...thread, lastVisitedAt: undefined })
+          : null;
+        const needsAttention =
+          status === "approval" ||
+          status === "input" ||
+          status === "action" ||
+          status === "request" ||
+          status === "failed" ||
+          status === "limited";
+        const isWorking = thinkingSet.has(memberId) || status === "working";
+        const statusLabel = needsAttention ? "Waiting for you" : isWorking ? "Working" : "Idle";
+        const targetEnvId = thread?.environmentId ?? props.environmentId;
+        const targetThreadId = thread?.id ?? ThreadId.make(memberId);
+        return (
+          <Tooltip key={memberId}>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={`Open ${label} (${statusLabel})`}
+                  onClick={() => {
+                    void navigate({
+                      to: "/$environmentId/$threadId",
+                      params: buildThreadRouteParams(scopeThreadRef(targetEnvId, targetThreadId)),
+                    });
+                  }}
+                  className="inline-flex max-w-52 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-border/60 bg-background/80 px-2.5 py-1 text-xs text-foreground transition-colors hover:border-border hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
+                >
+                  <span
+                    aria-hidden
+                    className={cn(
+                      "size-1.5 shrink-0 rounded-full",
+                      needsAttention
+                        ? "bg-warning"
+                        : isWorking
+                          ? "bg-success ring-2 ring-success/25"
+                          : "bg-muted-foreground/45",
+                    )}
+                  />
+                  <span className="min-w-0 truncate">{label}</span>
+                </button>
+              }
+            />
+            <TooltipPopup side="bottom">
+              {label} ({statusLabel})
+            </TooltipPopup>
+          </Tooltip>
+        );
+      })}
+    </div>
   );
 }
 
@@ -476,12 +589,13 @@ const Message = memo(function Message(props: {
 /** The chat's right panel, with the plugins that need no project or thread behind them. */
 function RoomPanel(props: {
   readonly channelId: string;
+  readonly projectId: string | null;
   readonly panelRef: ScopedThreadRef;
   readonly layoutElement: HTMLElement | null;
   readonly open: boolean;
   readonly panelToggleControls: React.ReactNode;
 }) {
-  const { panelRef, channelId, open, panelToggleControls } = props;
+  const { panelRef, channelId, projectId, open, panelToggleControls } = props;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, panelRef),
@@ -564,6 +678,7 @@ function RoomPanel(props: {
           key={active.pluginId}
           panelRef={panelRef}
           channelId={channelId}
+          projectId={projectId}
           pluginId={active.pluginId}
           refUri={active.refUri}
           visible

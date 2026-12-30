@@ -598,7 +598,6 @@ function ArtifactDocument(props: {
       }
       const { requestId, action, payload } = msgData;
       const targetWindow = iframeRef.current?.contentWindow;
-      const stateUrl = `/api/j3/artifacts/${encodeURIComponent(artifactSlug)}/state`;
       const reply = (ok: boolean, result: unknown) => {
         if (!targetWindow) return;
         if (ok) {
@@ -617,37 +616,25 @@ function ArtifactDocument(props: {
       void (async () => {
         try {
           if (action === "get") {
-            const response = await fetch(stateUrl);
-            if (response.status === 404) {
-              reply(true, {});
-              return;
-            }
-            if (!response.ok) {
-              reply(false, `Failed to load state (${response.status})`);
-              return;
-            }
-            const json = (await response.json().catch(() => ({}))) as { state?: unknown };
-            reply(true, json && typeof json === "object" && "state" in json ? json.state : json);
+            const envelope = await j3Api.getArtifactState(artifactSlug);
+            reply(true, envelope.state ?? {});
             return;
           }
-          const response = await fetch(stateUrl, {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              patch: action === "set" ? payload : undefined,
-              event: action === "submit" ? payload : undefined,
-            }),
+          const patchPayload =
+            action === "set" &&
+            payload !== null &&
+            typeof payload === "object" &&
+            !Array.isArray(payload)
+              ? (payload as Record<string, unknown>)
+              : undefined;
+          const envelope = await j3Api.patchArtifactState(artifactSlug, {
+            ...(patchPayload !== undefined ? { patch: patchPayload } : {}),
+            ...(action === "submit" ? { event: payload } : {}),
           });
-          if (!response.ok) {
-            reply(false, `Failed to update state (${response.status})`);
-            return;
-          }
-          const json = (await response.json().catch(() => ({}))) as { state?: unknown };
-          const nextState = json && typeof json === "object" && "state" in json ? json.state : json;
           if (action === "submit") {
             toastManager.add({ type: "success", title: "Artifact state submitted" });
           }
-          reply(true, nextState);
+          reply(true, envelope.state ?? {});
         } catch (cause) {
           reply(false, cause);
         }

@@ -27,11 +27,12 @@ export function J3PluginSurface(props: {
   /** Whose right panel this is: a thread, or a room's stand-in. */
   readonly panelRef: ScopedThreadRef;
   readonly channelId: string;
+  readonly projectId?: string | null;
   readonly pluginId: J3PluginId;
   readonly refUri: string | undefined;
   readonly visible: boolean;
 }) {
-  const { panelRef, channelId, pluginId } = props;
+  const { panelRef, channelId, projectId, pluginId } = props;
   const pane: J3PaneProps = {
     channelId,
     visible: props.visible,
@@ -55,7 +56,12 @@ export function J3PluginSurface(props: {
       ) : pluginId === "graphs" ? (
         <GraphsPane {...pane} />
       ) : isCustomPluginId(pluginId) ? (
-        <ExternalPluginPane {...pane} panelRef={panelRef} customId={customPluginRawId(pluginId)} />
+        <ExternalPluginPane
+          {...pane}
+          panelRef={panelRef}
+          projectId={projectId ?? null}
+          customId={customPluginRawId(pluginId)}
+        />
       ) : (
         <XRayPane {...pane} threadRef={panelRef} />
       )}
