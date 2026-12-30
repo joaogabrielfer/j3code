@@ -146,6 +146,34 @@ const parsePathSegment = (pathname: string, prefix: string, suffix = ""): string
   return decodeURIComponent(middle);
 };
 
+const parseByteRange = (
+  header: string,
+  total: number,
+): { readonly start: number; readonly end: number } | null => {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (match === null) return null;
+  const rawStart = match[1] ?? "";
+  const rawEnd = match[2] ?? "";
+  if (rawStart === "" && rawEnd === "") return null;
+  if (total <= 0) return null;
+  let start: number;
+  let end: number;
+  if (rawStart === "") {
+    const suffixLength = Number.parseInt(rawEnd, 10);
+    if (!Number.isFinite(suffixLength) || suffixLength <= 0) return null;
+    start = Math.max(0, total - suffixLength);
+    end = total - 1;
+  } else {
+    start = Number.parseInt(rawStart, 10);
+    if (!Number.isFinite(start) || start < 0 || start >= total) return null;
+    end = rawEnd === "" ? total - 1 : Number.parseInt(rawEnd, 10);
+    if (!Number.isFinite(end)) return null;
+    end = Math.min(end, total - 1);
+  }
+  if (start > end) return null;
+  return { start, end };
+};
+
 const pathSegment = (prefix: string, suffix = "") =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
@@ -1752,10 +1780,48 @@ export const routesLayer = Layer.unwrap(
               return jsonResponse({ error: "Invalid plugin asset path" }, 400);
             }
             const pluginId = decodeURIComponent(rawPluginId);
-            const asset = yield* plugins.readPluginAsset(pluginId, rawAssetPath);
+            const rawProjectId = url.searchParams.get("projectId");
+            const projectId = rawProjectId === null ? undefined : rawProjectId || null;
+            const asset = yield* plugins.readPluginAsset(pluginId, rawAssetPath, projectId);
+            if (asset.contentType.startsWith("text/html")) {
+              return HttpServerResponse.uint8Array(asset.bytes, {
+                contentType: asset.contentType,
+                headers: { "Cache-Control": "no-cache" },
+              });
+            }
+            const total = asset.bytes.byteLength;
+            const rangeHeader = request.headers["range"];
+            if (rangeHeader !== undefined && rangeHeader.trim() !== "") {
+              const range = parseByteRange(rangeHeader, total);
+              if (range === null) {
+                return HttpServerResponse.uint8Array(new Uint8Array(), {
+                  status: 416,
+                  headers: {
+                    "Accept-Ranges": "bytes",
+                    "Content-Range": `bytes */${total}`,
+                    "Cache-Control": "no-cache",
+                  },
+                });
+              }
+              const slice = asset.bytes.slice(range.start, range.end + 1);
+              return HttpServerResponse.uint8Array(slice, {
+                status: 206,
+                contentType: asset.contentType,
+                headers: {
+                  "Accept-Ranges": "bytes",
+                  "Cache-Control": "no-cache",
+                  "Content-Range": `bytes ${range.start}-${range.end}/${total}`,
+                  "Content-Length": String(slice.byteLength),
+                },
+              });
+            }
             return HttpServerResponse.uint8Array(asset.bytes, {
               contentType: asset.contentType,
-              headers: { "Cache-Control": "no-cache" },
+              headers: {
+                "Accept-Ranges": "bytes",
+                "Cache-Control": "no-cache",
+                "Content-Length": String(total),
+              },
             });
           }),
         ),
@@ -1791,7 +1857,9 @@ export const routesLayer = Layer.unwrap(
               .filter((segment) => segment.length > 0)
               .map((segment) => decodeURIComponent(segment))
               .join("/");
-            const plugin = yield* plugins.getPlugin(pluginId);
+            const rawProjectId = url.searchParams.get("projectId");
+            const projectId = rawProjectId === null ? undefined : rawProjectId || null;
+            const plugin = yield* plugins.getPlugin(pluginId, projectId);
             if (!plugin) {
               return jsonResponse({ error: `Plugin not found: ${pluginId}` }, 404);
             }
@@ -1799,7 +1867,10 @@ export const routesLayer = Layer.unwrap(
               return jsonResponse({ error: `Plugin ${pluginId} has no backendUrl` }, 404);
             }
             const base = plugin.backendUrl.replace(/\/+$/, "");
-            const upstreamUrl = `${base}/${subpath}${url.search}`;
+            const upstreamParams = new URLSearchParams(url.searchParams);
+            upstreamParams.delete("projectId");
+            const upstreamQuery = upstreamParams.toString();
+            const upstreamUrl = `${base}/${subpath}${upstreamQuery.length > 0 ? `?${upstreamQuery}` : ""}`;
             const headers: Record<string, string> = {};
             const droppedHeaders = new Set([
               "host",

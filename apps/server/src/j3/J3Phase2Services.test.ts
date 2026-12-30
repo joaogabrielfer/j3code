@@ -8,6 +8,7 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -45,8 +46,36 @@ const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManage
       deletedAt: null,
       latestRunId: null,
       activeRunId: null,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
     } as unknown as OrchestrationV2ThreadShell),
+  listActiveShellIndex: () => Effect.succeed([]),
 } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+const makeThreadManagementLayer = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) => {
+  const byId = new Map(shells.map((shell) => [String(shell.id), shell]));
+  const updatedAt = DateTime.makeUnsafe("2026-12-30T00:00:00.000Z");
+  return Layer.succeed(ThreadManagementService.ThreadManagementService, {
+    getThreadShell: (threadId: ThreadId) => Effect.succeed(byId.get(String(threadId)) ?? null),
+    listActiveShellIndex: () =>
+      Effect.succeed(
+        shells
+          .filter((shell) => shell.archivedAt === null && shell.deletedAt === null)
+          .map((shell) => ({
+            id: shell.id,
+            projectId: shell.projectId,
+            lineage: shell.lineage,
+            settledOverride: null,
+            settledAt: null,
+            pinnedAt: null,
+            pinOrderKey: null,
+            snoozedUntil: null,
+            mayBeLive: false,
+            hasRemoteTasks: false,
+            updatedAt,
+          })),
+      ),
+  } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+};
 
 const roomServiceLayer = RoomService.layer.pipe(
   Layer.provideMerge(orchLayer),
@@ -513,5 +542,71 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
         yield* rooms.deleteRoom(sub.id);
         expect(yield* channels.getChannel(sub.id)).toBeNull();
       }).pipe(Effect.provide(roomServiceLayer)),
+  );
+
+  it.effect("backfills a #subagents room for an existing unarchived subagent thread", () =>
+    Effect.gen(function* () {
+      const parentId = ThreadId.make("parent-thread");
+      const childId = ThreadId.make("child-subagent");
+      const projectId = ProjectId.make("project:j3-test");
+      const baseShell = {
+        projectId,
+        latestRunId: null,
+        activeRunId: null,
+        archivedAt: null,
+        deletedAt: null,
+      };
+      const parentShell = {
+        ...baseShell,
+        id: parentId,
+        title: "Parent Thread",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: parentId },
+      } as unknown as OrchestrationV2ThreadShell;
+      const childShell = {
+        ...baseShell,
+        id: childId,
+        title: "Child Subagent",
+        lineage: {
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+          rootThreadId: parentId,
+        },
+      } as unknown as OrchestrationV2ThreadShell;
+      const layer = RoomService.layer.pipe(
+        Layer.provideMerge(orchLayer),
+        Layer.provideMerge(makeThreadManagementLayer([parentShell, childShell])),
+      );
+
+      yield* Effect.gen(function* () {
+        const rooms = yield* RoomService.RoomService;
+        const channels = yield* ChannelOrchestratorService;
+
+        const snapshot = yield* rooms.snapshot();
+        const backfilled = snapshot.subagentRooms?.find(
+          (room) =>
+            room.channel.parentChannelId === `thread_${parentId}` &&
+            room.channel.title === "subagents",
+        );
+        expect(backfilled).toBeDefined();
+        expect(backfilled?.channel.kind).toBe("subagent");
+        expect(backfilled?.channel.userJoined).toBe(false);
+        expect(backfilled?.channel.pingByDefault).toBe(false);
+        expect(backfilled?.botIds).toContain(childId);
+
+        const members = yield* channels.listMembers(backfilled!.channel.id);
+        expect(
+          members.some((member) => member.memberKind === "agent" && member.memberId === childId),
+        ).toBe(true);
+
+        const secondSnapshot = yield* rooms.snapshot();
+        const sameParentRooms = secondSnapshot.subagentRooms?.filter(
+          (room) => room.channel.parentChannelId === `thread_${parentId}`,
+        );
+        expect(sameParentRooms).toHaveLength(1);
+        expect(sameParentRooms?.[0]?.channel.id).toBe(backfilled?.channel.id);
+        const secondMembers = yield* channels.listMembers(backfilled!.channel.id);
+        expect(secondMembers.filter((member) => member.memberId === childId)).toHaveLength(1);
+      }).pipe(Effect.provide(layer));
+    }),
   );
 });

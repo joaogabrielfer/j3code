@@ -328,6 +328,7 @@ const askJ3Permission = Effect.fn("OrchestratorMcpService.askJ3Permission")(func
     key: "j3_permission",
     state: `j3:${permission}:${action}`,
     message: `Allow this agent to ${action}?`,
+    requireShown: true,
   });
   if (approval === "accepted") return;
   if (approval === "asked") {
@@ -387,19 +388,24 @@ function j3WorkerModelAllowed(
   selection: { readonly instanceId: string; readonly model: string },
 ): boolean {
   if (allowedWorkers.length === 0) return true;
-  const instanceId = selection.instanceId.trim().toLowerCase();
+  const provider = selection.instanceId.trim().toLowerCase();
   const model = selection.model.trim().toLowerCase();
-  const full = `${instanceId}/${model}`;
+  const full = `${provider}/${model}`;
+  const lastModelSegment = model.slice(model.lastIndexOf("/") + 1);
   const matches = (entry: string) => {
     if (entry === full || entry === model) return true;
-    for (const candidate of [full, model]) {
-      if (candidate.endsWith(`/${entry}`) || entry.endsWith(`/${candidate}`)) return true;
+    const segments = entry.split("/");
+    if (segments.length === 1) return model.endsWith(`/${entry}`);
+    if (segments.length === 2) {
+      return segments[0] === provider && lastModelSegment === segments[1];
     }
     return false;
   };
   return allowedWorkers.some((allowed) => {
     const entry = allowed.trim().toLowerCase();
-    return entry.length > 0 && entry !== "*" ? matches(entry) : entry === "*";
+    if (entry.length === 0) return false;
+    if (entry === "*") return true;
+    return matches(entry);
   });
 }
 
@@ -427,42 +433,27 @@ const j3EffectivePolicyForThread = Effect.fn("OrchestratorMcpService.j3Effective
   },
 );
 
-const recordJ3SubagentStart = Effect.fn("OrchestratorMcpService.recordJ3SubagentStart")(
-  function* (input: {
-    readonly parentThreadId: ThreadId;
-    readonly childThreadId: ThreadId;
-    readonly title: string;
-    readonly role: string | undefined;
-  }) {
-    const channels = Option.getOrUndefined(yield* Effect.serviceOption(ChannelOrchestratorService));
-    if (channels === undefined) return;
-    const parentChannelId = `thread_${input.parentThreadId}`;
-    const existing = (yield* channels.listChannels({ kind: "subagent" })).find(
-      (channel) => channel.parentChannelId === parentChannelId,
-    );
-    const channel =
-      existing ??
-      (yield* channels.createChannel({
-        kind: "subagent",
-        title: "subagents",
-        parentChannelId,
-        userJoined: false,
-        pingByDefault: false,
-      }));
-    yield* channels.addMember({
-      channelId: channel.id,
-      memberKind: "agent",
-      memberId: String(input.childThreadId),
-    });
-    yield* channels.postMessage({
-      channelId: channel.id,
-      body: `[${input.role ?? "subagent"}] ${input.title} -> started`,
-      senderKind: "agent",
-      senderId: String(input.parentThreadId),
-      deliveryMode: "ambient",
-    });
-  },
-);
+const J3_SUBAGENT_SUMMARY_MAX_CHARS = 220;
+
+function j3SubagentCompletionBody(input: {
+  readonly role: string | undefined;
+  readonly title: string;
+  readonly status: "completed" | "failed" | "cancelled";
+  readonly summary: string | null | undefined;
+}): string {
+  const line = `[${input.role ?? "subagent"}] ${input.title} -> ${input.status}`;
+  const firstLine =
+    input.summary
+      ?.trim()
+      .split(/[\r\n\u2028\u2029]/, 1)[0]
+      ?.trim() ?? "";
+  if (firstLine.length === 0) return line;
+  const summary =
+    firstLine.length <= J3_SUBAGENT_SUMMARY_MAX_CHARS
+      ? firstLine
+      : `${firstLine.slice(0, J3_SUBAGENT_SUMMARY_MAX_CHARS - 3)}...`;
+  return `${line}: ${summary}`;
+}
 
 export function threadManagementFailure(error: unknown): OrchestratorMcpFailure {
   if (!isThreadManagementError(error)) return failure("orchestration_error", errorMessage(error));
@@ -1720,6 +1711,114 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
 
+  const j3SubagentRecords = new Map<
+    ThreadId,
+    {
+      readonly parentThreadId: ThreadId;
+      readonly title: string;
+      readonly role: string | undefined;
+      completed: boolean;
+    }
+  >();
+
+  const recordJ3SubagentStart = Effect.fn("OrchestratorMcpService.recordJ3SubagentStart")(
+    function* (input: {
+      readonly parentThreadId: ThreadId;
+      readonly childThreadId: ThreadId;
+      readonly title: string;
+      readonly role: string | undefined;
+    }) {
+      j3SubagentRecords.set(input.childThreadId, {
+        parentThreadId: input.parentThreadId,
+        title: input.title,
+        role: input.role,
+        completed: false,
+      });
+      const channels = Option.getOrUndefined(
+        yield* Effect.serviceOption(ChannelOrchestratorService),
+      );
+      if (channels === undefined) return;
+      const parentChannelId = `thread_${input.parentThreadId}`;
+      const existing = (yield* channels.listChannels({ kind: "subagent" })).find(
+        (channel) => channel.parentChannelId === parentChannelId,
+      );
+      const channel =
+        existing ??
+        (yield* channels.createChannel({
+          kind: "subagent",
+          title: "subagents",
+          parentChannelId,
+          userJoined: false,
+          pingByDefault: false,
+        }));
+      yield* channels.addMember({
+        channelId: channel.id,
+        memberKind: "agent",
+        memberId: String(input.parentThreadId),
+      });
+      yield* channels.addMember({
+        channelId: channel.id,
+        memberKind: "agent",
+        memberId: String(input.childThreadId),
+      });
+      yield* channels.postMessage({
+        channelId: channel.id,
+        body: `[${input.role ?? "subagent"}] ${input.title} -> started`,
+        senderKind: "agent",
+        senderId: String(input.parentThreadId),
+        deliveryMode: "ambient",
+      });
+    },
+  );
+
+  const recordJ3SubagentCompletion = Effect.fn("OrchestratorMcpService.recordJ3SubagentCompletion")(
+    function* (input: {
+      readonly parentThreadId: ThreadId;
+      readonly childThreadId: ThreadId;
+      readonly title: string;
+      readonly role: string | undefined;
+      readonly status: "completed" | "failed" | "cancelled";
+      readonly summary: string | null | undefined;
+    }) {
+      const recorded = j3SubagentRecords.get(input.childThreadId);
+      if (recorded?.completed === true) return;
+      const parentThreadId = recorded?.parentThreadId ?? input.parentThreadId;
+      const title = recorded?.title ?? input.title;
+      const role = recorded?.role ?? input.role;
+      if (recorded === undefined) {
+        j3SubagentRecords.set(input.childThreadId, {
+          parentThreadId,
+          title,
+          role,
+          completed: true,
+        });
+      } else {
+        recorded.completed = true;
+      }
+      const channels = Option.getOrUndefined(
+        yield* Effect.serviceOption(ChannelOrchestratorService),
+      );
+      if (channels === undefined) return;
+      const parentChannelId = `thread_${parentThreadId}`;
+      const channel = (yield* channels.listChannels({ kind: "subagent" })).find(
+        (candidate) => candidate.parentChannelId === parentChannelId,
+      );
+      if (channel === undefined) return;
+      yield* channels.postMessage({
+        channelId: channel.id,
+        body: j3SubagentCompletionBody({
+          role,
+          title,
+          status: input.status,
+          summary: input.summary,
+        }),
+        senderKind: "agent",
+        senderId: String(parentThreadId),
+        deliveryMode: "ambient",
+      });
+    },
+  );
+
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
       Effect.mapError((error) =>
@@ -2560,6 +2659,16 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
+    }
+    if (isTerminalTaskStatus(status)) {
+      yield* recordJ3SubagentCompletion({
+        parentThreadId: scope.thread.threadId,
+        childThreadId: task.childThreadId,
+        title: task.title ?? firstLineTitle(task.prompt) ?? "task",
+        role: undefined,
+        status: status === "completed" ? "completed" : status === "failed" ? "failed" : "cancelled",
+        summary: result.summary,
+      }).pipe(Effect.ignoreCause({ log: true }));
     }
     if (resultRunIds.length > 0) observe?.("taskResultLookup", resultRecords.turnItems);
     return response;
@@ -3773,6 +3882,14 @@ const make = Effect.gen(function* () {
       const parentTask = (yield* loadTasks(scope.thread.threadId, [input.taskId])).find(
         (task) => task.id === input.taskId && task.origin === "app_owned",
       );
+      const noteCancelled = recordJ3SubagentCompletion({
+        parentThreadId: scope.thread.threadId,
+        childThreadId,
+        title: parentTask?.title ?? firstLineTitle(parentTask?.prompt ?? "") ?? "task",
+        role: undefined,
+        status: "cancelled",
+        summary: null,
+      }).pipe(Effect.ignoreCause({ log: true }));
       const disposeCompletionDelivery =
         parentTask?.completionDelivery?.state === "disposed"
           ? Effect.void
@@ -3926,7 +4043,10 @@ const make = Effect.gen(function* () {
             (run.delegatedTaskId === input.taskId || run.id === current.childRunId),
         )
       ) {
-        if (yield* cancelOrphan) return { taskId: input.taskId, status: "cancelled" };
+        if (yield* cancelOrphan) {
+          yield* noteCancelled;
+          return { taskId: input.taskId, status: "cancelled" };
+        }
         return yield* failure(
           "task_not_cancellable",
           `Delegated task ${input.taskId} has no interruptible child run.`,
@@ -3941,6 +4061,7 @@ const make = Effect.gen(function* () {
           }),
         ),
       );
+      yield* noteCancelled;
       return {
         taskId: input.taskId,
         status: "cancel_requested",

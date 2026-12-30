@@ -9,9 +9,9 @@ import * as Schema from "effect/Schema";
 
 const GiB = 1024 ** 3;
 
-/** Half of RAM, at most 16 GiB. A fresh bundled-dev server uses about 7 GiB. */
+/** 75% of RAM (at least 12 GiB, at most 20 GiB). A bundled dev server + agents can sit around 7–10 GiB. */
 export const defaultDevMemoryLimitBytes = (totalBytes = NodeOS.totalmem()) =>
-  Math.min(16 * GiB, Math.floor(totalBytes / 2));
+  Math.min(20 * GiB, Math.max(12 * GiB, Math.floor(totalBytes * 0.75)));
 
 export class DevRunnerMemoryLimitError extends Schema.TaggedError<DevRunnerMemoryLimitError>()(
   "DevRunnerMemoryLimitError",

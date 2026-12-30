@@ -5060,6 +5060,7 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService J3 policy enforcement", (i
     readonly instanceId: ProviderInstanceId;
     readonly driver: ProviderDriverKind;
     readonly model: string;
+    readonly extraModels?: ReadonlyArray<string>;
   }): ServerProvider => ({
     instanceId: input.instanceId,
     driver: input.driver,
@@ -5069,7 +5070,12 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService J3 policy enforcement", (i
     status: "ready",
     auth: { status: "authenticated" },
     checkedAt: "2026-09-13T00:00:00.000Z",
-    models: [{ slug: input.model, name: input.model, isCustom: false, capabilities: null }],
+    models: [input.model, ...(input.extraModels ?? [])].map((slug) => ({
+      slug,
+      name: slug,
+      isCustom: false,
+      capabilities: null,
+    })),
     slashCommands: [],
     skills: [],
   });
@@ -5280,6 +5286,60 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService J3 policy enforcement", (i
           ],
           adapterInstanceIds: [opencodeInstanceId, claudeInstanceId],
           afterDispatchTask: delegatedTask(),
+        }),
+      ),
+    ),
+  );
+
+  it.effect("matches an allowed provider model against a sub-provider model slug", () =>
+    Effect.gen(function* () {
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      yield* Effect.sync(() =>
+        setJ3ThreadPolicyCache(
+          parentThreadId,
+          policy({ allowedWorkers: ["opencode/deepseek-v4.1-flash"] }),
+        ),
+      );
+      const allowed = yield* service.delegateTask(scope, {
+        task: "Do the task.",
+        target: {
+          providerInstanceId: opencodeInstanceId,
+          model: "opencode-go/deepseek-v4.1-flash",
+        },
+        mode: "async",
+        clientRequestId: "j3-policy-subprovider-allowed",
+      });
+      assert.equal(allowed.status, "running");
+      assert.equal(allowed.providerInstanceId, opencodeInstanceId);
+
+      const rejected = yield* service
+        .delegateTask(scope, {
+          task: "Do the task.",
+          target: {
+            providerInstanceId: opencodeInstanceId,
+            model: "opencode-go/claude-haiku-5-5",
+          },
+          mode: "async",
+          clientRequestId: "j3-policy-subprovider-rejected",
+        })
+        .pipe(Effect.flip);
+      assert.equal(rejected.code, "capability_denied");
+      assert.equal(
+        rejected.message,
+        "Model opencode/opencode-go/claude-haiku-5-5 is not permitted by this agent's delegation policy. Allowed models: opencode/deepseek-v4.1-flash.",
+      );
+    }).pipe(
+      Effect.provide(
+        policyLayer({
+          providers: [
+            providerSnapshot({
+              instanceId: opencodeInstanceId,
+              driver: opencodeDriver,
+              model: "opencode-go/deepseek-v4.1-flash",
+              extraModels: ["opencode-go/claude-haiku-5-5"],
+            }),
+          ],
+          afterDispatchTask: delegatedTask({ model: "opencode-go/deepseek-v4.1-flash" }),
         }),
       ),
     ),

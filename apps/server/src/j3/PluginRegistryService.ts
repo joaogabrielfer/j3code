@@ -33,10 +33,14 @@ export interface PluginRegistryServiceShape {
     readonly projectId?: string | null;
   }) => Effect.Effect<ReadonlyArray<J3InstalledPlugin>, J3OperationError>;
   readonly reload: () => Effect.Effect<ReadonlyArray<J3InstalledPlugin>, J3OperationError>;
-  readonly getPlugin: (id: string) => Effect.Effect<J3InstalledPlugin | null, J3OperationError>;
+  readonly getPlugin: (
+    id: string,
+    projectId?: string | null,
+  ) => Effect.Effect<J3InstalledPlugin | null, J3OperationError>;
   readonly readPluginAsset: (
     id: string,
     assetPath: string,
+    projectId?: string | null,
   ) => Effect.Effect<PluginAsset, J3OperationError>;
 }
 
@@ -58,6 +62,14 @@ const CONTENT_TYPES: Readonly<Record<string, string>> = {
   ".jpeg": "image/jpeg",
   ".webp": "image/webp",
   ".woff2": "font/woff2",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".webm": "video/webm",
+  ".mov": "video/quicktime",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
 };
 
 const decodePluginManifest = Schema.decodeUnknownOption(J3PluginManifest);
@@ -341,15 +353,11 @@ const buildBridgeScript = (pluginId: string): string => {
 };
 
 const injectBridgeIntoHtml = (html: string, pluginId: string): string => {
-  const script = buildBridgeScript(pluginId);
+  const injection = `${THEME_FALLBACK_STYLE}${buildBridgeScript(pluginId)}`;
   const headOpen = /<head[^>]*>/i.exec(html);
-  const withFallback =
-    headOpen !== null
-      ? `${html.slice(0, headOpen.index + headOpen[0].length)}${THEME_FALLBACK_STYLE}${html.slice(headOpen.index + headOpen[0].length)}`
-      : `${THEME_FALLBACK_STYLE}${html}`;
-  const headCloseIndex = withFallback.toLowerCase().indexOf("</head>");
-  if (headCloseIndex === -1) return `${script}${withFallback}`;
-  return `${withFallback.slice(0, headCloseIndex)}${script}${withFallback.slice(headCloseIndex)}`;
+  if (headOpen === null) return `${injection}${html}`;
+  const insertAt = headOpen.index + headOpen[0].length;
+  return `${html.slice(0, insertAt)}${injection}${html.slice(insertAt)}`;
 };
 
 const decodeAssetPath = (assetPath: string): string => {
@@ -536,16 +544,28 @@ export const layerWithOptions = (options: PluginRegistryServiceOptions = {}) =>
 
       const getPlugin: PluginRegistryServiceShape["getPlugin"] = Effect.fn(
         "PluginRegistryService.getPlugin",
-      )(function* (id) {
-        return yield* Effect.sync(
-          () => installedPlugins.find((plugin) => plugin.id === id) ?? null,
-        );
+      )(function* (id, projectId) {
+        return yield* Effect.sync(() => {
+          if (projectId === undefined) {
+            return installedPlugins.find((plugin) => plugin.id === id) ?? null;
+          }
+          if (projectId !== null) {
+            const projectPlugin = installedPlugins.find(
+              (plugin) =>
+                plugin.id === id && plugin.scope === "project" && plugin.projectId === projectId,
+            );
+            if (projectPlugin !== undefined) return projectPlugin;
+          }
+          return (
+            installedPlugins.find((plugin) => plugin.id === id && plugin.scope === "global") ?? null
+          );
+        });
       });
 
       const readPluginAsset: PluginRegistryServiceShape["readPluginAsset"] = Effect.fn(
         "PluginRegistryService.readPluginAsset",
-      )(function* (id, assetPath) {
-        const plugin = yield* getPlugin(id);
+      )(function* (id, assetPath, projectId) {
+        const plugin = yield* getPlugin(id, projectId);
         if (plugin === null) {
           return yield* new J3OperationError({ message: `Plugin not found: ${id}` });
         }

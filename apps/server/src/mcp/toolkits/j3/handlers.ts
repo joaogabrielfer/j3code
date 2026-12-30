@@ -65,6 +65,7 @@ const askPermission = (permission: string, action: string) =>
     key: "j3_permission",
     state: `j3:${permission}:${action}`,
     message: `Allow this agent to ${action}?`,
+    requireShown: true,
   });
 
 const requirePermission = Effect.fn("J3Tools.requirePermission")(function* (

@@ -53,6 +53,7 @@ import {
   refuseAgentModePick,
   resolveRuntimeMode,
 } from "../../delegatedTaskModes.ts";
+import * as McpClientInput from "../../McpClientInput.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestrationMcp from "../../OrchestratorMcpService.ts";
@@ -353,11 +354,23 @@ const launchesThread = McpToolAccess.startsThreads(
             });
           }
           if (j3Policy.permissions.siblingThreads === "ask") {
-            return yield* new OrchestratorMcpFailure({
-              code: "capability_denied",
-              message:
-                "Spawning sibling threads requires user confirmation (siblingThreads: ask). Ask the user first.",
+            const approval = yield* McpClientInput.askApproval({
+              key: "j3_permission",
+              state: "j3:siblingThreads:spawn a sibling thread",
+              message: "Allow this agent to spawn a sibling thread?",
+              requireShown: true,
             });
+            if (approval !== "accepted") {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message:
+                  approval === "asked"
+                    ? "Waiting for user approval to spawn a sibling thread."
+                    : approval === "declined" || approval === "unconfirmed"
+                      ? "User declined spawning a sibling thread."
+                      : "Spawning sibling threads requires user confirmation (siblingThreads: ask). Ask the user first.",
+              });
+            }
           }
         }
       }

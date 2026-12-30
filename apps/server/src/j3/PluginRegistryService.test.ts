@@ -276,4 +276,154 @@ describe("PluginRegistryService", () => {
       }
     }),
   );
+
+  it.effect(
+    "injects the bridge right after <head> even when </head> appears in a comment or script",
+    () =>
+      Effect.gen(function* () {
+        const tempDir = makeTempDir("j3-plugins-bridge-");
+        try {
+          const globalPluginsDir = NodePath.join(tempDir, "global-plugins");
+          writePlugin(
+            globalPluginsDir,
+            "tricky",
+            { id: "tricky", name: "Tricky", entry: "index.html" },
+            {
+              "index.html":
+                '<!doctype html><html><!-- </head> --><head><script>var s = "</head>";</script><title>Tricky</title></head><body>hi</body></html>',
+            },
+          );
+
+          yield* provideRegistry(
+            { globalPluginsDir, projectRoots: [] },
+            Effect.gen(function* () {
+              const registry = yield* PluginRegistryService;
+              const asset = yield* registry.readPluginAsset("tricky", "index.html");
+              const html = new TextDecoder().decode(asset.bytes);
+              const headEnd = html.indexOf("<head>") + "<head>".length;
+              const styleIndex = html.indexOf("<style data-j3-theme-fallback>");
+              const scriptIndex = html.indexOf("<script data-j3-bridge>");
+              expect(styleIndex).toBe(headEnd);
+              expect(scriptIndex).toBeGreaterThan(styleIndex);
+              expect(scriptIndex).toBeLessThan(html.indexOf('<script>var s = "</head>";</script>'));
+              expect(html).toContain("<!-- </head> -->");
+            }),
+          );
+        } finally {
+          NodeFS.rmSync(tempDir, { recursive: true, force: true });
+        }
+      }),
+  );
+
+  it.effect("isolates project-scoped plugins with the same id by projectId", () =>
+    Effect.gen(function* () {
+      const tempDir = makeTempDir("j3-plugins-scoped-");
+      try {
+        const globalPluginsDir = NodePath.join(tempDir, "global-plugins");
+        writePlugin(
+          globalPluginsDir,
+          "global-one",
+          { id: "global-one", name: "Global One", entry: "index.html" },
+          { "index.html": "<html><head></head><body>global</body></html>" },
+        );
+
+        const rootA = NodePath.join(tempDir, "projects", "alpha");
+        const rootB = NodePath.join(tempDir, "projects", "beta");
+        const alphaRoot = writePlugin(
+          NodePath.join(rootA, ".j3", "plugins"),
+          "shared",
+          { id: "shared", name: "Shared Alpha", entry: "index.html" },
+          { "index.html": "<html><head></head><body>alpha</body></html>" },
+        );
+        const betaRoot = writePlugin(
+          NodePath.join(rootB, ".j3", "plugins"),
+          "shared",
+          { id: "shared", name: "Shared Beta", entry: "index.html" },
+          { "index.html": "<html><head></head><body>beta</body></html>" },
+        );
+
+        yield* provideRegistry(
+          {
+            globalPluginsDir,
+            projectRoots: [
+              { projectId: "project_alpha", workspaceRoot: rootA },
+              { projectId: "project_beta", workspaceRoot: rootB },
+            ],
+          },
+          Effect.gen(function* () {
+            const registry = yield* PluginRegistryService;
+
+            const alpha = yield* registry.getPlugin("shared", "project_alpha");
+            const beta = yield* registry.getPlugin("shared", "project_beta");
+            expect(alpha?.rootDir).toBe(alphaRoot);
+            expect(alpha?.projectId).toBe("project_alpha");
+            expect(beta?.rootDir).toBe(betaRoot);
+            expect(beta?.projectId).toBe("project_beta");
+
+            expect(yield* registry.getPlugin("shared", "project_gamma")).toBeNull();
+            expect((yield* registry.getPlugin("global-one", "project_alpha"))?.scope).toBe(
+              "global",
+            );
+            expect((yield* registry.getPlugin("shared"))?.id).toBe("shared");
+
+            const alphaAsset = yield* registry.readPluginAsset(
+              "shared",
+              "index.html",
+              "project_alpha",
+            );
+            const betaAsset = yield* registry.readPluginAsset(
+              "shared",
+              "index.html",
+              "project_beta",
+            );
+            expect(new TextDecoder().decode(alphaAsset.bytes)).toContain("alpha");
+            expect(new TextDecoder().decode(betaAsset.bytes)).toContain("beta");
+            const gammaAsset = yield* Effect.exit(
+              registry.readPluginAsset("shared", "index.html", "project_gamma"),
+            );
+            expect(gammaAsset._tag).toBe("Failure");
+          }),
+        );
+      } finally {
+        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
+
+  it.effect("serves video and audio assets with their proper MIME types", () =>
+    Effect.gen(function* () {
+      const tempDir = makeTempDir("j3-plugins-media-");
+      try {
+        const globalPluginsDir = NodePath.join(tempDir, "global-plugins");
+        writePlugin(
+          globalPluginsDir,
+          "media",
+          { id: "media", name: "Media Plugin" },
+          {
+            "clip.mp4": "fake-video",
+            "clip.webm": "fake-webm",
+            "track.mp3": "fake-audio",
+          },
+        );
+
+        yield* provideRegistry(
+          { globalPluginsDir, projectRoots: [] },
+          Effect.gen(function* () {
+            const registry = yield* PluginRegistryService;
+            expect((yield* registry.readPluginAsset("media", "clip.mp4")).contentType).toBe(
+              "video/mp4",
+            );
+            expect((yield* registry.readPluginAsset("media", "clip.webm")).contentType).toBe(
+              "video/webm",
+            );
+            expect((yield* registry.readPluginAsset("media", "track.mp3")).contentType).toBe(
+              "audio/mpeg",
+            );
+          }),
+        );
+      } finally {
+        NodeFS.rmSync(tempDir, { recursive: true, force: true });
+      }
+    }),
+  );
 });

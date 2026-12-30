@@ -1022,19 +1022,132 @@ export const layer = Layer.effect(
       return { permissions, delegation };
     });
 
+    const listActiveThreadLineageEntries = Effect.gen(function* () {
+      const toEntry = (entry: {
+        readonly id: unknown;
+        readonly lineage: {
+          readonly parentThreadId: string | null;
+          readonly relationshipToParent: string | null;
+        };
+      }) => ({
+        id: String(entry.id),
+        parentThreadId: entry.lineage.parentThreadId,
+        relationshipToParent: entry.lineage.relationshipToParent,
+      });
+      if (typeof threads.listActiveShellIndex === "function") {
+        const entries = yield* threads.listActiveShellIndex().pipe(Effect.orElseSucceed(() => []));
+        return entries.map(toEntry);
+      }
+      if (typeof threads.listProjectThreads === "function") {
+        const entries = yield* threads
+          .listProjectThreads({ includeSubagents: true })
+          .pipe(Effect.orElseSucceed(() => []));
+        return entries.map(toEntry);
+      }
+      if (typeof threads.getShellSnapshot === "function") {
+        const snapshot = yield* threads
+          .getShellSnapshot({ location: "active" })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (snapshot === null) return [];
+        return [...snapshot.threads, ...snapshot.archivedThreads].map(toEntry);
+      }
+      return [];
+    });
+
+    const ensureSubagentRooms = Effect.fn("RoomService.ensureSubagentRooms")(function* () {
+      const activeEntries = yield* listActiveThreadLineageEntries;
+      const subagentEntries: Array<{ readonly childId: string; readonly parentThreadId: string }> =
+        [];
+      const shellCache = new Map<
+        string,
+        Awaited<ReturnType<typeof readShell> extends Effect.Effect<infer A, any, any> ? A : never>
+      >();
+      const readCachedShell = (threadId: string) => {
+        const cached = shellCache.get(threadId);
+        if (cached !== undefined) return Effect.succeed(cached);
+        return readShell(threadId).pipe(
+          Effect.map((shell) => {
+            shellCache.set(threadId, shell);
+            return shell;
+          }),
+        );
+      };
+      for (const entry of activeEntries) {
+        if (entry.relationshipToParent !== "subagent" || entry.parentThreadId === null) continue;
+        const childShell = yield* readCachedShell(entry.id);
+        if (
+          childShell === null ||
+          childShell.archivedAt !== null ||
+          childShell.deletedAt !== null
+        ) {
+          continue;
+        }
+        const parentShell = yield* readCachedShell(entry.parentThreadId);
+        if (
+          parentShell === null ||
+          parentShell.archivedAt !== null ||
+          parentShell.deletedAt !== null
+        ) {
+          continue;
+        }
+        subagentEntries.push({ childId: entry.id, parentThreadId: entry.parentThreadId });
+      }
+      if (subagentEntries.length === 0) return;
+
+      const existingRooms = yield* channels.listChannels({ kind: "subagent" });
+      const roomsByParent = new Map<string, J3Channel>();
+      for (const room of existingRooms) {
+        if (room.parentChannelId === null || roomsByParent.has(room.parentChannelId)) continue;
+        roomsByParent.set(room.parentChannelId, room);
+      }
+      const memberCache = new Map<string, Set<string>>();
+      for (const child of subagentEntries) {
+        const parentChannelId = `thread_${child.parentThreadId}`;
+        let room = roomsByParent.get(parentChannelId);
+        if (room === undefined) {
+          room = yield* channels.createChannel({
+            kind: "subagent",
+            title: "subagents",
+            parentChannelId,
+            userJoined: false,
+            pingByDefault: false,
+          });
+          roomsByParent.set(parentChannelId, room);
+        }
+        let members = memberCache.get(room.id);
+        if (members === undefined) {
+          const listed = yield* channels.listMembers(room.id);
+          members = new Set(
+            listed
+              .filter((member) => member.memberKind === "agent")
+              .map((member) => member.memberId),
+          );
+          memberCache.set(room.id, members);
+        }
+        if (!members.has(child.childId)) {
+          yield* channels.addMember({
+            channelId: room.id,
+            memberKind: "agent",
+            memberId: child.childId,
+          });
+          members.add(child.childId);
+        }
+      }
+    });
+
     const snapshot = Effect.fn("RoomService.snapshot")(function* () {
-      const [syncedBots, all, unread, activity, userHandle, defaultConfig, dmCountRows] =
-        yield* Effect.all([
-          syncBots(),
-          channels.listChannels(),
-          inbox.listInbox("unread"),
-          inbox.listActivity(30),
-          getUserHandle(),
-          readDefaultAgentConfig(),
-          sql<{ readonly thread_id: string; readonly cnt: number }>`
-            SELECT thread_id, COUNT(*) AS cnt FROM j3_dm_buffer GROUP BY thread_id
-          `.pipe(Effect.orElseSucceed(() => [])),
-        ]);
+      const syncedBots = yield* syncBots();
+      yield* ensureSubagentRooms();
+      const [all, unread, activity, userHandle, defaultConfig, dmCountRows] = yield* Effect.all([
+        channels.listChannels(),
+        inbox.listInbox("unread"),
+        inbox.listActivity(30),
+        getUserHandle(),
+        readDefaultAgentConfig(),
+        sql<{ readonly thread_id: string; readonly cnt: number }>`
+          SELECT thread_id, COUNT(*) AS cnt FROM j3_dm_buffer GROUP BY thread_id
+        `.pipe(Effect.orElseSucceed(() => [])),
+      ]);
       const bots = yield* Effect.forEach(syncedBots, (bot) =>
         readShell(bot.id).pipe(
           Effect.map((shell) => {
