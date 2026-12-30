@@ -4476,7 +4476,14 @@ export default function ChatView(props: ChatViewProps) {
                           inert={queuedRunEdit.isSaving}
                           aria-busy={queuedRunEdit.isSaving}
                         >
-                          <div className="relative z-10">
+                          <div
+                            className={cn(
+                              "relative z-10",
+                              "max-sm:[&_[data-chat-composer-footer='true']]:px-2.5 max-sm:[&_[data-chat-composer-footer='true']]:pb-2.5",
+                              !showComposerContextStrip &&
+                                "max-sm:[&_[data-chat-composer-footer-controls='true']]:justify-start max-sm:[&_[data-chat-composer-footer-controls='true']]:ps-1.5",
+                            )}
+                          >
                             {showProviderSubagentBar ? (
                               <ProviderSubagentBar
                                 provider={selectedProviderEntry ?? null}

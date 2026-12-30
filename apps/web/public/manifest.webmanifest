@@ -1,12 +1,12 @@
 {
   "id": "/",
   "name": "J3 Code",
-  "short_name": "J3 Code",
+  "short_name": "J3",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#161616",
-  "theme_color": "#161616",
+  "background_color": "#000000",
+  "theme_color": "#000000",
   "icons": [
     {
       "src": "/favicon-32x32.png",

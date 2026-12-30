@@ -83,7 +83,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
 
   const segmentedDetailsControls = (
     <div
-      className="relative me-2 inline-flex h-7 items-center rounded-lg border border-border/60 bg-foreground/[0.04] p-0.5"
+      className="relative me-0.5 inline-flex h-8 items-center rounded-lg border border-border/60 bg-foreground/[0.04] p-0.5 sm:me-2 sm:h-7"
       role="group"
       aria-label={gt`Thread and agent panels`}
     >
@@ -114,7 +114,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
           aria-label={gt`Toggle thread details panel`}
           disabled={!threadPanelAvailable}
           className={cn(
-            "flex h-6 w-7 cursor-pointer items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [-webkit-app-region:no-drag]",
+            "relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 sm:h-6 [-webkit-app-region:no-drag]",
             detailsPressed ? "text-foreground" : "text-muted-foreground hover:text-foreground",
           )}
         >
@@ -135,7 +135,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
           aria-label="Toggle agent configuration panel"
           disabled={!threadPanelAvailable}
           className={cn(
-            "flex h-6 w-7 cursor-pointer items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 [-webkit-app-region:no-drag]",
+            "relative flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 sm:h-6 [-webkit-app-region:no-drag]",
             agentPressed ? "text-foreground" : "text-muted-foreground hover:text-foreground",
           )}
         >
@@ -147,13 +147,13 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
 
   return (
     <div
-      className="flex h-full shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
+      className="flex h-full shrink-0 items-center gap-0.5 sm:gap-1 [-webkit-app-region:no-drag]"
       data-panel-layout-controls
     >
       {showThreadPanelControl ? segmentedDetailsControls : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
-          render={<span className="flex shrink-0" />}
+          render={<span className="flex shrink-0 max-sm:hidden" />}
           label={
             terminalAvailable
               ? terminalShortcutLabel
@@ -275,7 +275,7 @@ export function WorkspaceTitlebarControls(props: {
   return (
     <div
       className={cn(
-        "pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] z-50 mr-px flex h-[var(--workspace-topbar-height)] items-center gap-1 [-webkit-app-region:no-drag]",
+        "pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] z-50 mr-px flex h-[var(--workspace-topbar-height)] items-center gap-0.5 sm:gap-1 [-webkit-app-region:no-drag]",
         mobileSidebarSheetMounted && "hidden",
       )}
       data-workspace-titlebar-controls

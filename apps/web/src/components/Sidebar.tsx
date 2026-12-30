@@ -668,7 +668,7 @@ function NestedSubagentRooms(props: {
                     j3Api.archiveChannel(room.channel.id, true),
                   );
                 }}
-                className="absolute inset-y-0 end-1 my-auto flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 transition-opacity group-hover/subagent-room:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
+                className="absolute inset-y-0 end-1 my-auto flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 transition-opacity group-hover/subagent-room:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 pointer-coarse:opacity-100 pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2"
               />
             }
           >
@@ -797,7 +797,7 @@ function AgentDmRoomRows(props: {
                   () => j3Api.archiveChannel(room.channel.id, !archived),
                 );
               }}
-              className="absolute inset-y-0 end-1 my-auto flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 transition-opacity group-hover/agent-dm:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
+              className="absolute inset-y-0 end-1 my-auto flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 transition-opacity group-hover/agent-dm:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 pointer-coarse:opacity-100 pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2"
             />
           }
         >
@@ -4659,7 +4659,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         ref={sidebarContentRef}
         className="min-h-full"
         fixedHeader={
-          <div className="relative z-[1] flex w-full items-center pe-2">
+          <div className="relative z-[1] flex w-full items-center pe-2 max-md:[&_div:has(>[data-sidebar=trigger])]:top-0">
             <SidebarChromeHeader isElectron={isElectron} />
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
@@ -5182,7 +5182,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                           type="button"
                                           aria-label={gt`New room`}
                                           onClick={() => openNewRoom(null)}
-                                          className="flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
+                                          className="relative flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground pointer-coarse:after:absolute pointer-coarse:after:left-1/2 pointer-coarse:after:top-1/2 pointer-coarse:after:size-11 pointer-coarse:after:-translate-x-1/2 pointer-coarse:after:-translate-y-1/2"
                                         />
                                       }
                                     >
