@@ -119,6 +119,8 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
         typeof surface.runId === "string" &&
         typeof surface.title === "string"
       );
+    case "j3-plugin":
+      return typeof surface.pluginId === "string";
     default:
       return false;
   }

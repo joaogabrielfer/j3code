@@ -173,26 +173,29 @@ export function resolveSidebarLift(
  * Threads by latest activity (completion, send, unsettle, or creation), so finished threads land
  * at the top. Idle lists its rows this way, and so does a group below its pinned threads.
  */
-export function sortSidebarRowsByActivity<
-  T extends Pick<
-    SidebarThreadSummary,
-    "createdAt" | "unsettledAt" | "latestUserMessageAt" | "latestRun"
-  >,
->(threads: readonly T[]): T[] {
+export function sortSidebarRowsByActivity<T extends SidebarActivityTimes>(
+  threads: readonly T[],
+): T[] {
   return threads
-    .map((thread) => ({
-      thread,
-      at: Math.max(
-        Date.parse(thread.createdAt) || 0,
-        Date.parse(thread.unsettledAt ?? "") || 0,
-        Date.parse(thread.latestUserMessageAt ?? "") || 0,
-        Date.parse(thread.latestRun?.requestedAt ?? "") || 0,
-        Date.parse(thread.latestRun?.startedAt ?? "") || 0,
-        Date.parse(thread.latestRun?.completedAt ?? "") || 0,
-      ),
-    }))
+    .map((thread) => ({ thread, at: sidebarActivityAt(thread) }))
     .toSorted((left, right) => right.at - left.at)
     .map(({ thread }) => thread);
+}
+
+type SidebarActivityTimes = Pick<
+  SidebarThreadSummary,
+  "createdAt" | "unsettledAt" | "latestUserMessageAt" | "latestRun"
+>;
+
+export function sidebarActivityAt(thread: SidebarActivityTimes): number {
+  return Math.max(
+    Date.parse(thread.createdAt) || 0,
+    Date.parse(thread.unsettledAt ?? "") || 0,
+    Date.parse(thread.latestUserMessageAt ?? "") || 0,
+    Date.parse(thread.latestRun?.requestedAt ?? "") || 0,
+    Date.parse(thread.latestRun?.startedAt ?? "") || 0,
+    Date.parse(thread.latestRun?.completedAt ?? "") || 0,
+  );
 }
 
 /** A thread group as the sidebar lists it, under Pinned or as a section of its own. */

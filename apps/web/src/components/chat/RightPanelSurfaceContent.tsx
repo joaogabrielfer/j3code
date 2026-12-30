@@ -16,6 +16,8 @@ import { lazy, Suspense } from "react";
 import { LinkedThreadPane } from "./LinkedThreadPane";
 import SideThreadPane from "./SideThreadPane";
 import { ThreadSubagentsPanel } from "./ThreadSubagentsPanel";
+import { threadChannelId } from "../../j3/j3Store";
+import { J3PluginSurface } from "../../j3/plugins/J3PluginSurface";
 import type { ComposerImageAttachment, DraftId } from "../../composerDraftStore";
 import type { ShortcutMatchContext } from "../../keybindings";
 import { trackRequiredChunkLoad } from "../../lib/chunkReloadGuard";
@@ -309,6 +311,17 @@ export function RightPanelSurfaceContent(props: {
             }}
           />
         </Suspense>
+      );
+    case "j3-plugin":
+      return (
+        <J3PluginSurface
+          key={`${scopedThreadKey(threadRef)}:${surface.id}`}
+          panelRef={threadRef}
+          channelId={threadChannelId(threadRef.threadId)}
+          pluginId={surface.pluginId}
+          refUri={surface.refUri}
+          visible={visible}
+        />
       );
     case "files":
     case "file": {

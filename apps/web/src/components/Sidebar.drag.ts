@@ -349,6 +349,10 @@ export function createSidebarSortingStrategy(input: {
     marker("pinned-header");
     projected.push(...groups.pinned);
     marker("pinned-divider");
+    if (working >= 0) {
+      marker("working-header");
+      projected.push(...groups.working);
+    }
     if (groupsHeader && grouped.length > 0) marker("groups-header");
     projected.push(...grouped, ...needs);
     if (idleHeader) marker("idle-header");
@@ -357,10 +361,6 @@ export function createSidebarSortingStrategy(input: {
       groups.active.filter((item) => item.group === undefined),
     );
     if (drafts) marker("drafts");
-    if (working >= 0) {
-      marker("working-header");
-      projected.push(...groups.working);
-    }
     if (
       groups.snoozed.length > 0 ||
       ((active.section !== "snoozed" || (input.snoozedThreadCount ?? 0) > 1) &&

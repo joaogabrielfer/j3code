@@ -248,6 +248,25 @@ export const ArchiveX = /* @__PURE__ */ draw(
     <path d="M2.25 5v7.5a2 2 0 0 0 2 2h7.5a2 2 0 0 0 2-2V5M6 7.75l4 4m0-4-4 4" />
   </>,
 );
+export const RobotIcon = /* @__PURE__ */ draw(
+  "robot",
+  <>
+    <rect x="2" y="5" width="12" height="9" rx="2.75" />
+    <path d="M8 5V2.5M.75 8.75v2M15.25 8.75v2M6 11.75h4" />
+    <circle cx="8" cy="1.75" r="0.9" fill="currentColor" stroke="none" />
+    <circle cx="5.6" cy="8.75" r="0.95" fill="currentColor" stroke="none" />
+    <circle cx="10.4" cy="8.75" r="0.95" fill="currentColor" stroke="none" />
+  </>,
+);
+export const StatusListIcon = /* @__PURE__ */ draw(
+  "status-list",
+  <>
+    <path d="M6 3h8.5M6 8h8.5M6 13h8.5" />
+    <circle cx="2.25" cy="3" r="1.15" fill="currentColor" stroke="none" />
+    <circle cx="2.25" cy="8" r="1.15" fill="currentColor" stroke="none" />
+    <circle cx="2.25" cy="13" r="1.15" fill="currentColor" stroke="none" />
+  </>,
+);
 export const ArrowDownIcon = /* @__PURE__ */ pierre("arrow-down", IconArrowDown);
 export const ArrowDownUpIcon = /* @__PURE__ */ pierre("arrow-down-up", IconArrowUpDown);
 export const ArrowLeft = /* @__PURE__ */ pierre("arrow-left", IconArrowLeft);

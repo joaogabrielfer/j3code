@@ -13,7 +13,7 @@ import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Cause from "effect/Cause";
 import { T, useGT, useMessages } from "gt-react";
-import { ChevronsDownUpIcon, ChevronsUpDownIcon } from "~/classicIcons";
+import { ArrowLeftIcon, ChevronsDownUpIcon, ChevronsUpDownIcon } from "~/classicIcons";
 import { type Ref, useEffect, useEffectEvent, useRef, useState } from "react";
 
 import { Button } from "~/components/ui/button";
@@ -63,6 +63,7 @@ interface FileBrowserPanelProps {
   selectedPathRevealId: number;
   onOpenFile: (relativePath: string, tabMode?: FileTabMode) => void;
   onOpenFilePreview?: (relativePath: string) => void;
+  onBack?: (() => void) | undefined;
   /** Host-folder entries use absolute paths. Avoid full traversal: disable expand-all and search only
    * loaded folders. */
   hostFolder?: boolean;
@@ -180,6 +181,7 @@ export default function FileBrowserPanel({
   selectedPathRevealId,
   onOpenFile,
   onOpenFilePreview,
+  onBack,
   onRefreshSelectedFile,
   workspaceMutationId,
   hostFolder = false,
@@ -675,6 +677,22 @@ export default function FileBrowserPanel({
         className="flex h-10 min-h-10 shrink-0 items-center gap-1 border-b border-border/60 bg-background ps-2 pe-3 in-data-[preview-panel-mode=inline]:mb-3 in-data-[preview-panel-mode=inline]:h-7 in-data-[preview-panel-mode=inline]:min-h-7 in-data-[preview-panel-mode=inline]:border-b-transparent"
         data-surface-subheader
       >
+        {onBack ? (
+          <SharedTooltipTrigger
+            render={
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={gt`Back`}
+                onClick={onBack}
+              />
+            }
+            label={gt`Back`}
+          >
+            <ArrowLeftIcon className="size-3.5" />
+          </SharedTooltipTrigger>
+        ) : null}
         <RefreshFilesButton isPending={isPending} onRefresh={handleRefresh} />
         <FileSearchField
           ref={searchInputRef}
@@ -742,6 +760,35 @@ export default function FileBrowserPanel({
           model={model}
           aria-label={gt`${{ projectName }} files`}
           className="min-h-0 flex-1 overflow-hidden"
+          onMouseDownCapture={(event) => {
+            if (event.button !== 1) return;
+            const path = event.nativeEvent
+              .composedPath()
+              .find(
+                (node): node is HTMLElement =>
+                  node instanceof HTMLElement && node.hasAttribute("data-item-path"),
+              )
+              ?.getAttribute("data-item-path")
+              ?.replace(/\/$/, "");
+            if (path && entryKindsRef.current.get(path) === "file") {
+              event.preventDefault();
+            }
+          }}
+          onAuxClickCapture={(event) => {
+            if (event.button !== 1 || event.defaultPrevented) return;
+            const path = event.nativeEvent
+              .composedPath()
+              .find(
+                (node): node is HTMLElement =>
+                  node instanceof HTMLElement && node.hasAttribute("data-item-path"),
+              )
+              ?.getAttribute("data-item-path")
+              ?.replace(/\/$/, "");
+            if (!path || entryKindsRef.current.get(path) !== "file") return;
+            event.preventDefault();
+            event.stopPropagation();
+            onOpenFile(panelPath(path), "kept");
+          }}
           onClickCapture={(event) => {
             if (
               event.defaultPrevented ||
@@ -766,7 +813,7 @@ export default function FileBrowserPanel({
               );
             if (!clickedSelectedRow) return;
             treeSelectionPathRef.current = path;
-            onOpenFile(panelPath(path), event.detail >= 2 ? "kept" : "preview");
+            onOpenFile(panelPath(path), "preview");
           }}
           style={pierreTreeStyle(resolvedTheme)}
           onPointerOver={titleClippedPierreTreeRow}

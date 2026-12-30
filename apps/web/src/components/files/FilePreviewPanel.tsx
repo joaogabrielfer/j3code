@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { type FileTabMode, useRightPanelStore } from "~/rightPanelStore";
 import {
+  ArrowLeftIcon,
   DownloadIcon,
   CopyIcon,
   CheckIcon,
@@ -1506,6 +1507,16 @@ function FilePreviewPanelContent({
   });
   const relativePath =
     attachment === undefined ? resolveFilePreviewPath(requestedPath, cwd) : requestedPath;
+  const [navHistory, setNavHistory] = useState<{
+    readonly current: string | null;
+    readonly stack: readonly (string | null)[];
+  }>(() => ({ current: relativePath, stack: [] }));
+  if (navHistory.current !== relativePath) {
+    setNavHistory((prev) => ({
+      current: relativePath,
+      stack: [...prev.stack.slice(-39), prev.current],
+    }));
+  }
   const draft = typeof composerDraftTarget === "string";
   const addReviewComment = useComposerDraftStore((store) => store.addReviewComment);
   const quoteReadOnlySelection = (filePath: string, selection: ReadOnlySourceQuoteSelection) => {
@@ -1890,11 +1901,35 @@ function FilePreviewPanelContent({
     );
   }
 
+  const canGoBack = navHistory.stack.length > 0 || relativePath !== null;
+  const handleBack = () => {
+    if (navHistory.stack.length > 0) {
+      const previous = navHistory.stack[navHistory.stack.length - 1] ?? null;
+      setNavHistory((prev) => ({
+        current: previous,
+        stack: prev.stack.slice(0, -1),
+      }));
+      if (previous === null) {
+        onNavigateFolder("", breadcrumbTrail ?? "", false);
+      } else {
+        onOpenFile(previous, "preview");
+      }
+      return;
+    }
+    if (relativePath !== null) {
+      onNavigateFolder("", breadcrumbTrail ?? "", false);
+    }
+  };
   const showsHeader = breadcrumbPath !== null && breadcrumbTrail !== null;
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       {showsHeader ? (
         <div className={FILE_SURFACE_SUBHEADER_CLASS} data-surface-subheader>
+          {canGoBack ? (
+            <FileSurfaceAction label={gt`Back`} onPress={handleBack}>
+              <ArrowLeftIcon className="size-3.5" />
+            </FileSurfaceAction>
+          ) : null}
           <ScrollArea
             radius="none"
             ref={breadcrumbRef}
@@ -2264,8 +2299,9 @@ function FilePreviewPanelContent({
                 onOpenFile={onOpenFile}
                 onOpenFilePreview={(path) => {
                   setRenderMarkdownPreferred(true);
-                  onOpenFile(path);
+                  onOpenFile(path, "preview");
                 }}
+                onBack={canGoBack ? handleBack : undefined}
                 answersPanelFind={!previewPath}
                 workspaceMutationId={workspaceMutationId}
                 {...(previewPath

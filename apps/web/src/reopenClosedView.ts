@@ -165,6 +165,9 @@ export async function reopenClosedView(
       break;
     case "workflow-run":
       return false;
+    case "j3-plugin":
+      panels.openJ3Plugin(ref, surface.pluginId, surface.refUri);
+      break;
     default:
       panels.open(ref, surface.kind);
   }

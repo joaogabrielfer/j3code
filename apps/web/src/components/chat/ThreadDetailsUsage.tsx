@@ -38,7 +38,9 @@ import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collaps
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { UsageAccessDialog } from "../usage/UsageAccessDialog";
 import { AccountChip, accountInitials } from "../usage/UsageLimitsPooled";
+import { paceTickPercent } from "../usage/meterReadings";
 import { readUsagePagePreferences, saveUsagePagePreferences } from "../usage/usagePagePreferences";
+import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { contextWindowSegments, formatContextWindowCompactionMessage } from "./compaction.logic";
 import { ThreadDetailsControl } from "./ThreadDetailsControl";
 import {
@@ -145,8 +147,6 @@ export function ThreadDetailsUsage({
     ]);
   }
   const collapsed = collapsedGroups(saved);
-  // The composer already names the provider; repeat it only to tell providers apart.
-  const oneProvider = new Set(groups.map(({ group }) => group[0].driver)).size === 1;
   if (!resolved && quotas.length === 0) return null;
 
   return (
@@ -185,114 +185,83 @@ export function ThreadDetailsUsage({
             (driver === provider?.driver && !pool && provider?.displayName?.trim()) ||
             (driver ? (providerClients.get(driver)?.label ?? driver) : gt`Usage limits`);
           const count = pool?.columns.length ?? 1;
-          const [weekly] = weeklyLimits;
-          const open = !(collapsed[key] ?? Boolean(weekly));
-          const singleSource =
-            groups.length === 1 &&
-            !accountLabel &&
-            count === 1 &&
-            (!pool || driver === provider?.driver);
-          const limitRows = (
-            <div key={key} className="col-span-3 flex min-w-0 flex-col">
-              {limits.flatMap(({ key, reading }) => {
-                const { weeklyMembers } = reading;
-                const props = { anchor: limitsRef, now, showUsed, accountLabel };
-                if (!weeklyMembers) {
-                  return <LimitRow key={key} {...props} reading={reading} />;
-                }
-                return weeklyMembers.map((member) => (
-                  <LimitRow
-                    key={JSON.stringify([key, member.account.key])}
-                    {...props}
-                    member={member}
-                    reading={limitReading(member.window, now, showUsed)}
-                  />
-                ));
-              })}
-            </div>
+          const primaryWeekly = weeklyLimits[0] ?? null;
+          const primarySession =
+            limits.find(
+              ({ reading }) =>
+                reading.window.kind === "session" &&
+                reading.window !== primaryWeekly?.reading.window,
+            ) ??
+            limits.find(({ reading }) => reading.window !== primaryWeekly?.reading.window) ??
+            null;
+          const primaryEntries = [primarySession, primaryWeekly].filter(
+            (entry): entry is NonNullable<typeof entry> => entry !== null,
           );
-          // A short list takes no more room than a disclosure and its first reading.
-          if (singleSource && limits.length <= 2) return limitRows;
-          const summary = weekly ? [weekly] : limits.length > 3 ? limits.slice(0, 2) : limits;
-          const overflow = (weekly ? weeklyLimits : limits).length - summary.length;
+          const primaryKeys = new Set(primaryEntries.map((entry) => entry.key));
+          const extraLimits = limits.filter((entry) => !primaryKeys.has(entry.key));
+          const open = !(collapsed[key] ?? true);
+          const extraRows =
+            extraLimits.length > 0 ? (
+              <div className="col-span-3 flex min-w-0 flex-col">
+                {extraLimits.flatMap(({ key: limitKey, reading }) => {
+                  const { weeklyMembers } = reading;
+                  const props = { anchor: limitsRef, now, showUsed, accountLabel };
+                  if (!weeklyMembers) {
+                    return <LimitRow key={limitKey} {...props} reading={reading} />;
+                  }
+                  return weeklyMembers.map((member) => (
+                    <LimitRow
+                      key={JSON.stringify([limitKey, member.account.key])}
+                      {...props}
+                      member={member}
+                      reading={limitReading(member.window, now, showUsed)}
+                    />
+                  ));
+                })}
+              </div>
+            ) : null;
           return (
-            <Collapsible
-              key={key}
-              open={open}
-              onOpenChange={(nextOpen) =>
-                setCollapsed((current) => ({ ...collapsedGroups(current), [key]: !nextOpen }))
-              }
-              className="col-span-3 min-w-0"
-            >
-              <CollapsibleTrigger
-                render={<ThreadDetailsControl data-meter-row="" />}
-                className="group/limits"
-              >
-                <LimitKindIcon weekly={Boolean(weekly)} />
-                <span className="flex min-w-0 items-baseline gap-1.5">
-                  <span className="truncate">
-                    {oneProvider
-                      ? weekly && !open
-                        ? weekly.reading.window.label
-                        : gt`Usage limits`
-                      : label}
-                  </span>
-                  {weekly && !oneProvider && !open ? (
-                    <span className="truncate font-normal text-muted-foreground">
-                      {weekly.reading.window.label}
-                    </span>
-                  ) : null}
-                  {accountLabel ? (
-                    <span className="truncate font-normal text-muted-foreground">
-                      {accountLabel}
-                    </span>
-                  ) : count > 1 ? (
-                    <span className="hidden truncate font-normal text-muted-foreground group-aria-expanded/limits:inline">
-                      {m(
-                        msg`${plural(
-                          { count },
-                          {
-                            one: part`${{ count }} account`,
-                            other: part`${{ count }} accounts`,
-                          },
-                        )}`,
-                      )}
-                    </span>
-                  ) : null}
-                </span>
-                <span className="ms-auto flex shrink-0 items-center gap-2">
-                  <span
-                    className={cn(
-                      "flex items-baseline tabular-nums group-aria-expanded/limits:hidden",
-                      weekly ? "gap-1" : "gap-3",
-                    )}
+            <div key={key} className="col-span-3 flex min-w-0 flex-col gap-0.5">
+              <ProviderLimitsCard
+                driver={driver}
+                label={label}
+                accountLabel={accountLabel}
+                accountCount={count}
+                bars={primaryEntries}
+                anchor={limitsRef}
+                now={now}
+                showUsed={showUsed}
+              />
+              {extraRows ? (
+                <Collapsible
+                  open={open}
+                  onOpenChange={(nextOpen) =>
+                    setCollapsed((current) => ({ ...collapsedGroups(current), [key]: !nextOpen }))
+                  }
+                  className="min-w-0"
+                >
+                  <CollapsibleTrigger
+                    render={<ThreadDetailsControl data-meter-row="" />}
+                    className="group/limits"
                   >
-                    {summary.map(({ key, reading: { window, displayed, tone } }) => (
-                      <span key={key} className={limitValueColor(tone)}>
-                        {!weekly && <span className="sr-only">{window.label} </span>}
-                        {displayed}%
-                      </span>
-                    ))}
-                    <span className={weekly ? "text-muted-foreground lowercase" : "sr-only"}>
-                      {showUsed
-                        ? gt({ context: "consumed usage" })`Used`
-                        : gt({ context: "remaining usage" })`Left`}
+                    <span className="truncate text-2xs text-muted-foreground">
+                      {gt`More limits`}
                     </span>
-                    {overflow > 0 ? (
-                      <span className="text-muted-foreground">+{overflow}</span>
-                    ) : null}
-                  </span>
-                  <ChevronDownIcon
-                    aria-hidden
-                    className={cn(
-                      THREAD_DETAILS_PANEL_CHEVRON_CLASS,
-                      "-rotate-90 transition-transform group-aria-expanded/limits:rotate-0 motion-reduce:transition-none rtl:group-aria-[expanded=false]/limits:rotate-90",
-                    )}
-                  />
-                </span>
-              </CollapsibleTrigger>
-              <CollapsiblePanel>{limitRows}</CollapsiblePanel>
-            </Collapsible>
+                    <span className="ms-auto flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground tabular-nums">
+                      <span>+{extraLimits.length}</span>
+                      <ChevronDownIcon
+                        aria-hidden
+                        className={cn(
+                          THREAD_DETAILS_PANEL_CHEVRON_CLASS,
+                          "-rotate-90 transition-transform group-aria-expanded/limits:rotate-0 motion-reduce:transition-none rtl:group-aria-[expanded=false]/limits:rotate-90",
+                        )}
+                      />
+                    </span>
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel>{extraRows}</CollapsiblePanel>
+                </Collapsible>
+              ) : null}
+            </div>
           );
         })}
       </div>
@@ -628,6 +597,190 @@ function limitValueColor(tone: UsageTone) {
     : tone === "warning"
       ? "text-warning-foreground"
       : "text-foreground";
+}
+
+function providerBarAccent(driver: ServerProvider["driver"] | undefined, tone: UsageTone): string {
+  if (tone === "error") return "var(--destructive)";
+  if (tone === "warning") return "var(--warning)";
+  switch (driver) {
+    case "claudeAgent":
+      return "#d97757";
+    case "codex":
+      return "#f59e0b";
+    case "antigravity":
+      return "#22c55e";
+    case "opencode":
+      return "#5b9bbd";
+    case "pi":
+      return "#4d9f8a";
+    case "muse":
+      return "#0866ff";
+    default:
+      return "var(--primary)";
+  }
+}
+
+/** Compact top-right limits card: provider logo on the left + session & weekly progress bars on the right. */
+function ProviderLimitsCard({
+  driver,
+  label,
+  accountLabel,
+  accountCount,
+  bars,
+  anchor,
+  now,
+  showUsed,
+}: {
+  readonly driver: ServerProvider["driver"] | undefined;
+  readonly label: string;
+  readonly accountLabel: string | undefined;
+  readonly accountCount: number;
+  readonly bars: readonly {
+    readonly key: string;
+    readonly reading: ReturnType<typeof limitReading>;
+  }[];
+  readonly anchor: RefObject<HTMLDivElement | null>;
+  readonly now: number;
+  readonly showUsed: boolean;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const timestampFormat = usePrimarySettings((settings) => settings.timestampFormat);
+
+  const tooltipLines = bars.map(({ reading }) => {
+    const resetsAt =
+      "members" in reading.window ? reading.next?.member.window.resetsAt : reading.window.resetsAt;
+    const resetAt = resetsAt ? Date.parse(resetsAt) : Number.NaN;
+    const resetDuration = resetsAt && resetAt > now ? formatDuration(resetAt - now, m) : null;
+    const resetTime =
+      resetsAt && resetAt > now
+        ? formatUpcomingTimestamp(resetsAt, timestampFormat, now, undefined, m)
+        : null;
+    return {
+      id: `${reading.window.kind}:${reading.window.id}`,
+      label: reading.window.label,
+      value: showUsed
+        ? gt`${{ used: reading.displayed }}% used`
+        : gt`${{ left: reading.left }}% left`,
+      pace:
+        reading.pace && reading.timeLeft !== null
+          ? `${m(PACE_LABEL[reading.pace])} · ${gt`${{ timeLeft: reading.timeLeft }}% of the window left`}`
+          : null,
+      reset: resetDuration
+        ? gt`Resets in ${{ duration: resetDuration }}${resetTime ? ` · ${resetTime}` : ""}`
+        : null,
+    };
+  });
+
+  return (
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <Link
+            to="/usage"
+            onClick={openUsageLimits}
+            className="group/limit-card flex items-center gap-2.5 rounded-lg px-2 py-1.5 outline-none transition-colors hover:bg-black/[0.04] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring dark:hover:bg-white/[0.06]"
+          />
+        }
+      >
+        <span
+          aria-hidden
+          className="flex size-7 shrink-0 items-center justify-center rounded-md bg-black/[0.04] dark:bg-white/[0.05]"
+        >
+          {driver ? (
+            <ProviderInstanceIcon
+              driverKind={driver}
+              displayName={label}
+              className="size-4"
+              iconClassName="size-4"
+            />
+          ) : (
+            <GaugeIcon className="size-4 text-foreground/80" />
+          )}
+        </span>
+        <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+          {bars.map(({ key, reading }) => {
+            const resetsAt =
+              "members" in reading.window
+                ? reading.next?.member.window.resetsAt
+                : reading.window.resetsAt;
+            const resetAt = resetsAt ? Date.parse(resetsAt) : Number.NaN;
+            const resetDuration =
+              resetsAt && resetAt > now ? formatDuration(resetAt - now, m) : null;
+            const pct = Math.max(0, Math.min(100, reading.displayed));
+            const tick = paceTickPercent(reading, showUsed);
+            const barColor = providerBarAccent(driver, reading.tone);
+            return (
+              <div key={key} className="flex min-w-0 flex-col gap-0.5">
+                <div className="flex items-baseline justify-between gap-1.5 leading-none">
+                  <span className="truncate text-2xs font-medium text-foreground/85 group-hover/limit-card:text-foreground">
+                    {reading.window.label}
+                  </span>
+                  <span className="inline-flex shrink-0 items-baseline gap-1.5 tabular-nums">
+                    {resetDuration ? (
+                      <span className="text-3xs text-muted-foreground/80">{resetDuration}</span>
+                    ) : null}
+                    <span
+                      className={cn(
+                        "text-2xs font-medium",
+                        limitValueColor(limitTone(reading.left, false)),
+                      )}
+                    >
+                      {reading.displayed}%
+                    </span>
+                  </span>
+                </div>
+                <div className="relative h-1.5 w-full overflow-visible rounded-full bg-black/10 dark:bg-white/10">
+                  {pct > 0 ? (
+                    <span
+                      className="block h-full rounded-full transition-[width] duration-300"
+                      style={{ width: `max(${pct}%, 4px)`, backgroundColor: barColor }}
+                    />
+                  ) : null}
+                  {tick !== null ? (
+                    <span
+                      aria-hidden
+                      className="absolute -top-[1.5px] h-[9px] w-[1.5px] -translate-x-1/2 rounded-full bg-foreground/85"
+                      style={{ left: `clamp(1px, ${tick}%, calc(100% - 1px))` }}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+          {accountLabel || accountCount > 1 ? (
+            <span className="truncate text-3xs leading-none text-muted-foreground">
+              {accountLabel ??
+                m(
+                  msg`${plural(
+                    { count: accountCount },
+                    {
+                      one: part`${{ count: accountCount }} account`,
+                      other: part`${{ count: accountCount }} accounts`,
+                    },
+                  )}`,
+                )}
+            </span>
+          ) : null}
+        </div>
+      </TooltipTrigger>
+      <TooltipPopup anchor={anchor} side="left" sideOffset={16}>
+        <div className="flex flex-col gap-1 text-muted-foreground">
+          <span className="font-medium text-foreground">{label}</span>
+          {tooltipLines.map((line) => (
+            <div key={line.id} className="flex flex-col">
+              <span className="text-foreground">
+                {line.label}: {line.value}
+              </span>
+              {line.pace ? <span>{line.pace}</span> : null}
+              {line.reset ? <span>{line.reset}</span> : null}
+            </div>
+          ))}
+          <span>{gt`Open usage`}</span>
+        </div>
+      </TooltipPopup>
+    </Tooltip>
+  );
 }
 
 function LimitRow({

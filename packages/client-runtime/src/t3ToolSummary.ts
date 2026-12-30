@@ -1183,6 +1183,83 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "artifact": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Used artifacts ${{ count }} time`, other: part`Used artifacts ${{ count }} times` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to use artifacts ${{ count }} time`, other: part`Tried to use artifacts ${{ count }} times` })}`,
+          );
+      break;
+    }
+    case "board": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Used the board ${{ count }} time`, other: part`Used the board ${{ count }} times` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to use the board ${{ count }} time`, other: part`Tried to use the board ${{ count }} times` })}`,
+          );
+      break;
+    }
+    case "task-queue": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Used the task queue ${{ count }} time`, other: part`Used the task queue ${{ count }} times` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to use the task queue ${{ count }} time`, other: part`Tried to use the task queue ${{ count }} times` })}`,
+          );
+      break;
+    }
+    case "memory": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Used memory ${{ count }} time`, other: part`Used memory ${{ count }} times` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to use memory ${{ count }} time`, other: part`Tried to use memory ${{ count }} times` })}`,
+          );
+      break;
+    }
+    case "room": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Used rooms ${{ count }} time`, other: part`Used rooms ${{ count }} times` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to use rooms ${{ count }} time`, other: part`Tried to use rooms ${{ count }} times` })}`,
+          );
+      break;
+    }
+    case "inbox-ping": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Asked for your attention ${{ count }} time`, other: part`Asked for your attention ${{ count }} times` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to ask for your attention ${{ count }} time`, other: part`Tried to ask for your attention ${{ count }} times` })}`,
+          );
+      break;
+    }
+    case "shelf-pin": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural({ count }, { one: part`Pinned references ${{ count }} time`, other: part`Pinned references ${{ count }} times` })}`,
+          )
+        : resolve(
+            msg`${plural({ count }, { one: part`Tried to pin references ${{ count }} time`, other: part`Tried to pin references ${{ count }} times` })}`,
+          );
+      break;
+    }
     case "tool-search": {
       const count = selected.length;
       label = done
