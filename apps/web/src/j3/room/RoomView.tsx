@@ -283,6 +283,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               room={room}
               panelRef={panelRef}
               closing={!effectiveConfigOpen}
+              onClose={() => setConfigOpen(false)}
               onRename={() => {
                 setConfigOpen(false);
                 setRenaming(true);
@@ -387,7 +388,10 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
                   room={room}
                   onSent={messages.reload}
                 />
-                <div aria-hidden className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0" />
+                <div
+                  aria-hidden
+                  className="h-[calc(env(safe-area-inset-bottom)+0.75rem)] shrink-0 sm:h-[calc(env(safe-area-inset-bottom)+0px)]"
+                />
               </div>
             )}
           </div>

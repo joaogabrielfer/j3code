@@ -41,6 +41,11 @@ import { useJ3Query } from "../useJ3Query";
 
 const noop = () => {};
 
+function shouldAutoFocusRoomComposer(): boolean {
+  if (typeof window === "undefined") return false;
+  return !window.matchMedia?.("(pointer: coarse)").matches;
+}
+
 const mentionOf = (handle: string) =>
   new RegExp(`(^|\\s)@(!?)${handle.replace(/[^\w-]/g, "")}(?=$|[\\s.,:;!?])`, "gi");
 
@@ -647,7 +652,7 @@ export function RoomComposer(props: {
                           ref={input}
                           value={text}
                           rows={1}
-                          autoFocus
+                          autoFocus={shouldAutoFocusRoomComposer()}
                           spellCheck={false}
                           readOnly={speech.freezesEditor}
                           aria-label="Message the room"

@@ -1,4 +1,6 @@
 import {
+  CheckIcon,
+  MoreHorizontalIcon,
   PanelBottomIcon,
   PanelRightIcon,
   RobotIcon,
@@ -14,6 +16,7 @@ import { useOwnerWindow } from "~/lib/ownerWindow";
 import { requestWorkspaceContentFocus } from "~/lib/workspaceFocus";
 
 import type { ThreadPanelPresentation } from "../../rightPanelLayout";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { PopoverCreateHandle } from "../ui/popover";
 import { useMobileSidebarSheetMounted } from "../ui/sidebar";
 import { Toggle } from "../ui/toggle";
@@ -83,7 +86,7 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
 
   const segmentedDetailsControls = (
     <div
-      className="relative me-0.5 inline-flex h-8 items-center rounded-lg border border-border/60 bg-foreground/[0.04] p-0.5 sm:me-2 sm:h-7"
+      className="relative me-0.5 inline-flex h-8 items-center rounded-lg border border-border/60 bg-foreground/[0.04] p-0.5 max-sm:hidden sm:me-2 sm:h-7"
       role="group"
       aria-label={gt`Thread and agent panels`}
     >
@@ -145,12 +148,70 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
     </div>
   );
 
+  const mobileDetailsMenu = (
+    <Menu>
+      <MenuTrigger
+        render={
+          <button
+            type="button"
+            aria-label={gt`Thread and agent panels`}
+            data-mobile-panel-menu-trigger
+            disabled={!threadPanelAvailable}
+            className={cn(
+              "relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors outline-none pointer-coarse:after:absolute pointer-coarse:after:inset-x-0 pointer-coarse:after:-inset-y-2 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 sm:hidden [-webkit-app-region:no-drag]",
+              threadPanelOpen
+                ? "bg-foreground/[0.11] text-foreground"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          />
+        }
+      >
+        <MoreHorizontalIcon className="size-4" />
+      </MenuTrigger>
+      <MenuPopup align="end" side="bottom" sideOffset={8}>
+        <MenuItem
+          density="touch"
+          disabled={!threadPanelAvailable}
+          onClick={() => handleDetailsTabPress("details")}
+        >
+          <SquareMenuIcon className="size-4" />
+          <span className="flex-1">{gt`Thread details`}</span>
+          {detailsPressed ? <CheckIcon className="size-4 shrink-0 text-foreground" /> : null}
+        </MenuItem>
+        <MenuItem
+          density="touch"
+          disabled={!threadPanelAvailable}
+          onClick={() => handleDetailsTabPress("agent")}
+        >
+          <RobotIcon className="size-4" />
+          {/* oxlint-disable-next-line t3code/no-untranslated-copy -- J3 copy stays English until its localization pass */}
+          <span className="flex-1">Agent configuration</span>
+          {agentPressed ? <CheckIcon className="size-4 shrink-0 text-foreground" /> : null}
+        </MenuItem>
+      </MenuPopup>
+    </Menu>
+  );
+
+  const hasMobileControls = showThreadPanelControl || showRightPanelControl;
+
   return (
     <div
-      className="flex h-full shrink-0 items-center gap-0.5 sm:gap-1 [-webkit-app-region:no-drag]"
+      className={cn(
+        "flex h-full shrink-0 items-center gap-0.5 sm:gap-1 [-webkit-app-region:no-drag]",
+        hasMobileControls &&
+          "max-sm:surface-glass max-sm:h-9 max-sm:rounded-full max-sm:border max-sm:border-border/60 max-sm:px-1 max-sm:shadow-sm",
+      )}
       data-panel-layout-controls
     >
-      {showThreadPanelControl ? segmentedDetailsControls : null}
+      {showThreadPanelControl ? (
+        <>
+          {segmentedDetailsControls}
+          {mobileDetailsMenu}
+        </>
+      ) : null}
+      {showThreadPanelControl && showRightPanelControl ? (
+        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px shrink-0 bg-border/60 sm:hidden" />
+      ) : null}
       {showTerminalControl ? (
         <SharedTooltipTrigger
           render={<span className="flex shrink-0 max-sm:hidden" />}

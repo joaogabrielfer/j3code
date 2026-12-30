@@ -12,8 +12,10 @@ import { useRef, useState, type PointerEvent as ReactPointerEvent } from "react"
 
 import { useBrowserDefaults } from "~/browser/browserDefaults";
 import {
+  ArrowRight,
   CalendarClockIcon,
   CheckIcon,
+  ChevronDownIcon,
   CpuIcon,
   FileTextIcon,
   GitBranchIcon,
@@ -22,6 +24,7 @@ import {
   HistoryIcon,
   InboxIcon,
   Link2OffIcon,
+  ListTreeIcon,
   PlayIcon,
   Plug2Icon,
   PlusIcon,
@@ -39,6 +42,7 @@ import { Input } from "~/components/ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { Switch } from "~/components/ui/switch";
 import { toastManager } from "~/components/ui/toast";
+import { useMediaQuery } from "~/hooks/useMediaQuery";
 import { cn } from "~/lib/utils";
 import { j3Api } from "../j3Api";
 import { runJ3, useJ3Workspace } from "../j3Store";
@@ -487,8 +491,607 @@ function createNodeDraft(node: J3GraphNode): NodeDraft {
   };
 }
 
+interface OrderedPipelineStep {
+  readonly node: J3GraphNode;
+  readonly stepIndex: number;
+  readonly incoming: ReadonlyArray<J3GraphEdge>;
+  readonly outgoing: ReadonlyArray<J3GraphEdge>;
+}
+
+/** Orders graph nodes topologically into a readable pipeline step list. */
+function orderGraphSteps(graph: J3Graph): ReadonlyArray<OrderedPipelineStep> {
+  const nodeIds = new Set(graph.nodes.map((node) => node.id));
+  const rank = new Map<string, number>();
+  const outgoing = new Map<string, J3GraphEdge[]>();
+  const incoming = new Map<string, J3GraphEdge[]>();
+  const indegree = new Map<string, number>();
+  const sourceOrder = new Map<string, number>();
+
+  graph.nodes.forEach((node, idx) => {
+    rank.set(node.id, 0);
+    outgoing.set(node.id, []);
+    incoming.set(node.id, []);
+    indegree.set(node.id, 0);
+    sourceOrder.set(node.id, idx);
+  });
+
+  for (const edge of graph.edges) {
+    if (!nodeIds.has(edge.from) || !nodeIds.has(edge.to) || edge.from === edge.to) continue;
+    outgoing.get(edge.from)?.push(edge);
+    incoming.get(edge.to)?.push(edge);
+    indegree.set(edge.to, (indegree.get(edge.to) ?? 0) + 1);
+  }
+
+  const queue = graph.nodes.filter((n) => (indegree.get(n.id) ?? 0) === 0).map((n) => n.id);
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    const currentRank = rank.get(id) ?? 0;
+    for (const edge of outgoing.get(id) ?? []) {
+      const nextId = edge.to;
+      if (currentRank + 1 > (rank.get(nextId) ?? 0)) rank.set(nextId, currentRank + 1);
+      const remaining = (indegree.get(nextId) ?? 0) - 1;
+      indegree.set(nextId, remaining);
+      if (remaining === 0) queue.push(nextId);
+    }
+  }
+
+  const sorted = [...graph.nodes].toSorted((a, b) => {
+    const rankDiff = (rank.get(a.id) ?? 0) - (rank.get(b.id) ?? 0);
+    if (rankDiff !== 0) return rankDiff;
+    const xDiff = (a.position?.x ?? 0) - (b.position?.x ?? 0);
+    if (xDiff !== 0) return xDiff;
+    const yDiff = (a.position?.y ?? 0) - (b.position?.y ?? 0);
+    if (yDiff !== 0) return yDiff;
+    return (sourceOrder.get(a.id) ?? 0) - (sourceOrder.get(b.id) ?? 0);
+  });
+
+  return sorted.map((node, index) => ({
+    node,
+    stepIndex: index + 1,
+    incoming: incoming.get(node.id) ?? [],
+    outgoing: outgoing.get(node.id) ?? [],
+  }));
+}
+
+function edgePortLabel(edge: J3GraphEdge): string | null {
+  if (edge.fromPort === "true" || edge.branch === "true") return "true";
+  if (edge.fromPort === "false" || edge.branch === "false") return "false";
+  if (edge.portType) return edge.portType;
+  if (edge.fromPort && edge.fromPort !== "out") return edge.fromPort;
+  return null;
+}
+
+function NodeInspectorFields(props: {
+  readonly node: J3GraphNode;
+  readonly draft: NodeDraft;
+  readonly runState: J3GraphNodeRunState | undefined;
+  readonly outgoingEdges: ReadonlyArray<{
+    readonly edge: J3GraphEdge;
+    readonly graphId: string;
+    readonly targetLabel: string;
+  }>;
+  readonly bots: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly browserProfiles: ReadonlyArray<{ readonly id: string; readonly name: string }>;
+  readonly onPatchDraft: (updater: (prev: NodeDraft) => NodeDraft) => void;
+  readonly onRemoveEdge: (graphId: string, edgeId: string) => void;
+}) {
+  const {
+    node,
+    draft,
+    runState,
+    outgoingEdges,
+    bots,
+    browserProfiles,
+    onPatchDraft,
+    onRemoveEdge,
+  } = props;
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+          <span>Label</span>
+          <Input
+            size="compact"
+            value={draft.label}
+            onChange={(e) => onPatchDraft((prev) => ({ ...prev, label: e.target.value }))}
+          />
+        </label>
+
+        {node.kind === "trigger" ? (
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Trigger type</span>
+            <select
+              aria-label="Trigger type"
+              value={String(draft.config.triggerKind ?? "cron")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, triggerKind: e.target.value },
+                }))
+              }
+              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <option value="cron">Cron schedule</option>
+              <option value="manual">Manual</option>
+              <option value="webhook">Webhook</option>
+            </select>
+          </label>
+        ) : null}
+
+        {node.kind === "agent" ? (
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Target agent</span>
+            <select
+              aria-label="Target agent"
+              value={String(draft.config.agentId ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, agentId: e.target.value || undefined },
+                }))
+              }
+              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <option value="">Graph default agent</option>
+              {bots.map((bot) => (
+                <option key={bot.id} value={bot.id}>
+                  @{bot.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+
+        {node.kind === "browser" ? (
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Browser profile</span>
+            <select
+              aria-label="Browser profile"
+              value={String(draft.config.profileId ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, profileId: e.target.value || undefined },
+                }))
+              }
+              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <option value="">Agent default</option>
+              {browserProfiles.map((profile) => (
+                <option key={profile.id} value={profile.id}>
+                  {profile.name} ({profile.id})
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+
+        {node.kind === "mcp_tool" ? (
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>MCP tool</span>
+            <select
+              aria-label="MCP tool"
+              value={String(draft.config.toolName ?? "inbox_ping_user")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, toolName: e.target.value },
+                }))
+              }
+              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              {SUPPORTED_MCP_TOOLS.map((toolName) => (
+                <option key={toolName} value={toolName}>
+                  {toolName}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
+
+        {node.kind === "inbox_notify" ? (
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Severity</span>
+            <select
+              aria-label="Notification severity"
+              value={String(draft.config.severity ?? "info")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, severity: e.target.value },
+                }))
+              }
+              className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <option value="info">Info</option>
+              <option value="attention">Attention</option>
+            </select>
+          </label>
+        ) : null}
+      </div>
+
+      {node.kind === "trigger" ? (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Cron (5-field)</span>
+            <Input
+              size="compact"
+              spellCheck={false}
+              placeholder="0 12 * * *"
+              value={String(draft.config.cron ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, cron: e.target.value },
+                }))
+              }
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Timezone</span>
+            <Input
+              size="compact"
+              spellCheck={false}
+              placeholder="America/Recife"
+              value={String(draft.config.timezone ?? "America/Recife")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, timezone: e.target.value },
+                }))
+              }
+            />
+          </label>
+        </div>
+      ) : null}
+
+      {node.kind === "shell" || node.kind === "tool" ? (
+        <div className="flex flex-col gap-2">
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Command &amp; args (supports quotes &amp; {"{{node.json.field}}"})</span>
+            <textarea
+              rows={2}
+              spellCheck={false}
+              value={
+                Array.isArray(draft.config.argv)
+                  ? formatShellArgv(draft.config.argv)
+                  : Array.isArray(draft.config.command)
+                    ? formatShellArgv(draft.config.command)
+                    : String(draft.config.command ?? "")
+              }
+              onChange={(e) => {
+                const parsed = parseShellArgv(e.target.value);
+                const key = node.kind === "tool" ? "command" : "argv";
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, [key]: parsed },
+                }));
+              }}
+              className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Working directory (optional)</span>
+            <Input
+              size="compact"
+              spellCheck={false}
+              placeholder="/path/to/project"
+              value={String(draft.config.cwd ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, cwd: e.target.value || undefined },
+                }))
+              }
+            />
+          </label>
+        </div>
+      ) : null}
+
+      {node.kind === "condition" || node.kind === "gate" ? (
+        <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+          <span>Condition expression (e.g. collect.json.items &gt; 0)</span>
+          <textarea
+            rows={2}
+            spellCheck={false}
+            value={String(
+              draft.config.expr ?? draft.config.predicate ?? draft.config.expression ?? "",
+            )}
+            onChange={(e) =>
+              onPatchDraft((prev) => ({
+                ...prev,
+                config: { ...prev.config, expr: e.target.value },
+              }))
+            }
+            className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          />
+        </label>
+      ) : null}
+
+      {node.kind === "mcp_tool" ? (
+        <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+          <span>Tool arguments (JSON, supports {"{{node.field}}"})</span>
+          <textarea
+            rows={3}
+            spellCheck={false}
+            value={
+              typeof draft.config.args === "string"
+                ? draft.config.args
+                : JSON.stringify(draft.config.args ?? {}, null, 2)
+            }
+            onChange={(e) => {
+              const raw = e.target.value;
+              let nextArgs: unknown = raw;
+              try {
+                nextArgs = JSON.parse(raw);
+              } catch {
+                // keep raw string until valid JSON
+              }
+              onPatchDraft((prev) => ({
+                ...prev,
+                config: { ...prev.config, args: nextArgs },
+              }));
+            }}
+            className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          />
+        </label>
+      ) : null}
+
+      {node.kind === "browser" ? (
+        <div className="flex flex-col gap-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+              <span>URL</span>
+              <Input
+                size="compact"
+                spellCheck={false}
+                placeholder="https://www.tiktok.com/tiktokstudio/upload"
+                value={String(draft.config.url ?? "")}
+                onChange={(e) =>
+                  onPatchDraft((prev) => ({
+                    ...prev,
+                    config: { ...prev.config, url: e.target.value },
+                  }))
+                }
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+              <span>Action</span>
+              <select
+                aria-label="Browser action"
+                value={String(draft.config.action ?? "open")}
+                onChange={(e) =>
+                  onPatchDraft((prev) => ({
+                    ...prev,
+                    config: { ...prev.config, action: e.target.value },
+                  }))
+                }
+                className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <option value="open">Open</option>
+                <option value="snapshot">Snapshot</option>
+                <option value="extract">Extract</option>
+                <option value="upload">Upload</option>
+                <option value="script">Script</option>
+              </select>
+            </label>
+          </div>
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Script or CLI command (optional, required for Script action)</span>
+            <textarea
+              rows={2}
+              spellCheck={false}
+              placeholder="python3 scripts/browser_task.py --url {{url}}"
+              value={
+                typeof draft.config.script === "string"
+                  ? draft.config.script
+                  : Array.isArray(draft.config.command)
+                    ? formatShellArgv(draft.config.command)
+                    : String(draft.config.command ?? "")
+              }
+              onChange={(e) => {
+                const val = e.target.value;
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config:
+                    String(prev.config.action ?? "") === "script"
+                      ? { ...prev.config, script: val || undefined }
+                      : {
+                          ...prev.config,
+                          command: val.trim() ? parseShellArgv(val) : undefined,
+                        },
+                }));
+              }}
+              className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          </label>
+        </div>
+      ) : null}
+
+      {node.kind === "agent" ? (
+        <div className="flex flex-col gap-2">
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Prompt template</span>
+            <textarea
+              rows={3}
+              value={String(draft.config.promptTemplate ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, promptTemplate: e.target.value },
+                }))
+              }
+              className="w-full resize-y rounded-lg border border-border bg-background p-2 text-xs leading-relaxed text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          </label>
+          <div className="flex items-center gap-3">
+            <label className="flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground">
+              <Switch
+                size="sm"
+                aria-label="Structured JSON output"
+                checked={draft.outputType === "json"}
+                onCheckedChange={(checked) =>
+                  onPatchDraft((prev) => ({
+                    ...prev,
+                    outputType: checked ? "json" : "text",
+                  }))
+                }
+              />
+              <span>Structured JSON output</span>
+            </label>
+          </div>
+          {draft.outputType === "json" ? (
+            <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+              <span>Output JSON schema (field → type)</span>
+              <textarea
+                rows={2}
+                spellCheck={false}
+                placeholder='{"summary": "string", "shouldAlert": "boolean"}'
+                value={draft.outputSchemaText}
+                onChange={(e) =>
+                  onPatchDraft((prev) => ({ ...prev, outputSchemaText: e.target.value }))
+                }
+                className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+              />
+            </label>
+          ) : null}
+        </div>
+      ) : null}
+
+      {node.kind === "human_approval" ? (
+        <div className="flex flex-col gap-2">
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Approval prompt</span>
+            <textarea
+              rows={2}
+              value={String(draft.config.prompt ?? draft.config.title ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: {
+                    ...prev.config,
+                    prompt: e.target.value,
+                    title: e.target.value,
+                  },
+                }))
+              }
+              className="w-full resize-y rounded-lg border border-border bg-background p-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          </label>
+        </div>
+      ) : null}
+
+      {node.kind === "inbox_notify" ? (
+        <div className="flex flex-col gap-2">
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Notification title</span>
+            <Input
+              size="compact"
+              value={String(draft.config.title ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, title: e.target.value },
+                }))
+              }
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Message body (supports {"{{node.json.field}}"})</span>
+            <textarea
+              rows={2}
+              value={String(draft.config.body ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, body: e.target.value },
+                }))
+              }
+              className="w-full resize-y rounded-lg border border-border bg-background p-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            />
+          </label>
+        </div>
+      ) : null}
+
+      {node.kind === "artifact_publish" ? (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Artifact slug</span>
+            <Input
+              size="compact"
+              spellCheck={false}
+              value={String(draft.config.slug ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, slug: e.target.value },
+                }))
+              }
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
+            <span>Artifact title</span>
+            <Input
+              size="compact"
+              value={String(draft.config.title ?? "")}
+              onChange={(e) =>
+                onPatchDraft((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, title: e.target.value },
+                }))
+              }
+            />
+          </label>
+        </div>
+      ) : null}
+
+      {outgoingEdges.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {outgoingEdges.map((item) => (
+            <span
+              key={item.edge.id}
+              className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/80 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+            >
+              <span>
+                {item.edge.fromPort ?? "out"} → {item.targetLabel}
+              </span>
+              <button
+                type="button"
+                aria-label="Disconnect wire"
+                onClick={() => onRemoveEdge(item.graphId, item.edge.id)}
+                className="cursor-pointer hover:text-destructive"
+              >
+                <Link2OffIcon className="size-3" />
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
+
+      {runState?.error ? (
+        <p
+          role="alert"
+          className="rounded-lg bg-destructive/10 p-2 font-mono text-2xs text-destructive"
+        >
+          {runState.error}
+        </p>
+      ) : null}
+      {runState?.output !== undefined ? (
+        <pre className="max-h-36 overflow-auto rounded-lg border border-border/60 bg-background/90 p-2 font-mono text-2xs text-foreground/85">
+          {JSON.stringify(runState.output, null, 2)}
+        </pre>
+      ) : null}
+    </div>
+  );
+}
+
 export function GraphsPane(props: J3PaneProps) {
   const { channelId, visible } = props;
+  const isNarrow = useMediaQuery("max-md");
+  const [layoutModeOverride, setLayoutModeOverride] = useState<"list" | "canvas" | null>(null);
+  const layoutMode: "list" | "canvas" = layoutModeOverride ?? (isNarrow ? "list" : "canvas");
+  const [expandedStepKey, setExpandedStepKey] = useState<string | null>(null);
   const agentId = channelId.startsWith("thread_") ? channelId.slice("thread_".length) : null;
   const bots = useJ3Workspace((state) => state.workspace.bots);
   const browserProfiles = useBrowserDefaults().profiles;
@@ -550,7 +1153,10 @@ export function GraphsPane(props: J3PaneProps) {
   const runsQuery = useJ3Query(
     `graph-runs:${activeGraph?.id ?? "none"}`,
     () => (activeGraph ? j3Api.listGraphRuns(activeGraph.id, 12) : Promise.resolve([])),
-    { visible: visible && activeGraph !== null && viewMode === "single", everyMs: 3_000 },
+    {
+      visible: visible && activeGraph !== null && (layoutMode === "list" || viewMode === "single"),
+      everyMs: 3_000,
+    },
   );
   const runs = runsQuery.data ?? [];
   const activeRun: J3GraphRun | null =
@@ -1004,6 +1610,10 @@ export function GraphsPane(props: J3PaneProps) {
   const outgoingFromSelected = selectedCanvasNode
     ? canvasData.edges.filter((e) => e.fromKey === selectedCanvasNode.key)
     : [];
+  const pipelineSteps = activeGraph ? orderGraphSteps(activeGraph) : [];
+  const pipelineNodeById = activeGraph
+    ? new Map(activeGraph.nodes.map((node) => [node.id, node]))
+    : new Map<string, J3GraphNode>();
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
@@ -1013,6 +1623,51 @@ export function GraphsPane(props: J3PaneProps) {
 
       <PaneHeader>
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
+          {/* Compact List | Canvas view mode toggle */}
+          <div
+            role="radiogroup"
+            aria-label="Routine view mode"
+            className="relative grid shrink-0 grid-cols-2 items-center rounded-md bg-foreground/[0.06] p-0.5 ring-1 ring-inset ring-foreground/[0.07]"
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-sm bg-background/95 shadow-xs ring-1 ring-foreground/[0.08] transition-transform duration-150 ease-out motion-reduce:transition-none",
+                layoutMode === "canvas" && "translate-x-full",
+              )}
+            />
+            <button
+              type="button"
+              role="radio"
+              aria-checked={layoutMode === "list"}
+              onClick={() => setLayoutModeOverride("list")}
+              className={cn(
+                "relative z-10 flex h-5 cursor-pointer items-center justify-center gap-1 rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
+                layoutMode === "list"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <ListTreeIcon className="size-3" />
+              List
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={layoutMode === "canvas"}
+              onClick={() => setLayoutModeOverride("canvas")}
+              className={cn(
+                "relative z-10 flex h-5 cursor-pointer items-center justify-center gap-1 rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
+                layoutMode === "canvas"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <GitBranchIcon className="size-3" />
+              Canvas
+            </button>
+          </div>
+
           {agentId !== null ? (
             <div
               role="radiogroup"
@@ -1027,6 +1682,7 @@ export function GraphsPane(props: J3PaneProps) {
                   setScopeMode("agent");
                   setSelectedId(null);
                   setSelectedNodeKey(null);
+                  setExpandedStepKey(null);
                   setConfirmDeleteId(null);
                 }}
                 className={cn(
@@ -1046,6 +1702,7 @@ export function GraphsPane(props: J3PaneProps) {
                   setScopeMode("all");
                   setSelectedId(null);
                   setSelectedNodeKey(null);
+                  setExpandedStepKey(null);
                   setConfirmDeleteId(null);
                 }}
                 className={cn(
@@ -1060,47 +1717,49 @@ export function GraphsPane(props: J3PaneProps) {
             </div>
           ) : null}
 
-          <div
-            role="radiogroup"
-            aria-label="Graph view mode"
-            className="relative grid shrink-0 grid-cols-2 items-center rounded-md bg-foreground/[0.06] p-0.5 ring-1 ring-inset ring-foreground/[0.07]"
-          >
-            <span
-              aria-hidden
-              className={cn(
-                "pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-sm bg-background/95 shadow-xs ring-1 ring-foreground/[0.08] transition-transform duration-150 ease-out motion-reduce:transition-none",
-                viewMode === "unified" && "translate-x-full",
-              )}
-            />
-            <button
-              type="button"
-              role="radio"
-              aria-checked={viewMode === "single"}
-              onClick={() => setViewMode("single")}
-              className={cn(
-                "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
-                viewMode === "single"
-                  ? "text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
+          {layoutMode === "canvas" ? (
+            <div
+              role="radiogroup"
+              aria-label="Graph view mode"
+              className="relative grid shrink-0 grid-cols-2 items-center rounded-md bg-foreground/[0.06] p-0.5 ring-1 ring-inset ring-foreground/[0.07]"
             >
-              Single
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={viewMode === "unified"}
-              onClick={() => setViewMode("unified")}
-              className={cn(
-                "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
-                viewMode === "unified"
-                  ? "text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              Hub ({graphs.length})
-            </button>
-          </div>
+              <span
+                aria-hidden
+                className={cn(
+                  "pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-[calc(50%-2px)] rounded-sm bg-background/95 shadow-xs ring-1 ring-foreground/[0.08] transition-transform duration-150 ease-out motion-reduce:transition-none",
+                  viewMode === "unified" && "translate-x-full",
+                )}
+              />
+              <button
+                type="button"
+                role="radio"
+                aria-checked={viewMode === "single"}
+                onClick={() => setViewMode("single")}
+                className={cn(
+                  "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
+                  viewMode === "single"
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Single
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={viewMode === "unified"}
+                onClick={() => setViewMode("unified")}
+                className={cn(
+                  "relative z-10 flex h-5 cursor-pointer items-center justify-center rounded-sm px-2 text-2xs font-medium outline-none transition-colors",
+                  viewMode === "unified"
+                    ? "text-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                Hub ({graphs.length})
+              </button>
+            </div>
+          ) : null}
         </div>
 
         <div className="ms-auto flex shrink-0 items-center gap-1">
@@ -1171,22 +1830,24 @@ export function GraphsPane(props: J3PaneProps) {
           <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/60 px-3 py-1.5 sm:flex-nowrap">
             <div className="flex min-w-28 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
               {graphs.map((graph) => {
-                const selected = viewMode === "single" && graph.id === activeGraph?.id;
+                const selected =
+                  (layoutMode === "list" || viewMode === "single") && graph.id === activeGraph?.id;
                 return (
                   <button
                     key={graph.id}
                     type="button"
                     aria-pressed={selected}
                     onClick={() => {
-                      setViewMode("single");
+                      if (layoutMode === "canvas") setViewMode("single");
                       setSelectedId(graph.id);
                       setSelectedRunId(null);
                       setSelectedNodeKey(null);
+                      setExpandedStepKey(null);
                       setDraftForKey(null);
                       setConnectingFrom(null);
                     }}
                     className={cn(
-                      "flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 py-1 text-2xs transition-colors",
+                      "flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-2xs transition-colors sm:px-2 sm:py-1",
                       selected
                         ? "border-border bg-card font-medium text-foreground"
                         : "border-transparent text-muted-foreground hover:bg-fill-hover hover:text-foreground",
@@ -1204,7 +1865,7 @@ export function GraphsPane(props: J3PaneProps) {
               })}
             </div>
 
-            {activeGraph && viewMode === "single" ? (
+            {layoutMode === "canvas" && activeGraph && viewMode === "single" ? (
               <div className="flex shrink-0 items-center gap-1.5">
                 <Switch
                   size="sm"
@@ -1250,1027 +1911,948 @@ export function GraphsPane(props: J3PaneProps) {
             ) : null}
           </div>
 
-          {/* Endless 2D Infinite Canvas */}
-          <InfiniteCanvas
-            className="touch-none"
-            contentBounds={contentBounds}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") setConnectingFrom(null);
-            }}
-            overlay={
-              connectingFrom ? (
-                <div className="absolute top-2.5 left-1/2 z-30 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card/95 px-3 py-1 text-2xs shadow-md backdrop-blur-xs">
-                  <span className="min-w-0 truncate">
-                    Wiring{" "}
-                    <strong className="font-mono text-foreground">{connectingFrom.port}</strong> (
-                    {connectingFrom.portType}): click an input pin
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setConnectingFrom(null)}
-                    className="shrink-0 cursor-pointer text-muted-foreground hover:text-foreground"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              ) : null
-            }
-          >
-            {(camera) => {
-              const compactLod = camera.zoom < 0.6;
-              return (
-                <>
-                  {/* Cubic Bezier noodle wires */}
-                  <svg
-                    aria-hidden
-                    className="pointer-events-none absolute"
-                    style={{ left: svgMinX, top: svgMinY, width: svgWidth, height: svgHeight }}
-                  >
-                    {canvasData.edges.map((item) => {
-                      const from = nodeByKey.get(item.fromKey);
-                      const to = nodeByKey.get(item.toKey);
-                      if (!from || !to) return null;
-                      const x1 = from.x - svgMinX + NODE_WIDTH;
-                      const y1 = from.y - svgMinY + portYOffset(from.node.kind, item.edge.fromPort);
-                      const x2 = to.x - svgMinX;
-                      const y2 = to.y - svgMinY + Math.round(NODE_HEIGHT * 0.5);
-                      const dx = Math.max(54, Math.abs(x2 - x1) * 0.48);
-                      const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
-                      const portType: J3GraphPortType =
-                        item.edge.portType ??
-                        (item.edge.fromPort === "true" || item.edge.fromPort === "false"
-                          ? "boolean"
-                          : (from.node.outputType ?? NODE_KIND_META[from.node.kind].defaultOut));
-                      const isFalseBranch =
-                        item.edge.fromPort === "false" || item.edge.branch === "false";
-                      const stroke = isFalseBranch
-                        ? "var(--muted-foreground)"
-                        : PORT_TONE[portType].stroke;
-                      const targetSkipped = to.runState?.status === "skipped";
-                      return (
-                        <g key={item.key} opacity={targetSkipped ? 0.3 : 0.88}>
-                          <path
-                            d={d}
-                            fill="none"
-                            stroke={stroke}
-                            strokeWidth={Math.max(2, 2 / Math.max(0.45, camera.zoom))}
-                            strokeDasharray={isFalseBranch ? "6 4" : undefined}
-                          />
-                        </g>
-                      );
-                    })}
-                  </svg>
+          {layoutMode === "list" && activeGraph ? (
+            <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:px-4">
+              <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
+                {/* Routine summary & primary one-tap controls */}
+                <section className="flex flex-col gap-3 rounded-2xl border border-border/80 bg-card/85 p-3.5 shadow-xs">
+                  <div className="flex items-start gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="truncate text-sm font-semibold text-foreground">
+                          {activeGraph.name}
+                        </h2>
+                        <span className="rounded-full bg-foreground/[0.06] px-2 py-0.5 text-2xs font-medium text-muted-foreground tabular-nums">
+                          {pipelineSteps.length} {pipelineSteps.length === 1 ? "step" : "steps"}
+                        </span>
+                      </div>
+                      {activeGraph.description ? (
+                        <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                          {activeGraph.description}
+                        </p>
+                      ) : null}
+                    </div>
+                    <label className="flex shrink-0 cursor-pointer items-center gap-2 text-2xs font-medium text-muted-foreground">
+                      <span className="hidden sm:inline">
+                        {activeGraph.enabled ? "Enabled" : "Paused"}
+                      </span>
+                      <Switch
+                        size="sm"
+                        aria-label={`Enable schedule for ${activeGraph.name}`}
+                        checked={activeGraph.enabled}
+                        onCheckedChange={(checked) => void toggleEnabled(activeGraph, checked)}
+                      />
+                    </label>
+                  </div>
 
-                  {/* Edge branch pills */}
-                  {!compactLod
-                    ? canvasData.edges.map((item) => {
-                        const label =
-                          item.edge.fromPort === "true" || item.edge.branch === "true"
-                            ? "true"
-                            : item.edge.fromPort === "false" || item.edge.branch === "false"
-                              ? "false"
-                              : null;
-                        if (!label) return null;
-                        const from = nodeByKey.get(item.fromKey);
-                        const to = nodeByKey.get(item.toKey);
-                        if (!from || !to) return null;
-                        const x1 = from.x + NODE_WIDTH;
-                        const y1 = from.y + portYOffset(from.node.kind, item.edge.fromPort);
-                        const x2 = to.x;
-                        const y2 = to.y + Math.round(NODE_HEIGHT * 0.5);
-                        return (
-                          <span
-                            key={`pill:${item.key}`}
-                            className={cn(
-                              "pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border px-1.5 py-px font-mono text-2xs font-medium",
-                              label === "true"
-                                ? "border-success/40 bg-background/95 text-success-foreground"
-                                : "border-border bg-background/95 text-muted-foreground",
-                            )}
-                            style={{ left: (x1 + x2) / 2, top: (y1 + y2) / 2 }}
+                  <div className="flex flex-wrap items-center gap-2 border-t border-border/50 pt-2.5">
+                    <Button
+                      size={isNarrow ? "sm-touch" : "sm"}
+                      disabled={busy}
+                      onClick={() => void triggerRun(activeGraph)}
+                    >
+                      <PlayIcon className="size-3.5" />
+                      Run now
+                    </Button>
+                    {activeRun ? (
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-2xs font-medium",
+                          activeRun.status === "succeeded"
+                            ? "bg-success/15 text-success-foreground"
+                            : activeRun.status === "waiting_approval"
+                              ? "bg-warning/15 text-warning-foreground"
+                              : activeRun.status === "failed"
+                                ? "bg-destructive/15 text-destructive"
+                                : "bg-info/15 text-info-foreground",
+                        )}
+                      >
+                        <span
+                          aria-hidden
+                          className={cn(
+                            "size-1.5 rounded-full",
+                            statusDotClass(
+                              activeRun.status === "waiting_approval"
+                                ? "waiting_approval"
+                                : activeRun.status === "failed"
+                                  ? "failed"
+                                  : activeRun.status === "succeeded"
+                                    ? "succeeded"
+                                    : "running",
+                            ),
+                          )}
+                        />
+                        <span>{activeRun.status.replaceAll("_", " ")}</span>
+                        <span className="opacity-75">
+                          · <RelativeTime timestamp={activeRun.startedAt} />
+                        </span>
+                      </span>
+                    ) : (
+                      <span className="text-2xs text-muted-foreground">No runs yet</span>
+                    )}
+                    <div className="ms-auto flex shrink-0 items-center gap-1">
+                      {confirmDeleteId === activeGraph.id ? (
+                        <>
+                          <Button
+                            size="xs"
+                            variant="destructive"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              void removeGraph(activeGraph);
+                            }}
                           >
-                            {label}
-                          </span>
-                        );
-                      })
-                    : null}
+                            Delete?
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost-muted"
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            Cancel
+                          </Button>
+                        </>
+                      ) : (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label={`Delete ${activeGraph.name}`}
+                          onClick={() => setConfirmDeleteId(activeGraph.id)}
+                        >
+                          <Trash2Icon className="size-3.5" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                </section>
 
-                  {/* Draggable DaVinci-style nodes */}
-                  {canvasData.nodes.map((item) => {
-                    const { node, runState } = item;
+                {/* Vertical pipeline step list */}
+                <section aria-label="Pipeline steps" className="flex flex-col">
+                  {pipelineSteps.map((step, idx) => {
+                    const { node, stepIndex, incoming, outgoing } = step;
+                    const stepKey = `${activeGraph.id}:${node.id}`;
                     const meta = NODE_KIND_META[node.kind];
                     const Icon = meta.icon;
-                    const isSelected = selectedCanvasNode?.key === item.key;
+                    const runState = activeRun?.nodeStates[node.id];
                     const isWaiting = runState?.status === "waiting_approval";
-                    const isAgentHub = node.kind === "agent";
-                    const isBranch = node.kind === "condition" || node.kind === "gate";
-                    const inputType = node.inputType ?? meta.defaultIn;
-                    const outputType = node.outputType ?? meta.defaultOut;
+                    const isExpanded = expandedStepKey === stepKey;
                     const summary = summarizeNodeConfig(node, bots);
-                    const hasJsonSchema =
-                      node.outputType === "json" &&
-                      (node.kind === "agent" || node.outputSchema !== undefined);
-                    const canConnectTarget =
-                      connectingFrom !== null &&
-                      connectingFrom.graphId === item.graphId &&
-                      connectingFrom.nodeId !== node.id;
+                    const stepDraft = isExpanded
+                      ? draftForKey?.key === stepKey
+                        ? draftForKey.draft
+                        : createNodeDraft(node)
+                      : null;
+                    const stepDraftDirty =
+                      isExpanded && draftForKey !== null && draftForKey.key === stepKey;
+                    const incomingLabels = incoming
+                      .map((edge) => edgePortLabel(edge))
+                      .filter((value): value is string => value !== null);
 
                     return (
-                      <div
-                        key={item.key}
-                        role="button"
-                        tabIndex={0}
-                        aria-label={`${meta.label}: ${node.label}${runState ? ` (${runState.status})` : ""}`}
-                        onPointerDown={(event) => startNodeDrag(event, item, camera.zoom)}
-                        onPointerMove={(event) => moveNodeDrag(event, item)}
-                        onPointerUp={(event) => endNodeDrag(event, item)}
-                        onKeyDown={(event) => {
-                          if (event.target !== event.currentTarget) return;
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
-                            setSelectedNodeKey(item.key);
-                            setDraftForKey(null);
-                            return;
-                          }
-                          const step = event.shiftKey ? 40 : 16;
-                          let nx: number | null = null;
-                          let ny: number | null = null;
-                          if (event.key === "ArrowLeft") {
-                            nx = item.x - step;
-                            ny = item.y - item.bandOffsetY;
-                          } else if (event.key === "ArrowRight") {
-                            nx = item.x + step;
-                            ny = item.y - item.bandOffsetY;
-                          } else if (event.key === "ArrowUp") {
-                            nx = item.x;
-                            ny = item.y - item.bandOffsetY - step;
-                          } else if (event.key === "ArrowDown") {
-                            nx = item.x;
-                            ny = item.y - item.bandOffsetY + step;
-                          }
-                          if (nx !== null && ny !== null) {
-                            event.preventDefault();
-                            setLocalPositions((prev) => ({
-                              ...prev,
-                              [item.key]: { x: nx, y: ny },
-                            }));
-                            void persistNodePosition(item.graphId, node.id, nx, ny).finally(() =>
-                              setLocalPositions((prev) => {
-                                const next = { ...prev };
-                                delete next[item.key];
-                                return next;
-                              }),
-                            );
-                          }
-                        }}
-                        className={cn(
-                          "group/gnode absolute flex touch-none cursor-grab flex-col justify-between rounded-xl border bg-card/95 px-3 py-2 shadow-sm transition-shadow select-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing",
-                          isSelected
-                            ? "z-20 border-primary/70 ring-1 ring-primary/40"
-                            : isAgentHub
-                              ? "z-10 border-primary/40 bg-card"
-                              : "z-10 border-border/75 hover:border-border",
-                          runState?.status === "running" && "border-info ring-1 ring-info/40",
-                          isWaiting && "border-warning ring-1 ring-warning/40",
-                          runState?.status === "failed" &&
-                            "border-destructive ring-1 ring-destructive/40",
-                          runState?.status === "skipped" && "opacity-45",
-                        )}
-                        style={{
-                          left: item.x,
-                          top: item.y,
-                          width: NODE_WIDTH,
-                          minHeight: NODE_HEIGHT,
-                        }}
-                      >
-                        {/* Input pin */}
-                        {inputType !== null ? (
-                          <button
-                            type="button"
-                            aria-label={`Connect into ${node.label} (${inputType})`}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (canConnectTarget && connectingFrom) {
-                                const src = connectingFrom;
-                                setConnectingFrom(null);
-                                void connectPorts(item.graphId, src.nodeId, src.port, node.id);
-                              }
-                            }}
-                            className={cn(
-                              "absolute top-1/2 -left-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background transition-transform hover:scale-125",
-                              PORT_TONE[inputType].dot,
-                              canConnectTarget && "scale-125 ring-2 ring-primary",
-                            )}
-                          />
+                      <div key={stepKey} className="flex flex-col">
+                        {idx > 0 ? (
+                          <div className="flex items-center gap-2 py-1 ps-5">
+                            <span aria-hidden className="h-5 w-px bg-border" />
+                            {incomingLabels.length > 0 ? (
+                              <div className="flex flex-wrap items-center gap-1">
+                                {[...new Set(incomingLabels)].map((portLabel) => (
+                                  <span
+                                    key={portLabel}
+                                    className={cn(
+                                      "rounded-full border px-1.5 py-px font-mono text-2xs font-medium",
+                                      portLabel === "true"
+                                        ? "border-success/40 bg-success/10 text-success-foreground"
+                                        : portLabel === "false"
+                                          ? "border-border bg-muted text-muted-foreground"
+                                          : "border-border/70 bg-background text-muted-foreground",
+                                    )}
+                                  >
+                                    {portLabel}
+                                  </span>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
                         ) : null}
 
-                        {/* Output pin(s) */}
-                        {isBranch ? (
-                          <>
-                            <button
-                              type="button"
-                              aria-label={`Wire true branch from ${node.label}`}
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConnectingFrom({
-                                  graphId: item.graphId,
-                                  nodeId: node.id,
-                                  port: "true",
-                                  portType: "boolean",
-                                });
-                              }}
-                              className="absolute -right-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-success transition-transform hover:scale-125"
-                              style={{ top: "34%" }}
-                            />
-                            <button
-                              type="button"
-                              aria-label={`Wire false branch from ${node.label}`}
-                              onPointerDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setConnectingFrom({
-                                  graphId: item.graphId,
-                                  nodeId: node.id,
-                                  port: "false",
-                                  portType: "boolean",
-                                });
-                              }}
-                              className="absolute -right-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-muted-foreground transition-transform hover:scale-125"
-                              style={{ top: "72%" }}
-                            />
-                          </>
-                        ) : (
+                        <div
+                          className={cn(
+                            "overflow-hidden rounded-xl border bg-card/90 shadow-xs transition-colors",
+                            isWaiting
+                              ? "border-warning/60 ring-1 ring-warning/30"
+                              : runState?.status === "failed"
+                                ? "border-destructive/60"
+                                : runState?.status === "running"
+                                  ? "border-info/60"
+                                  : isExpanded
+                                    ? "border-primary/55 ring-1 ring-primary/25"
+                                    : "border-border/80",
+                            runState?.status === "skipped" && "opacity-60",
+                          )}
+                        >
                           <button
                             type="button"
-                            aria-label={`Wire output (${outputType}) from ${node.label}`}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setConnectingFrom({
-                                graphId: item.graphId,
-                                nodeId: node.id,
-                                port: "out",
-                                portType: outputType,
-                              });
+                            aria-expanded={isExpanded}
+                            onClick={() => {
+                              setSelectedNodeKey(stepKey);
+                              setExpandedStepKey((prev) => (prev === stepKey ? null : stepKey));
+                              setDraftForKey(null);
                             }}
-                            className={cn(
-                              "absolute top-1/2 -right-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background transition-transform hover:scale-125",
-                              PORT_TONE[outputType].dot,
-                            )}
-                          />
-                        )}
-
-                        <div className="flex items-center gap-1.5">
-                          <span
-                            className={cn(
-                              "flex shrink-0 items-center justify-center rounded-md bg-foreground/[0.06]",
-                              compactLod ? "size-7" : "size-5",
-                            )}
+                            className="flex min-h-14 w-full cursor-pointer items-start gap-2.5 p-3 text-left outline-none transition-colors hover:bg-fill-hover/40"
                           >
-                            <Icon
-                              className={cn(compactLod ? "size-4" : "size-3", meta.tone)}
-                              aria-hidden
+                            <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-foreground/[0.07] font-mono text-2xs font-semibold text-muted-foreground tabular-nums">
+                              {stepIndex}
+                            </span>
+                            <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg bg-foreground/[0.05]">
+                              <Icon className={cn("size-4", meta.tone)} aria-hidden />
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-sm font-semibold break-words text-foreground">
+                                  {node.label}
+                                </span>
+                                <span className="rounded-md bg-foreground/[0.06] px-1.5 py-0.5 text-2xs font-medium text-muted-foreground">
+                                  {meta.label}
+                                </span>
+                                {runState ? (
+                                  <span
+                                    className={cn(
+                                      "inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-2xs font-medium",
+                                      runState.status === "succeeded"
+                                        ? "bg-success/15 text-success-foreground"
+                                        : runState.status === "waiting_approval"
+                                          ? "bg-warning/15 text-warning-foreground"
+                                          : runState.status === "failed"
+                                            ? "bg-destructive/15 text-destructive"
+                                            : "bg-info/15 text-info-foreground",
+                                    )}
+                                  >
+                                    <span
+                                      aria-hidden
+                                      className={cn(
+                                        "size-1.5 rounded-full",
+                                        statusDotClass(runState.status),
+                                      )}
+                                    />
+                                    {runState.status.replaceAll("_", " ")}
+                                  </span>
+                                ) : null}
+                              </div>
+                              {summary ? (
+                                <p className="mt-1 line-clamp-2 font-mono text-2xs leading-relaxed break-words text-muted-foreground">
+                                  {summary}
+                                </p>
+                              ) : null}
+                              {outgoing.length > 1 ||
+                              outgoing.some(
+                                (edge) =>
+                                  edge.fromPort === "true" ||
+                                  edge.fromPort === "false" ||
+                                  edge.branch === "true" ||
+                                  edge.branch === "false",
+                              ) ? (
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                                  {outgoing.map((edge) => {
+                                    const label = edgePortLabel(edge) ?? "next";
+                                    const targetLabel =
+                                      pipelineNodeById.get(edge.to)?.label ?? edge.to;
+                                    return (
+                                      <span
+                                        key={edge.id}
+                                        className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/80 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
+                                      >
+                                        <span
+                                          className={cn(
+                                            label === "true" && "text-success-foreground",
+                                          )}
+                                        >
+                                          {label}
+                                        </span>
+                                        <ArrowRight className="size-2.5" />
+                                        <span className="max-w-28 truncate">{targetLabel}</span>
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              ) : null}
+                            </div>
+                            <ChevronDownIcon
+                              className={cn(
+                                "mt-1.5 size-4 shrink-0 text-muted-foreground transition-transform duration-150",
+                                isExpanded && "rotate-180",
+                              )}
                             />
-                          </span>
-                          <span
-                            className={cn(
-                              "min-w-0 flex-1 font-medium text-foreground",
-                              compactLod
-                                ? "line-clamp-2 text-sm leading-snug font-semibold"
-                                : "truncate text-xs",
-                            )}
-                          >
-                            {node.label}
-                          </span>
-                          <span
-                            role="img"
-                            aria-label={`Status: ${runState?.status ?? "idle"}`}
-                            className={cn(
-                              "shrink-0 rounded-full",
-                              compactLod ? "size-3" : "size-2",
-                              statusDotClass(runState?.status),
-                            )}
-                          />
+                          </button>
+
+                          {isWaiting && activeRun ? (
+                            <div className="flex flex-wrap items-center gap-2 border-t border-warning/35 bg-warning/8 px-3 py-2.5">
+                              <Button
+                                size={isNarrow ? "sm-touch" : "xs"}
+                                disabled={busy}
+                                onClick={() =>
+                                  void resolveApproval(activeRun.id, node.id, "approve")
+                                }
+                              >
+                                <CheckIcon className="size-3.5" />
+                                Approve
+                              </Button>
+                              <Button
+                                size={isNarrow ? "sm-touch" : "xs"}
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() =>
+                                  void resolveApproval(activeRun.id, node.id, "reject")
+                                }
+                              >
+                                <XIcon className="size-3.5" />
+                                Reject
+                              </Button>
+                            </div>
+                          ) : null}
+
+                          {!isExpanded && runState?.error ? (
+                            <p
+                              role="alert"
+                              className="border-t border-destructive/25 bg-destructive/8 px-3 py-2 font-mono text-2xs text-destructive"
+                            >
+                              {runState.error}
+                            </p>
+                          ) : null}
+
+                          {isExpanded && stepDraft ? (
+                            <div className="flex flex-col gap-3 border-t border-border/60 bg-background/55 p-3">
+                              <NodeInspectorFields
+                                node={node}
+                                draft={stepDraft}
+                                runState={runState}
+                                outgoingEdges={outgoing.map((edge) => ({
+                                  edge,
+                                  graphId: activeGraph.id,
+                                  targetLabel: pipelineNodeById.get(edge.to)?.label ?? edge.to,
+                                }))}
+                                bots={bots}
+                                browserProfiles={browserProfiles}
+                                onPatchDraft={patchDraft}
+                                onRemoveEdge={(gId, eId) => void removeEdge(gId, eId)}
+                              />
+                              <div className="flex items-center gap-2 border-t border-border/50 pt-2.5">
+                                {stepDraftDirty ? (
+                                  <Button
+                                    size={isNarrow ? "sm-touch" : "xs"}
+                                    onClick={() => void saveInspectedNode()}
+                                  >
+                                    Save step
+                                  </Button>
+                                ) : (
+                                  <span className="text-2xs text-muted-foreground">
+                                    Tap fields above to edit step config
+                                  </span>
+                                )}
+                                <Button
+                                  size={isNarrow ? "sm-touch" : "xs"}
+                                  variant="ghost-muted"
+                                  className="ms-auto"
+                                  onClick={() => {
+                                    setExpandedStepKey(null);
+                                    void deleteSelectedNode();
+                                  }}
+                                >
+                                  <Trash2Icon className="size-3.5" />
+                                  Delete
+                                </Button>
+                              </div>
+                            </div>
+                          ) : null}
                         </div>
-
-                        {!compactLod && summary ? (
-                          <p className="mt-1 line-clamp-2 font-mono text-2xs leading-tight text-muted-foreground">
-                            {summary}
-                          </p>
-                        ) : null}
-
-                        {!compactLod ? (
-                          <div className="mt-1.5 flex items-center justify-between gap-1 text-2xs text-muted-foreground/85">
-                            <span className="truncate">{meta.label}</span>
-                            {hasJsonSchema ? (
-                              <span className="rounded bg-info/15 px-1 font-mono text-2xs text-info-foreground">
-                                JSON
-                              </span>
-                            ) : (
-                              <span className="rounded bg-foreground/[0.06] px-1 font-mono text-2xs">
-                                {outputType}
-                              </span>
-                            )}
-                          </div>
-                        ) : null}
-
-                        {isWaiting && item.activeRunId ? (
-                          <div
-                            className="mt-2 flex items-center gap-1 border-t border-warning/30 pt-1.5"
-                            onPointerDown={(e) => e.stopPropagation()}
-                          >
-                            <Button
-                              size="xs"
-                              className="flex-1"
-                              disabled={busy}
-                              onClick={() =>
-                                void resolveApproval(item.activeRunId!, node.id, "approve")
-                              }
-                            >
-                              <CheckIcon className="size-3" />
-                              Approve
-                            </Button>
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              className="flex-1"
-                              disabled={busy}
-                              onClick={() =>
-                                void resolveApproval(item.activeRunId!, node.id, "reject")
-                              }
-                            >
-                              <XIcon className="size-3" />
-                              Reject
-                            </Button>
-                          </div>
-                        ) : null}
                       </div>
                     );
                   })}
-                </>
-              );
-            }}
-          </InfiniteCanvas>
+                </section>
 
-          {/* Draggable DaVinci-style horizontal divider */}
-          <div
-            role="separator"
-            aria-orientation="horizontal"
-            aria-label="Resize node inspector"
-            onPointerDown={startSplitterDrag}
-            onPointerMove={moveSplitterDrag}
-            onPointerUp={endSplitterDrag}
-            onDoubleClick={() => setDrawerHeight(DEFAULT_DRAWER_HEIGHT)}
-            className="group relative flex h-2 shrink-0 touch-none cursor-row-resize items-center justify-center border-t border-border/70 bg-card/60 transition-colors hover:bg-accent/50 pointer-coarse:h-3"
-          >
-            <span className="h-0.5 w-8 rounded-full bg-border group-hover:bg-muted-foreground/60" />
-          </div>
-
-          {/* Resizable Bottom Drawer: Node Inspector | Run History */}
-          <div
-            className="flex max-h-[45%] shrink-0 flex-col overflow-hidden bg-card/45 sm:max-h-[60%]"
-            style={{ height: drawerHeight }}
-          >
-            <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3.5 py-1.5">
-              <div
-                role="tablist"
-                aria-label="Graph drawer views"
-                className="flex items-center gap-1"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={drawerTab === "inspector"}
-                  onClick={() => setDrawerTab("inspector")}
-                  className={cn(
-                    "flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors",
-                    drawerTab === "inspector"
-                      ? "bg-foreground/[0.08] text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <SlidersHorizontal className="size-3" />
-                  Inspector
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={drawerTab === "runs"}
-                  onClick={() => setDrawerTab("runs")}
-                  className={cn(
-                    "flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors",
-                    drawerTab === "runs"
-                      ? "bg-foreground/[0.08] text-foreground"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  <HistoryIcon className="size-3" />
-                  Runs
-                  {runs.length > 0 ? (
-                    <span className="tabular-nums opacity-70">{runs.length}</span>
-                  ) : null}
-                </button>
-              </div>
-
-              {drawerTab === "inspector" && selectedCanvasNode ? (
-                <>
-                  <span className="hidden rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-2xs text-muted-foreground sm:inline">
-                    {NODE_KIND_META[selectedCanvasNode.node.kind].label}
-                  </span>
-                  <span className="min-w-0 truncate text-xs font-medium text-foreground">
-                    {selectedCanvasNode.node.label}
-                  </span>
-                  <div className="ms-auto flex shrink-0 items-center gap-1">
-                    {draftDirty ? (
-                      <Button size="xs" onClick={() => void saveInspectedNode()}>
-                        Save
-                      </Button>
-                    ) : null}
-                    <Button
-                      size="icon-xs"
-                      variant="ghost-muted"
-                      aria-label="Delete selected node"
-                      onClick={() => void deleteSelectedNode()}
-                    >
-                      <Trash2Icon className="size-3.5" />
-                    </Button>
-                  </div>
-                </>
-              ) : null}
-            </div>
-
-            <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-3.5 py-2.5">
-              {drawerTab === "runs" ? (
-                runs.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">
-                    No runs yet. Click Run to execute this graph and inspect per-node outputs here.
-                  </p>
-                ) : (
-                  <ul className="flex flex-col gap-1.5">
-                    {runs.map((run) => {
-                      const isPicked = activeRun?.id === run.id;
-                      return (
-                        <li key={run.id}>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedRunId(run.id)}
-                            className={cn(
-                              "flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
-                              isPicked
-                                ? "border-border bg-card text-foreground"
-                                : "border-transparent bg-background/50 text-muted-foreground hover:bg-card/70 hover:text-foreground",
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                "size-2 shrink-0 rounded-full",
-                                statusDotClass(
-                                  run.status === "waiting_approval"
-                                    ? "waiting_approval"
-                                    : run.status === "failed"
-                                      ? "failed"
-                                      : run.status === "succeeded"
-                                        ? "succeeded"
-                                        : "running",
-                                ),
-                              )}
-                            />
-                            <span className="font-medium">{run.status}</span>
-                            <span className="text-2xs text-muted-foreground">
-                              · {run.triggerKind}
-                            </span>
-                            <span className="ms-auto text-2xs text-muted-foreground tabular-nums">
-                              <RelativeTime timestamp={run.startedAt} />
-                            </span>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )
-              ) : selectedCanvasNode && currentDraft ? (
-                <div className="flex flex-col gap-2.5">
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                    <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                      <span>Label</span>
-                      <Input
-                        size="compact"
-                        value={currentDraft.label}
-                        onChange={(e) => patchDraft((prev) => ({ ...prev, label: e.target.value }))}
-                      />
-                    </label>
-
-                    {selectedCanvasNode.node.kind === "trigger" ? (
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Trigger type</span>
-                        <select
-                          aria-label="Trigger type"
-                          value={String(currentDraft.config.triggerKind ?? "cron")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, triggerKind: e.target.value },
-                            }))
-                          }
-                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        >
-                          <option value="cron">Cron schedule</option>
-                          <option value="manual">Manual</option>
-                          <option value="webhook">Webhook</option>
-                        </select>
-                      </label>
-                    ) : null}
-
-                    {selectedCanvasNode.node.kind === "agent" ? (
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Target agent</span>
-                        <select
-                          aria-label="Target agent"
-                          value={String(currentDraft.config.agentId ?? "")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, agentId: e.target.value || undefined },
-                            }))
-                          }
-                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        >
-                          <option value="">Graph default agent</option>
-                          {bots.map((bot) => (
-                            <option key={bot.id} value={bot.id}>
-                              @{bot.name}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    ) : null}
-
-                    {selectedCanvasNode.node.kind === "browser" ? (
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Browser profile</span>
-                        <select
-                          aria-label="Browser profile"
-                          value={String(currentDraft.config.profileId ?? "")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, profileId: e.target.value || undefined },
-                            }))
-                          }
-                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        >
-                          <option value="">Agent default</option>
-                          {browserProfiles.map((profile) => (
-                            <option key={profile.id} value={profile.id}>
-                              {profile.name} ({profile.id})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    ) : null}
-
-                    {selectedCanvasNode.node.kind === "mcp_tool" ? (
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>MCP tool</span>
-                        <select
-                          aria-label="MCP tool"
-                          value={String(currentDraft.config.toolName ?? "inbox_ping_user")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, toolName: e.target.value },
-                            }))
-                          }
-                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        >
-                          {SUPPORTED_MCP_TOOLS.map((toolName) => (
-                            <option key={toolName} value={toolName}>
-                              {toolName}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    ) : null}
-
-                    {selectedCanvasNode.node.kind === "inbox_notify" ? (
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Severity</span>
-                        <select
-                          aria-label="Notification severity"
-                          value={String(currentDraft.config.severity ?? "info")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, severity: e.target.value },
-                            }))
-                          }
-                          className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        >
-                          <option value="info">Info</option>
-                          <option value="attention">Attention</option>
-                        </select>
-                      </label>
-                    ) : null}
-                  </div>
-
-                  {/* Per-kind detailed multi-line config editors */}
-                  {selectedCanvasNode.node.kind === "trigger" ? (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Cron (5-field)</span>
-                        <Input
-                          size="compact"
-                          spellCheck={false}
-                          placeholder="0 12 * * *"
-                          value={String(currentDraft.config.cron ?? "")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, cron: e.target.value },
-                            }))
-                          }
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Timezone</span>
-                        <Input
-                          size="compact"
-                          spellCheck={false}
-                          placeholder="America/Recife"
-                          value={String(currentDraft.config.timezone ?? "America/Recife")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, timezone: e.target.value },
-                            }))
-                          }
-                        />
-                      </label>
-                    </div>
-                  ) : null}
-
-                  {selectedCanvasNode.node.kind === "shell" ||
-                  selectedCanvasNode.node.kind === "tool" ? (
-                    <div className="flex flex-col gap-2">
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>
-                          Command &amp; args (supports quotes &amp; {"{{node.json.field}}"})
-                        </span>
-                        <textarea
-                          rows={2}
-                          spellCheck={false}
-                          value={
-                            Array.isArray(currentDraft.config.argv)
-                              ? formatShellArgv(currentDraft.config.argv)
-                              : Array.isArray(currentDraft.config.command)
-                                ? formatShellArgv(currentDraft.config.command)
-                                : String(currentDraft.config.command ?? "")
-                          }
-                          onChange={(e) => {
-                            const parsed = parseShellArgv(e.target.value);
-                            const key =
-                              selectedCanvasNode.node.kind === "tool" ? "command" : "argv";
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, [key]: parsed },
-                            }));
-                          }}
-                          className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Working directory (optional)</span>
-                        <Input
-                          size="compact"
-                          spellCheck={false}
-                          placeholder="/path/to/project"
-                          value={String(currentDraft.config.cwd ?? "")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, cwd: e.target.value || undefined },
-                            }))
-                          }
-                        />
-                      </label>
-                    </div>
-                  ) : null}
-
-                  {selectedCanvasNode.node.kind === "condition" ||
-                  selectedCanvasNode.node.kind === "gate" ? (
-                    <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                      <span>Condition expression (e.g. collect.json.items &gt; 0)</span>
-                      <textarea
-                        rows={2}
-                        spellCheck={false}
-                        value={String(
-                          currentDraft.config.expr ??
-                            currentDraft.config.predicate ??
-                            currentDraft.config.expression ??
-                            "",
-                        )}
-                        onChange={(e) =>
-                          patchDraft((prev) => ({
-                            ...prev,
-                            config: { ...prev.config, expr: e.target.value },
-                          }))
-                        }
-                        className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                      />
-                    </label>
-                  ) : null}
-
-                  {selectedCanvasNode.node.kind === "mcp_tool" ? (
-                    <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                      <span>Tool arguments (JSON, supports {"{{node.field}}"})</span>
-                      <textarea
-                        rows={3}
-                        spellCheck={false}
-                        value={
-                          typeof currentDraft.config.args === "string"
-                            ? currentDraft.config.args
-                            : JSON.stringify(currentDraft.config.args ?? {}, null, 2)
-                        }
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          let nextArgs: unknown = raw;
-                          try {
-                            nextArgs = JSON.parse(raw);
-                          } catch {
-                            // keep raw string until valid JSON
-                          }
-                          patchDraft((prev) => ({
-                            ...prev,
-                            config: { ...prev.config, args: nextArgs },
-                          }));
-                        }}
-                        className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                      />
-                    </label>
-                  ) : null}
-
-                  {selectedCanvasNode.node.kind === "browser" ? (
-                    <div className="flex flex-col gap-2">
-                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                        <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                          <span>URL</span>
-                          <Input
-                            size="compact"
-                            spellCheck={false}
-                            placeholder="https://www.tiktok.com/tiktokstudio/upload"
-                            value={String(currentDraft.config.url ?? "")}
-                            onChange={(e) =>
-                              patchDraft((prev) => ({
-                                ...prev,
-                                config: { ...prev.config, url: e.target.value },
-                              }))
-                            }
-                          />
-                        </label>
-                        <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                          <span>Action</span>
-                          <select
-                            aria-label="Browser action"
-                            value={String(currentDraft.config.action ?? "open")}
-                            onChange={(e) =>
-                              patchDraft((prev) => ({
-                                ...prev,
-                                config: { ...prev.config, action: e.target.value },
-                              }))
-                            }
-                            className="h-7 rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                          >
-                            <option value="open">Open</option>
-                            <option value="snapshot">Snapshot</option>
-                            <option value="extract">Extract</option>
-                            <option value="upload">Upload</option>
-                            <option value="script">Script</option>
-                          </select>
-                        </label>
-                      </div>
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Script or CLI command (optional, required for Script action)</span>
-                        <textarea
-                          rows={2}
-                          spellCheck={false}
-                          placeholder="python3 scripts/browser_task.py --url {{url}}"
-                          value={
-                            typeof currentDraft.config.script === "string"
-                              ? currentDraft.config.script
-                              : Array.isArray(currentDraft.config.command)
-                                ? formatShellArgv(currentDraft.config.command)
-                                : String(currentDraft.config.command ?? "")
-                          }
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config:
-                                String(prev.config.action ?? "") === "script"
-                                  ? { ...prev.config, script: val || undefined }
-                                  : {
-                                      ...prev.config,
-                                      command: val.trim() ? parseShellArgv(val) : undefined,
-                                    },
-                            }));
-                          }}
-                          className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        />
-                      </label>
-                    </div>
-                  ) : null}
-
-                  {selectedCanvasNode.node.kind === "agent" ? (
-                    <div className="flex flex-col gap-2">
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Prompt template</span>
-                        <textarea
-                          rows={3}
-                          value={String(currentDraft.config.promptTemplate ?? "")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, promptTemplate: e.target.value },
-                            }))
-                          }
-                          className="w-full resize-y rounded-lg border border-border bg-background p-2 text-xs leading-relaxed text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        />
-                      </label>
-                      <div className="flex items-center gap-3">
-                        <label className="flex cursor-pointer items-center gap-1.5 text-2xs text-muted-foreground">
-                          <Switch
-                            size="sm"
-                            aria-label="Structured JSON output"
-                            checked={currentDraft.outputType === "json"}
-                            onCheckedChange={(checked) =>
-                              patchDraft((prev) => ({
-                                ...prev,
-                                outputType: checked ? "json" : "text",
-                              }))
-                            }
-                          />
-                          <span>Structured JSON output</span>
-                        </label>
-                      </div>
-                      {currentDraft.outputType === "json" ? (
-                        <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                          <span>Output JSON schema (field → type)</span>
-                          <textarea
-                            rows={2}
-                            spellCheck={false}
-                            placeholder='{"summary": "string", "shouldAlert": "boolean"}'
-                            value={currentDraft.outputSchemaText}
-                            onChange={(e) =>
-                              patchDraft((prev) => ({ ...prev, outputSchemaText: e.target.value }))
-                            }
-                            className="w-full resize-y rounded-lg border border-border bg-background p-2 font-mono text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                          />
-                        </label>
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  {selectedCanvasNode.node.kind === "human_approval" ? (
-                    <div className="flex flex-col gap-2">
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Approval prompt</span>
-                        <textarea
-                          rows={2}
-                          value={String(
-                            currentDraft.config.prompt ?? currentDraft.config.title ?? "",
-                          )}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: {
-                                ...prev.config,
-                                prompt: e.target.value,
-                                title: e.target.value,
-                              },
-                            }))
-                          }
-                          className="w-full resize-y rounded-lg border border-border bg-background p-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        />
-                      </label>
-                    </div>
-                  ) : null}
-
-                  {selectedCanvasNode.node.kind === "inbox_notify" ? (
-                    <div className="flex flex-col gap-2">
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Notification title</span>
-                        <Input
-                          size="compact"
-                          value={String(currentDraft.config.title ?? "")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, title: e.target.value },
-                            }))
-                          }
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Message body (supports {"{{node.json.field}}"})</span>
-                        <textarea
-                          rows={2}
-                          value={String(currentDraft.config.body ?? "")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, body: e.target.value },
-                            }))
-                          }
-                          className="w-full resize-y rounded-lg border border-border bg-background p-2 text-xs text-foreground outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-                        />
-                      </label>
-                    </div>
-                  ) : null}
-
-                  {selectedCanvasNode.node.kind === "artifact_publish" ? (
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Artifact slug</span>
-                        <Input
-                          size="compact"
-                          spellCheck={false}
-                          value={String(currentDraft.config.slug ?? "")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, slug: e.target.value },
-                            }))
-                          }
-                        />
-                      </label>
-                      <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
-                        <span>Artifact title</span>
-                        <Input
-                          size="compact"
-                          value={String(currentDraft.config.title ?? "")}
-                          onChange={(e) =>
-                            patchDraft((prev) => ({
-                              ...prev,
-                              config: { ...prev.config, title: e.target.value },
-                            }))
-                          }
-                        />
-                      </label>
-                    </div>
-                  ) : null}
-
-                  {/* Outgoing wires */}
-                  {outgoingFromSelected.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {outgoingFromSelected.map((edge) => {
-                        const target = nodeByKey.get(edge.toKey);
+                {/* Recent runs switcher */}
+                {runs.length > 0 ? (
+                  <section className="flex flex-col gap-2 pt-2">
+                    <h3 className="flex items-center gap-1.5 px-0.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+                      <HistoryIcon className="size-3.5" />
+                      Recent runs · {runs.length}
+                    </h3>
+                    <ul className="flex flex-col gap-1.5">
+                      {runs.map((run) => {
+                        const isPicked = activeRun?.id === run.id;
                         return (
-                          <span
-                            key={edge.key}
-                            className="inline-flex items-center gap-1 rounded-md border border-border/60 bg-background/80 px-1.5 py-0.5 font-mono text-2xs text-muted-foreground"
-                          >
-                            <span>
-                              {edge.edge.fromPort ?? "out"} → {target?.node.label ?? edge.edge.to}
-                            </span>
+                          <li key={run.id}>
                             <button
                               type="button"
-                              aria-label="Disconnect wire"
-                              onClick={() => void removeEdge(edge.graphId, edge.edge.id)}
-                              className="cursor-pointer hover:text-destructive"
+                              onClick={() => setSelectedRunId(run.id)}
+                              className={cn(
+                                "flex min-h-10 w-full cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-colors",
+                                isPicked
+                                  ? "border-border bg-card text-foreground shadow-xs"
+                                  : "border-transparent bg-card/45 text-muted-foreground hover:bg-card/80 hover:text-foreground",
+                              )}
                             >
-                              <Link2OffIcon className="size-3" />
+                              <span
+                                className={cn(
+                                  "size-2 shrink-0 rounded-full",
+                                  statusDotClass(
+                                    run.status === "waiting_approval"
+                                      ? "waiting_approval"
+                                      : run.status === "failed"
+                                        ? "failed"
+                                        : run.status === "succeeded"
+                                          ? "succeeded"
+                                          : "running",
+                                  ),
+                                )}
+                              />
+                              <span className="font-medium">{run.status.replaceAll("_", " ")}</span>
+                              <span className="text-2xs text-muted-foreground">
+                                · {run.triggerKind}
+                              </span>
+                              <span className="ms-auto text-2xs text-muted-foreground tabular-nums">
+                                <RelativeTime timestamp={run.startedAt} />
+                              </span>
                             </button>
-                          </span>
+                          </li>
                         );
                       })}
-                    </div>
-                  ) : null}
+                    </ul>
+                  </section>
+                ) : null}
 
-                  {/* Run output / error for selected node */}
-                  {selectedCanvasNode.runState?.error ? (
-                    <p
-                      role="alert"
-                      className="rounded-lg bg-destructive/10 p-2 font-mono text-2xs text-destructive"
+                <div aria-hidden className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0" />
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Endless 2D Infinite Canvas */}
+              <InfiniteCanvas
+                className="touch-none"
+                contentBounds={contentBounds}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape") setConnectingFrom(null);
+                }}
+                overlay={
+                  connectingFrom ? (
+                    <div className="absolute top-2.5 left-1/2 z-30 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card/95 px-3 py-1 text-2xs shadow-md backdrop-blur-xs">
+                      <span className="min-w-0 truncate">
+                        Wiring{" "}
+                        <strong className="font-mono text-foreground">{connectingFrom.port}</strong>{" "}
+                        ({connectingFrom.portType}): click an input pin
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setConnectingFrom(null)}
+                        className="shrink-0 cursor-pointer text-muted-foreground hover:text-foreground"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : null
+                }
+              >
+                {(camera) => {
+                  const compactLod = camera.zoom < 0.6;
+                  return (
+                    <>
+                      {/* Cubic Bezier noodle wires */}
+                      <svg
+                        aria-hidden
+                        className="pointer-events-none absolute"
+                        style={{ left: svgMinX, top: svgMinY, width: svgWidth, height: svgHeight }}
+                      >
+                        {canvasData.edges.map((item) => {
+                          const from = nodeByKey.get(item.fromKey);
+                          const to = nodeByKey.get(item.toKey);
+                          if (!from || !to) return null;
+                          const x1 = from.x - svgMinX + NODE_WIDTH;
+                          const y1 =
+                            from.y - svgMinY + portYOffset(from.node.kind, item.edge.fromPort);
+                          const x2 = to.x - svgMinX;
+                          const y2 = to.y - svgMinY + Math.round(NODE_HEIGHT * 0.5);
+                          const dx = Math.max(54, Math.abs(x2 - x1) * 0.48);
+                          const d = `M ${x1} ${y1} C ${x1 + dx} ${y1}, ${x2 - dx} ${y2}, ${x2} ${y2}`;
+                          const portType: J3GraphPortType =
+                            item.edge.portType ??
+                            (item.edge.fromPort === "true" || item.edge.fromPort === "false"
+                              ? "boolean"
+                              : (from.node.outputType ??
+                                NODE_KIND_META[from.node.kind].defaultOut));
+                          const isFalseBranch =
+                            item.edge.fromPort === "false" || item.edge.branch === "false";
+                          const stroke = isFalseBranch
+                            ? "var(--muted-foreground)"
+                            : PORT_TONE[portType].stroke;
+                          const targetSkipped = to.runState?.status === "skipped";
+                          return (
+                            <g key={item.key} opacity={targetSkipped ? 0.3 : 0.88}>
+                              <path
+                                d={d}
+                                fill="none"
+                                stroke={stroke}
+                                strokeWidth={Math.max(2, 2 / Math.max(0.45, camera.zoom))}
+                                strokeDasharray={isFalseBranch ? "6 4" : undefined}
+                              />
+                            </g>
+                          );
+                        })}
+                      </svg>
+
+                      {/* Edge branch pills */}
+                      {!compactLod
+                        ? canvasData.edges.map((item) => {
+                            const label =
+                              item.edge.fromPort === "true" || item.edge.branch === "true"
+                                ? "true"
+                                : item.edge.fromPort === "false" || item.edge.branch === "false"
+                                  ? "false"
+                                  : null;
+                            if (!label) return null;
+                            const from = nodeByKey.get(item.fromKey);
+                            const to = nodeByKey.get(item.toKey);
+                            if (!from || !to) return null;
+                            const x1 = from.x + NODE_WIDTH;
+                            const y1 = from.y + portYOffset(from.node.kind, item.edge.fromPort);
+                            const x2 = to.x;
+                            const y2 = to.y + Math.round(NODE_HEIGHT * 0.5);
+                            return (
+                              <span
+                                key={`pill:${item.key}`}
+                                className={cn(
+                                  "pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full border px-1.5 py-px font-mono text-2xs font-medium",
+                                  label === "true"
+                                    ? "border-success/40 bg-background/95 text-success-foreground"
+                                    : "border-border bg-background/95 text-muted-foreground",
+                                )}
+                                style={{ left: (x1 + x2) / 2, top: (y1 + y2) / 2 }}
+                              >
+                                {label}
+                              </span>
+                            );
+                          })
+                        : null}
+
+                      {/* Draggable DaVinci-style nodes */}
+                      {canvasData.nodes.map((item) => {
+                        const { node, runState } = item;
+                        const meta = NODE_KIND_META[node.kind];
+                        const Icon = meta.icon;
+                        const isSelected = selectedCanvasNode?.key === item.key;
+                        const isWaiting = runState?.status === "waiting_approval";
+                        const isAgentHub = node.kind === "agent";
+                        const isBranch = node.kind === "condition" || node.kind === "gate";
+                        const inputType = node.inputType ?? meta.defaultIn;
+                        const outputType = node.outputType ?? meta.defaultOut;
+                        const summary = summarizeNodeConfig(node, bots);
+                        const hasJsonSchema =
+                          node.outputType === "json" &&
+                          (node.kind === "agent" || node.outputSchema !== undefined);
+                        const canConnectTarget =
+                          connectingFrom !== null &&
+                          connectingFrom.graphId === item.graphId &&
+                          connectingFrom.nodeId !== node.id;
+
+                        return (
+                          <div
+                            key={item.key}
+                            role="button"
+                            tabIndex={0}
+                            aria-label={`${meta.label}: ${node.label}${runState ? ` (${runState.status})` : ""}`}
+                            onPointerDown={(event) => startNodeDrag(event, item, camera.zoom)}
+                            onPointerMove={(event) => moveNodeDrag(event, item)}
+                            onPointerUp={(event) => endNodeDrag(event, item)}
+                            onKeyDown={(event) => {
+                              if (event.target !== event.currentTarget) return;
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                setSelectedNodeKey(item.key);
+                                setDraftForKey(null);
+                                return;
+                              }
+                              const step = event.shiftKey ? 40 : 16;
+                              let nx: number | null = null;
+                              let ny: number | null = null;
+                              if (event.key === "ArrowLeft") {
+                                nx = item.x - step;
+                                ny = item.y - item.bandOffsetY;
+                              } else if (event.key === "ArrowRight") {
+                                nx = item.x + step;
+                                ny = item.y - item.bandOffsetY;
+                              } else if (event.key === "ArrowUp") {
+                                nx = item.x;
+                                ny = item.y - item.bandOffsetY - step;
+                              } else if (event.key === "ArrowDown") {
+                                nx = item.x;
+                                ny = item.y - item.bandOffsetY + step;
+                              }
+                              if (nx !== null && ny !== null) {
+                                event.preventDefault();
+                                setLocalPositions((prev) => ({
+                                  ...prev,
+                                  [item.key]: { x: nx, y: ny },
+                                }));
+                                void persistNodePosition(item.graphId, node.id, nx, ny).finally(
+                                  () =>
+                                    setLocalPositions((prev) => {
+                                      const next = { ...prev };
+                                      delete next[item.key];
+                                      return next;
+                                    }),
+                                );
+                              }
+                            }}
+                            className={cn(
+                              "group/gnode absolute flex touch-none cursor-grab flex-col justify-between rounded-xl border bg-card/95 px-3 py-2 shadow-sm transition-shadow select-none outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring active:cursor-grabbing",
+                              isSelected
+                                ? "z-20 border-primary/70 ring-1 ring-primary/40"
+                                : isAgentHub
+                                  ? "z-10 border-primary/40 bg-card"
+                                  : "z-10 border-border/75 hover:border-border",
+                              runState?.status === "running" && "border-info ring-1 ring-info/40",
+                              isWaiting && "border-warning ring-1 ring-warning/40",
+                              runState?.status === "failed" &&
+                                "border-destructive ring-1 ring-destructive/40",
+                              runState?.status === "skipped" && "opacity-45",
+                            )}
+                            style={{
+                              left: item.x,
+                              top: item.y,
+                              width: NODE_WIDTH,
+                              minHeight: NODE_HEIGHT,
+                            }}
+                          >
+                            {/* Input pin */}
+                            {inputType !== null ? (
+                              <button
+                                type="button"
+                                aria-label={`Connect into ${node.label} (${inputType})`}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (canConnectTarget && connectingFrom) {
+                                    const src = connectingFrom;
+                                    setConnectingFrom(null);
+                                    void connectPorts(item.graphId, src.nodeId, src.port, node.id);
+                                  }
+                                }}
+                                className={cn(
+                                  "absolute top-1/2 -left-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background transition-transform hover:scale-125",
+                                  PORT_TONE[inputType].dot,
+                                  canConnectTarget && "scale-125 ring-2 ring-primary",
+                                )}
+                              />
+                            ) : null}
+
+                            {/* Output pin(s) */}
+                            {isBranch ? (
+                              <>
+                                <button
+                                  type="button"
+                                  aria-label={`Wire true branch from ${node.label}`}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConnectingFrom({
+                                      graphId: item.graphId,
+                                      nodeId: node.id,
+                                      port: "true",
+                                      portType: "boolean",
+                                    });
+                                  }}
+                                  className="absolute -right-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-success transition-transform hover:scale-125"
+                                  style={{ top: "34%" }}
+                                />
+                                <button
+                                  type="button"
+                                  aria-label={`Wire false branch from ${node.label}`}
+                                  onPointerDown={(e) => e.stopPropagation()}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setConnectingFrom({
+                                      graphId: item.graphId,
+                                      nodeId: node.id,
+                                      port: "false",
+                                      portType: "boolean",
+                                    });
+                                  }}
+                                  className="absolute -right-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background bg-muted-foreground transition-transform hover:scale-125"
+                                  style={{ top: "72%" }}
+                                />
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                aria-label={`Wire output (${outputType}) from ${node.label}`}
+                                onPointerDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConnectingFrom({
+                                    graphId: item.graphId,
+                                    nodeId: node.id,
+                                    port: "out",
+                                    portType: outputType,
+                                  });
+                                }}
+                                className={cn(
+                                  "absolute top-1/2 -right-2 flex size-3.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full border-2 border-background transition-transform hover:scale-125",
+                                  PORT_TONE[outputType].dot,
+                                )}
+                              />
+                            )}
+
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  "flex shrink-0 items-center justify-center rounded-md bg-foreground/[0.06]",
+                                  compactLod ? "size-7" : "size-5",
+                                )}
+                              >
+                                <Icon
+                                  className={cn(compactLod ? "size-4" : "size-3", meta.tone)}
+                                  aria-hidden
+                                />
+                              </span>
+                              <span
+                                className={cn(
+                                  "min-w-0 flex-1 font-medium text-foreground",
+                                  compactLod
+                                    ? "line-clamp-2 text-sm leading-snug font-semibold"
+                                    : "truncate text-xs",
+                                )}
+                              >
+                                {node.label}
+                              </span>
+                              <span
+                                role="img"
+                                aria-label={`Status: ${runState?.status ?? "idle"}`}
+                                className={cn(
+                                  "shrink-0 rounded-full",
+                                  compactLod ? "size-3" : "size-2",
+                                  statusDotClass(runState?.status),
+                                )}
+                              />
+                            </div>
+
+                            {!compactLod && summary ? (
+                              <p className="mt-1 line-clamp-2 font-mono text-2xs leading-tight text-muted-foreground">
+                                {summary}
+                              </p>
+                            ) : null}
+
+                            {!compactLod ? (
+                              <div className="mt-1.5 flex items-center justify-between gap-1 text-2xs text-muted-foreground/85">
+                                <span className="truncate">{meta.label}</span>
+                                {hasJsonSchema ? (
+                                  <span className="rounded bg-info/15 px-1 font-mono text-2xs text-info-foreground">
+                                    JSON
+                                  </span>
+                                ) : (
+                                  <span className="rounded bg-foreground/[0.06] px-1 font-mono text-2xs">
+                                    {outputType}
+                                  </span>
+                                )}
+                              </div>
+                            ) : null}
+
+                            {isWaiting && item.activeRunId ? (
+                              <div
+                                className="mt-2 flex items-center gap-1 border-t border-warning/30 pt-1.5"
+                                onPointerDown={(e) => e.stopPropagation()}
+                              >
+                                <Button
+                                  size="xs"
+                                  className="flex-1"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void resolveApproval(item.activeRunId!, node.id, "approve")
+                                  }
+                                >
+                                  <CheckIcon className="size-3" />
+                                  Approve
+                                </Button>
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  className="flex-1"
+                                  disabled={busy}
+                                  onClick={() =>
+                                    void resolveApproval(item.activeRunId!, node.id, "reject")
+                                  }
+                                >
+                                  <XIcon className="size-3" />
+                                  Reject
+                                </Button>
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </>
+                  );
+                }}
+              </InfiniteCanvas>
+
+              {/* Draggable DaVinci-style horizontal divider */}
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label="Resize node inspector"
+                onPointerDown={startSplitterDrag}
+                onPointerMove={moveSplitterDrag}
+                onPointerUp={endSplitterDrag}
+                onDoubleClick={() => setDrawerHeight(DEFAULT_DRAWER_HEIGHT)}
+                className="group relative flex h-2 shrink-0 touch-none cursor-row-resize items-center justify-center border-t border-border/70 bg-card/60 transition-colors hover:bg-accent/50 pointer-coarse:h-3"
+              >
+                <span className="h-0.5 w-8 rounded-full bg-border group-hover:bg-muted-foreground/60" />
+              </div>
+
+              {/* Resizable Bottom Drawer: Node Inspector | Run History */}
+              <div
+                className="flex max-h-[45%] shrink-0 flex-col overflow-hidden bg-card/45 sm:max-h-[60%]"
+                style={{ height: drawerHeight }}
+              >
+                <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3.5 py-1.5">
+                  <div
+                    role="tablist"
+                    aria-label="Graph drawer views"
+                    className="flex items-center gap-1"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={drawerTab === "inspector"}
+                      onClick={() => setDrawerTab("inspector")}
+                      className={cn(
+                        "flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors",
+                        drawerTab === "inspector"
+                          ? "bg-foreground/[0.08] text-foreground"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
                     >
-                      {selectedCanvasNode.runState.error}
-                    </p>
-                  ) : null}
-                  {selectedCanvasNode.runState?.output !== undefined ? (
-                    <pre className="max-h-36 overflow-auto rounded-lg border border-border/60 bg-background/90 p-2 font-mono text-2xs text-foreground/85">
-                      {JSON.stringify(selectedCanvasNode.runState.output, null, 2)}
-                    </pre>
+                      <SlidersHorizontal className="size-3" />
+                      Inspector
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={drawerTab === "runs"}
+                      onClick={() => setDrawerTab("runs")}
+                      className={cn(
+                        "flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors",
+                        drawerTab === "runs"
+                          ? "bg-foreground/[0.08] text-foreground"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <HistoryIcon className="size-3" />
+                      Runs
+                      {runs.length > 0 ? (
+                        <span className="tabular-nums opacity-70">{runs.length}</span>
+                      ) : null}
+                    </button>
+                  </div>
+
+                  {drawerTab === "inspector" && selectedCanvasNode ? (
+                    <>
+                      <span className="hidden rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-2xs text-muted-foreground sm:inline">
+                        {NODE_KIND_META[selectedCanvasNode.node.kind].label}
+                      </span>
+                      <span className="min-w-0 truncate text-xs font-medium text-foreground">
+                        {selectedCanvasNode.node.label}
+                      </span>
+                      <div className="ms-auto flex shrink-0 items-center gap-1">
+                        {draftDirty ? (
+                          <Button size="xs" onClick={() => void saveInspectedNode()}>
+                            Save
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="icon-xs"
+                          variant="ghost-muted"
+                          aria-label="Delete selected node"
+                          onClick={() => void deleteSelectedNode()}
+                        >
+                          <Trash2Icon className="size-3.5" />
+                        </Button>
+                      </div>
+                    </>
                   ) : null}
                 </div>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  Select a node on the canvas to inspect or edit it.
-                </p>
-              )}
-              <div aria-hidden className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0" />
-            </div>
-          </div>
+
+                <div className="scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto px-3.5 py-2.5">
+                  {drawerTab === "runs" ? (
+                    runs.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        No runs yet. Click Run to execute this graph and inspect per-node outputs
+                        here.
+                      </p>
+                    ) : (
+                      <ul className="flex flex-col gap-1.5">
+                        {runs.map((run) => {
+                          const isPicked = activeRun?.id === run.id;
+                          return (
+                            <li key={run.id}>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedRunId(run.id)}
+                                className={cn(
+                                  "flex w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors",
+                                  isPicked
+                                    ? "border-border bg-card text-foreground"
+                                    : "border-transparent bg-background/50 text-muted-foreground hover:bg-card/70 hover:text-foreground",
+                                )}
+                              >
+                                <span
+                                  className={cn(
+                                    "size-2 shrink-0 rounded-full",
+                                    statusDotClass(
+                                      run.status === "waiting_approval"
+                                        ? "waiting_approval"
+                                        : run.status === "failed"
+                                          ? "failed"
+                                          : run.status === "succeeded"
+                                            ? "succeeded"
+                                            : "running",
+                                    ),
+                                  )}
+                                />
+                                <span className="font-medium">{run.status}</span>
+                                <span className="text-2xs text-muted-foreground">
+                                  · {run.triggerKind}
+                                </span>
+                                <span className="ms-auto text-2xs text-muted-foreground tabular-nums">
+                                  <RelativeTime timestamp={run.startedAt} />
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )
+                  ) : selectedCanvasNode && currentDraft ? (
+                    <NodeInspectorFields
+                      node={selectedCanvasNode.node}
+                      draft={currentDraft}
+                      runState={selectedCanvasNode.runState}
+                      outgoingEdges={outgoingFromSelected.map((edge) => ({
+                        edge: edge.edge,
+                        graphId: edge.graphId,
+                        targetLabel: nodeByKey.get(edge.toKey)?.node.label ?? edge.edge.to,
+                      }))}
+                      bots={bots}
+                      browserProfiles={browserProfiles}
+                      onPatchDraft={patchDraft}
+                      onRemoveEdge={(gId, eId) => void removeEdge(gId, eId)}
+                    />
+                  ) : (
+                    <p className="text-xs text-muted-foreground">
+                      Select a node on the canvas to inspect or edit it.
+                    </p>
+                  )}
+                  <div aria-hidden className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0" />
+                </div>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

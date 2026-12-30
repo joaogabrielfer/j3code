@@ -7,7 +7,7 @@ import {
 } from "@t3tools/client-runtime/state/thread-status";
 import { ThreadId, type J3Graph, type J3GraphRun } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
-import { useState } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import {
   CheckIcon,
@@ -27,6 +27,7 @@ import { SidebarInset } from "../components/ui/sidebar";
 import { WorkspacePageHeader } from "../components/WorkspacePageHeader";
 import { isElectron } from "../env";
 import { cn } from "../lib/utils";
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useRightPanelStore } from "../rightPanelStore";
 import { resolveThreadLastVisitedAt } from "../components/Sidebar.logic";
 import { useQuietThreadShells } from "../state/entities";
@@ -149,6 +150,109 @@ interface ActiveFleetGroup {
 
 const ATTENTION_STATUSES = new Set(["approval", "input", "request", "failed", "limited"]);
 const WORKING_STATUSES = new Set(["working", "preparing", "waiting"]);
+const SWIPE_DISMISS_THRESHOLD = 72;
+const SWIPE_MAX_OFFSET = 128;
+
+function SwipeableInboxCard(props: {
+  readonly swipeEnabled: boolean;
+  readonly onDismiss: () => void;
+  readonly children: ReactNode;
+}) {
+  const { swipeEnabled, onDismiss, children } = props;
+  const [offsetX, setOffsetX] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const gestureRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    locked: boolean;
+  } | null>(null);
+
+  if (!swipeEnabled) {
+    return (
+      <li className="flex items-start gap-3 rounded-xl border border-border/80 bg-card/80 p-3.5 shadow-xs transition-colors hover:border-border hover:bg-card">
+        {children}
+      </li>
+    );
+  }
+
+  const pastThreshold = -offsetX > SWIPE_DISMISS_THRESHOLD;
+
+  return (
+    <li className="relative overflow-hidden rounded-xl">
+      <div
+        aria-hidden
+        className={cn(
+          "absolute inset-0 flex items-center justify-end rounded-xl px-4 transition-colors duration-150",
+          pastThreshold ? "bg-destructive/15 text-destructive" : "bg-muted text-muted-foreground",
+        )}
+      >
+        <span className="inline-flex items-center gap-1.5 text-xs font-semibold">
+          <CheckIcon className="size-4" />
+          Dismiss
+        </span>
+      </div>
+      <div
+        className={cn(
+          "relative flex touch-pan-y items-start gap-3 rounded-xl border border-border/80 bg-card p-3.5 shadow-xs select-none",
+          !dragging && "transition-transform duration-200 ease-out motion-reduce:transition-none",
+        )}
+        style={offsetX !== 0 ? { transform: `translateX(${offsetX}px)` } : undefined}
+        onPointerDown={(event) => {
+          if (event.button !== 0 && event.pointerType === "mouse") return;
+          const target = event.target;
+          if (target instanceof Element && target.closest("button, a, input, textarea, select")) {
+            return;
+          }
+          gestureRef.current = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            locked: false,
+          };
+        }}
+        onPointerMove={(event) => {
+          const gesture = gestureRef.current;
+          if (!gesture || gesture.pointerId !== event.pointerId) return;
+          const dx = event.clientX - gesture.startX;
+          const dy = event.clientY - gesture.startY;
+          if (!gesture.locked) {
+            if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+            if (Math.abs(dx) <= Math.abs(dy) * 1.2 || dx > 0) {
+              gestureRef.current = null;
+              return;
+            }
+            gesture.locked = true;
+            setDragging(true);
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }
+          const clamped = Math.max(-SWIPE_MAX_OFFSET, Math.min(0, dx));
+          setOffsetX(clamped);
+        }}
+        onPointerUp={(event) => {
+          const gesture = gestureRef.current;
+          gestureRef.current = null;
+          if (!gesture || gesture.pointerId !== event.pointerId) return;
+          setDragging(false);
+          const dx = event.clientX - gesture.startX;
+          if (gesture.locked && -dx > SWIPE_DISMISS_THRESHOLD) {
+            setOffsetX(-SWIPE_MAX_OFFSET);
+            onDismiss();
+            return;
+          }
+          setOffsetX(0);
+        }}
+        onPointerCancel={() => {
+          gestureRef.current = null;
+          setDragging(false);
+          setOffsetX(0);
+        }}
+      >
+        {children}
+      </div>
+    </li>
+  );
+}
 
 export function InboxView() {
   const { inbox, activity, rooms, bots, policies } = useJ3Workspace((state) => state.workspace);
@@ -158,6 +262,8 @@ export function InboxView() {
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const botName = useBotName();
   const navigate = useNavigate();
+  const isCompactLayout = useMediaQuery("max-lg");
+  const [mobileTab, setMobileTab] = useState<"needs" | "live" | "activity">("needs");
   const [activityOpen, setActivityOpen] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
 
@@ -392,6 +498,7 @@ export function InboxView() {
     unreadDmThreads.length +
     regularInbox.length +
     mentionedRooms.length;
+  const actionButtonSize = isCompactLayout ? "sm-touch" : "xs";
 
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
@@ -418,41 +525,137 @@ export function InboxView() {
             </span>
           ) : null}
 
-          {/* Right header controls: clear pings + collapsible Activity side drawer */}
+          {/* Right header controls: clear pings + desktop collapsible Activity side drawer */}
           <div className="ms-auto flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
-            {regularInbox.length > 1 ? (
+            {regularInbox.length > 1 && (!isCompactLayout || mobileTab === "needs") ? (
               <Button size="xs" variant="ghost-muted" onClick={resolveAll}>
                 Clear<span className="hidden sm:inline"> pings</span>
               </Button>
             ) : null}
-            <Button
-              size="xs"
-              variant={activityOpen ? "secondary" : "outline"}
-              aria-expanded={activityOpen}
-              aria-controls="j3-inbox-activity-drawer"
-              onClick={() => setActivityOpen((prev) => !prev)}
-            >
-              <HistoryIcon className="size-3.5" />
-              Activity
-              {activity.length > 0 ? (
-                <span className="text-2xs opacity-70 tabular-nums">{activity.length}</span>
-              ) : null}
-              <ChevronDownIcon
-                className={cn(
-                  "size-3 transition-transform duration-150",
-                  activityOpen && "rotate-180",
-                )}
-              />
-            </Button>
+            <div className="hidden lg:flex">
+              <Button
+                size="xs"
+                variant={activityOpen ? "secondary" : "outline"}
+                aria-expanded={activityOpen}
+                aria-controls="j3-inbox-activity-drawer"
+                onClick={() => setActivityOpen((prev) => !prev)}
+              >
+                <HistoryIcon className="size-3.5" />
+                Activity
+                {activity.length > 0 ? (
+                  <span className="text-2xs opacity-70 tabular-nums">{activity.length}</span>
+                ) : null}
+                <ChevronDownIcon
+                  className={cn(
+                    "size-3 transition-transform duration-150",
+                    activityOpen && "rotate-180",
+                  )}
+                />
+              </Button>
+            </div>
           </div>
         </WorkspacePageHeader>
 
+        {/* Mobile (< lg) iOS-style 3-way Liquid Glass segmented control */}
+        <div className="shrink-0 border-b border-border/60 bg-background/85 px-3 py-2 backdrop-blur-md lg:hidden">
+          <div
+            role="tablist"
+            aria-label="Inbox sections"
+            className="relative grid grid-cols-3 items-center rounded-xl bg-foreground/[0.06] p-1 ring-1 ring-inset ring-foreground/[0.07]"
+          >
+            <span
+              aria-hidden
+              className={cn(
+                "pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/3)] rounded-lg bg-background/95 shadow-xs ring-1 ring-foreground/[0.08] transition-transform duration-200 ease-out motion-reduce:transition-none",
+                mobileTab === "live" && "translate-x-full",
+                mobileTab === "activity" && "translate-x-[200%]",
+              )}
+            />
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "needs"}
+              onClick={() => setMobileTab("needs")}
+              className={cn(
+                "relative z-10 flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium outline-none transition-colors",
+                mobileTab === "needs"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span className="truncate">Needs you</span>
+              {totalActionable > 0 ? (
+                <span
+                  className={cn(
+                    "inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full px-1 text-2xs font-semibold tabular-nums",
+                    mobileTab === "needs"
+                      ? "bg-primary text-primary-foreground"
+                      : "bg-foreground/[0.1] text-foreground/80",
+                  )}
+                >
+                  {totalActionable}
+                </span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "live"}
+              onClick={() => setMobileTab("live")}
+              className={cn(
+                "relative z-10 flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium outline-none transition-colors",
+                mobileTab === "live"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span className="truncate">Live</span>
+              {totalWorkingCount > 0 ? (
+                <span
+                  className={cn(
+                    "inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full px-1 text-2xs font-semibold tabular-nums",
+                    mobileTab === "live"
+                      ? "bg-info/20 text-info-foreground"
+                      : "bg-foreground/[0.1] text-foreground/80",
+                  )}
+                >
+                  {totalWorkingCount}
+                </span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === "activity"}
+              onClick={() => setMobileTab("activity")}
+              className={cn(
+                "relative z-10 flex min-h-9 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium outline-none transition-colors",
+                mobileTab === "activity"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              <span className="truncate">Activity</span>
+              {activity.length > 0 ? (
+                <span className="inline-flex h-4.5 min-w-4.5 shrink-0 items-center justify-center rounded-full bg-foreground/[0.09] px-1 text-2xs font-medium text-muted-foreground tabular-nums">
+                  {activity.length}
+                </span>
+              ) : null}
+            </button>
+          </div>
+        </div>
+
         {/* Multi-pane body: Action Queue | Live Fleet Graph | Collapsible Activity Drawer */}
         <div className="relative flex min-h-0 flex-1 overflow-hidden">
-          {/* Primary split workspace */}
-          <div className="grid min-h-0 flex-1 grid-cols-1 content-start divide-y divide-border overflow-y-auto lg:grid-cols-[minmax(0,1.35fr)_minmax(290px,0.9fr)] lg:content-normal lg:overflow-hidden lg:divide-x lg:divide-y-0 lg:divide-border">
+          {/* Primary split workspace (tabbed on < lg, 2-pane split on >= lg) */}
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:grid lg:grid-cols-[minmax(0,1.35fr)_minmax(290px,0.9fr)] lg:divide-x lg:divide-border">
             {/* Pane 1: Action Queue (Needs You) */}
-            <div className="scrollbar-gutter-both min-h-0 bg-background px-4 py-4 sm:px-5 sm:py-5 lg:overflow-y-auto">
+            <div
+              className={cn(
+                "scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto bg-background px-4 py-4 sm:px-5 sm:py-5 lg:block",
+                mobileTab !== "needs" && "hidden lg:block",
+              )}
+            >
               <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">
                 {totalActionable === 0 ? (
                   <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/50 py-16 text-center">
@@ -516,7 +719,7 @@ export function InboxView() {
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5 ps-9">
                               <Button
-                                size="xs"
+                                size={actionButtonSize}
                                 disabled={isBusy}
                                 onClick={() =>
                                   void decideApproval(
@@ -531,7 +734,7 @@ export function InboxView() {
                                 Approve
                               </Button>
                               <Button
-                                size="xs"
+                                size={actionButtonSize}
                                 variant="outline"
                                 disabled={isBusy}
                                 onClick={() =>
@@ -547,7 +750,7 @@ export function InboxView() {
                                 Reject
                               </Button>
                               <Button
-                                size="xs"
+                                size={actionButtonSize}
                                 variant="ghost-muted"
                                 className="ms-auto"
                                 onClick={() => openApprovalInGraphs(entry)}
@@ -679,8 +882,11 @@ export function InboxView() {
                 {/* 4. Direct Pings & Routine Notification Nodes */}
                 {regularInbox.length > 0 ? (
                   <section className="flex flex-col gap-2.5">
-                    <h2 className="text-2xs font-medium tracking-wide text-muted-foreground uppercase">
-                      Pings &amp; routine alerts · {regularInbox.length}
+                    <h2 className="flex items-center justify-between gap-2 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+                      <span>Pings &amp; routine alerts · {regularInbox.length}</span>
+                      <span className="font-normal normal-case tracking-normal opacity-75 lg:hidden">
+                        Swipe left to dismiss
+                      </span>
                     </h2>
                     <ul className="flex flex-col gap-2">
                       {regularInbox.map((item) => {
@@ -689,9 +895,10 @@ export function InboxView() {
                           item.agentId === "routine" ? "routine" : botName(item.agentId);
                         const card = formatInboxCard(item, sender);
                         return (
-                          <li
+                          <SwipeableInboxCard
                             key={item.id}
-                            className="flex items-start gap-3 rounded-xl border border-border/80 bg-card/80 p-3.5 shadow-xs transition-colors hover:border-border hover:bg-card"
+                            swipeEnabled={isCompactLayout}
+                            onDismiss={() => resolveInbox(item.id)}
                           >
                             <BotAvatar id={item.agentId} name={sender} />
                             <div className="min-w-0 flex-1">
@@ -731,7 +938,7 @@ export function InboxView() {
                                 {parsed ? (
                                   <>
                                     <Button
-                                      size="xs"
+                                      size={actionButtonSize}
                                       disabled={busyKey === `${parsed.runId}:${parsed.nodeId}`}
                                       onClick={() =>
                                         void decideApproval(
@@ -746,7 +953,7 @@ export function InboxView() {
                                       Approve
                                     </Button>
                                     <Button
-                                      size="xs"
+                                      size={actionButtonSize}
                                       variant="outline"
                                       disabled={busyKey === `${parsed.runId}:${parsed.nodeId}`}
                                       onClick={() =>
@@ -762,7 +969,7 @@ export function InboxView() {
                                 ) : null}
                                 {item.channelId ? (
                                   <Button
-                                    size="xs"
+                                    size={actionButtonSize}
                                     variant="ghost-muted"
                                     onClick={() => {
                                       resolveInbox(item.id);
@@ -774,7 +981,7 @@ export function InboxView() {
                                   </Button>
                                 ) : null}
                                 <Button
-                                  size="xs"
+                                  size={actionButtonSize}
                                   variant="ghost-muted"
                                   className="ms-auto"
                                   onClick={() => resolveInbox(item.id)}
@@ -784,17 +991,26 @@ export function InboxView() {
                                 </Button>
                               </div>
                             </div>
-                          </li>
+                          </SwipeableInboxCard>
                         );
                       })}
                     </ul>
                   </section>
                 ) : null}
+                <div
+                  aria-hidden
+                  className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0 lg:hidden"
+                />
               </div>
             </div>
 
             {/* Pane 2: Live Fleet Graph (Working Agents & Subagents) */}
-            <aside className="scrollbar-gutter-both flex min-h-0 flex-col gap-4 bg-muted/70 px-4 py-4 sm:px-5 sm:py-5 lg:overflow-y-auto dark:bg-card">
+            <aside
+              className={cn(
+                "scrollbar-gutter-both min-h-0 flex-1 flex-col gap-4 overflow-y-auto bg-muted/70 px-4 py-4 sm:px-5 sm:py-5 lg:flex dark:bg-card",
+                mobileTab === "live" ? "flex" : "hidden lg:flex",
+              )}
+            >
               <div className="flex items-center justify-between gap-2">
                 <h2 className="flex items-center gap-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
                   <RobotIcon className="size-3.5" />
@@ -926,20 +1142,64 @@ export function InboxView() {
               )}
               <div
                 aria-hidden
-                className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0 sm:hidden"
+                className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0 lg:hidden"
               />
             </aside>
+
+            {/* Mobile (< lg) inline Activity tab */}
+            <section
+              aria-label="Workspace activity log"
+              className={cn(
+                "scrollbar-gutter-both min-h-0 flex-1 overflow-y-auto bg-background px-4 py-4 sm:px-5 lg:hidden",
+                mobileTab !== "activity" && "hidden",
+              )}
+            >
+              <div className="mx-auto flex w-full max-w-2xl flex-col gap-3">
+                <h2 className="flex items-center gap-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
+                  <HistoryIcon className="size-3.5" />
+                  Activity log · {activity.length}
+                </h2>
+                {activity.length === 0 ? (
+                  <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/50 py-14 text-center">
+                    <HistoryIcon className="mb-2.5 size-7 text-muted-foreground/40" />
+                    <p className="text-sm font-medium text-foreground">No recent activity</p>
+                    <p className="mt-1 max-w-xs text-xs text-muted-foreground">
+                      Background workspace events appear here.
+                    </p>
+                  </div>
+                ) : (
+                  <ul className="flex flex-col gap-1.5">
+                    {activity.map((event) => (
+                      <li key={event.id}>
+                        <button
+                          type="button"
+                          disabled={event.channelId === null}
+                          onClick={() => openTarget(event.channelId)}
+                          className="flex min-h-12 w-full cursor-pointer flex-col gap-1 rounded-xl border border-border/65 bg-card/65 px-3.5 py-2.5 text-left transition-colors hover:border-border hover:bg-card disabled:cursor-default disabled:hover:border-border/65 disabled:hover:bg-card/65"
+                        >
+                          <span className="text-xs leading-relaxed break-words text-foreground/90">
+                            {event.summary}
+                          </span>
+                          <span className="text-2xs text-muted-foreground tabular-nums">
+                            <RelativeTime timestamp={event.createdAt} />
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div aria-hidden className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0" />
+              </div>
+            </section>
           </div>
 
-          {/* Collapsible Side Activity Dropdown/Drawer */}
+          {/* Desktop (>= lg) Collapsible Side Activity Drawer */}
           <aside
             id="j3-inbox-activity-drawer"
             aria-label="Workspace activity log"
             className={cn(
-              "flex shrink-0 flex-col overflow-hidden border-l border-border bg-card shadow-lg transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none",
-              activityOpen
-                ? "w-full opacity-100 max-sm:absolute max-sm:inset-0 max-sm:z-20 max-sm:border-l-0 sm:w-80 xl:w-96"
-                : "w-0 border-l-0 opacity-0 shadow-none max-sm:pointer-events-none",
+              "hidden shrink-0 flex-col overflow-hidden border-l border-border bg-card shadow-lg transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none lg:flex",
+              activityOpen ? "w-80 opacity-100 xl:w-96" : "w-0 border-l-0 opacity-0 shadow-none",
             )}
           >
             {activityOpen ? (

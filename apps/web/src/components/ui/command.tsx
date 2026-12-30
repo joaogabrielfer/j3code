@@ -123,7 +123,7 @@ function CommandDialogPopup({
     <CommandDialogPortal>
       <CloseOpenPopups triggerRef={triggerRef} />
       <CommandDialogBackdrop onPointerDown={onBackdropPointerDown} />
-      <CommandDialogViewport>
+      <CommandDialogViewport className="max-sm:justify-end max-sm:p-0">
         <CommandDialogPrimitive.Popup
           // The first tabbable can be an input addon, such as a submenu's Back button.
           // Skip disabled inputs and Autocomplete's hidden sync input so Base UI focuses the popup.
@@ -138,11 +138,16 @@ function CommandDialogPopup({
             DIALOG_POPUP_CLASS,
             COMMAND_POPUP_CLASS,
             "data-ending-style:pointer-events-none",
+            "max-sm:fixed max-sm:top-auto max-sm:bottom-0 max-sm:inset-x-0 max-sm:h-[88dvh] max-sm:max-h-[88dvh] max-sm:w-full max-sm:max-w-none max-sm:rounded-t-3xl max-sm:rounded-b-none max-sm:border-x-0 max-sm:border-b-0 max-sm:pb-[env(safe-area-inset-bottom)] max-sm:data-starting-style:translate-y-8 max-sm:data-ending-style:translate-y-8 max-sm:data-starting-style:scale-100 max-sm:data-ending-style:scale-100",
             className,
           )}
           data-slot="command-dialog-popup"
           {...props}
         >
+          <div
+            aria-hidden="true"
+            className="mx-auto mt-2.5 mb-1 h-1 w-9 shrink-0 rounded-full bg-foreground/20 sm:hidden"
+          />
           {children}
         </CommandDialogPrimitive.Popup>
       </CommandDialogViewport>
@@ -244,7 +249,7 @@ function CommandPanel({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       className={cn(
-        "relative min-h-0 overflow-hidden rounded-t-xl not-has-[+[data-slot=command-footer]]:rounded-b-2xl bg-transparent **:data-[slot=scroll-area-scrollbar]:mt-2 [touch-action:pan-y]",
+        "relative min-h-0 overflow-hidden rounded-t-xl not-has-[+[data-slot=command-footer]]:rounded-b-2xl bg-transparent **:data-[slot=scroll-area-scrollbar]:mt-2 [touch-action:pan-y] max-sm:flex max-sm:max-h-none max-sm:flex-1 max-sm:flex-col",
         className,
       )}
       {...props}
@@ -278,7 +283,7 @@ function CommandItem({
   return (
     <AutocompleteItem
       className={cn(
-        "rounded-lg py-1.5 data-selected:bg-(--contrast-command-selected) data-highlighted:bg-(--contrast-command-highlight) data-highlighted:text-foreground [&[data-highlighted][data-selected]]:bg-(--contrast-command-highlight) [&[data-highlighted][data-selected]]:text-foreground",
+        "rounded-lg py-1.5 max-sm:min-h-11 max-sm:py-2.5 data-selected:bg-(--contrast-command-selected) data-highlighted:bg-(--contrast-command-highlight) data-highlighted:text-foreground [&[data-highlighted][data-selected]]:bg-(--contrast-command-highlight) [&[data-highlighted][data-selected]]:text-foreground",
         active &&
           "forced-colors:bg-[Highlight]! forced-colors:text-[HighlightText]! forced-colors:forced-color-adjust-none forced-colors:[&_*]:text-[HighlightText]! forced-colors:[&_[data-slot=kbd]]:bg-transparent!",
         active !== undefined &&
