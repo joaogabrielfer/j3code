@@ -1728,23 +1728,36 @@ const make = Effect.gen(function* () {
     }
   >();
 
+  const normalizeSubagentRoomName = (raw: string | undefined): string => {
+    const slug = (raw ?? "")
+      .trim()
+      .replace(/^#+/, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32);
+    return slug || "subagents";
+  };
+
   const resolveOrCreateJ3SubagentRoom = Effect.fn(
     "OrchestratorMcpService.resolveOrCreateJ3SubagentRoom",
-  )(function* (parentThreadId: ThreadId) {
+  )(function* (parentThreadId: ThreadId, requestedRoom?: string) {
     const channels = Option.getOrUndefined(yield* Effect.serviceOption(ChannelOrchestratorService));
     if (channels === undefined) return undefined;
+    const targetTitle = normalizeSubagentRoomName(requestedRoom);
     const parentChannelId = `thread_${parentThreadId}`;
     const parentSubagentRooms = (yield* channels.listChannels({ kind: "subagent" })).filter(
       (candidate) => candidate.parentChannelId === parentChannelId,
     );
-    const defaultRoom = parentSubagentRooms.find(
-      (candidate) => !candidate.archivedAt && candidate.title.toLowerCase() === "subagents",
+    const existingRoom = parentSubagentRooms.find(
+      (candidate) =>
+        !candidate.archivedAt && normalizeSubagentRoomName(candidate.title) === targetTitle,
     );
     return (
-      defaultRoom ??
+      existingRoom ??
       (yield* channels.createChannel({
         kind: "subagent",
-        title: "subagents",
+        title: targetTitle,
         parentChannelId,
         userJoined: false,
         pingByDefault: false,
@@ -3833,6 +3846,7 @@ const make = Effect.gen(function* () {
       const parentNodeId = parentRun.rootNodeId;
       const preResolvedSubagentRoom = yield* resolveOrCreateJ3SubagentRoom(
         scope.thread.threadId,
+        input.room,
       ).pipe(Effect.orElseSucceed(() => undefined));
       const baseTaskPrompt = taskPrompt(input);
       const dispatchedTaskPrompt = preResolvedSubagentRoom

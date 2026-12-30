@@ -221,6 +221,10 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
     }),
   ),
   interactionMode: Schema.optional(OrchestratorMcpInteractionMode),
+  room: Schema.optional(TrimmedNonEmptyString).annotate({
+    description:
+      "Short kebab-case topic room name under you for this subagent batch (e.g. 'artifact-research'); omit for general #subagents.",
+  }),
 });
 export type OrchestratorMcpDelegateTaskInput = typeof OrchestratorMcpDelegateTaskInput.Type;
 
