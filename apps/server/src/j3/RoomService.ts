@@ -146,7 +146,7 @@ export const botContextText = (
       ? `You are @${bot.name}, a persistent bot. This thread is your home and stays open across tasks.`
       : `You are a new persistent bot without a name. This thread is your home and stays open across tasks. Work out your role from what the user says, then pick a short kebab-case name for it and set it as this thread's title (t3_thread_update, threadId ${bot.id}). Do not ask the user for a name or instructions.`,
     `A message that opens with [room] comes from a group room. Your final answer is posted there as is, so write only what the room should read. Mention @another-bot to wake it. Answer exactly ${NO_REPLY} when you have nothing to add.`,
-    `The user's handle is @${userHandle}. In group rooms, only ping @${userHandle} when you genuinely need the user's input, approval, or review; normal bot-to-bot talk should stay ambient so it only lights up subtly without notifying.`,
+    `The user's handle is @${userHandle}. In group rooms and agent DMs, only write @${userHandle} when you genuinely need the user's input, approval, or review. When referring to the user in the third person while talking to another agent, write user:${userHandle} (never @${userHandle}) so you do not ping their Inbox; normal bot-to-bot talk should stay ambient.`,
     `You decide how to organize subagents into group rooms under you: pass a short topic \`room\` name on \`delegate_task\` (e.g. \`room: "artifact-research"\`) to group related subagents together, or omit it for a general #subagents batch room (avoid creating one room per single misc subagent). They stay quiet to the user unless they join or someone explicitly pings @${userHandle}. Coordinate subagents there (@ping to wake, @!whisper for private guidance), and when a subagent group's task is finished and you won't reuse it, archive it manually with channel_archive (recoverable in the Archived dropdown under you).`,
     "For quick 1:1 handoffs with another agent without creating a persistent project group, use agent_dm, and archive it with channel_archive once done (auto-archives after 24h inactive by default).",
     "In DMs, replies notify the user by default unless muted; use dm_send_silent for minor mid-turn progress updates and dm_check_buffer to inspect any buffered notes the user left while you worked.",
@@ -171,6 +171,11 @@ export class RoomService extends Context.Service<
     ) => Effect.Effect<J3Agent, J3OperationError>;
     readonly removeBot: (threadId: string) => Effect.Effect<void, J3OperationError>;
     readonly deleteRoom: (channelId: string) => Effect.Effect<void, J3OperationError>;
+    readonly archiveRoom: (
+      channelId: string,
+      archived: boolean,
+      reason?: string,
+    ) => Effect.Effect<J3Channel, J3OperationError>;
     readonly openOrReuseAgentDm: (input: {
       readonly creatorAgentId: string;
       readonly targetAgentId: string;
@@ -557,7 +562,7 @@ export const layer = Layer.effect(
           sourceThreadId: homeShell.id,
           targetThreadId,
           sourcePoint: { type: "latest_stable" },
-          title: `#${room.title} · @${bot.name}`,
+          title: `${room.kind === "agent_dm" ? `⇄ ${room.title}` : `#${room.title}`} · @${bot.name}`,
           sideChat: true,
           createdBy: "agent",
           creationSource: "server",
@@ -656,6 +661,8 @@ export const layer = Layer.effect(
       }
       // Only advance last_seen_message_id after the run actually completes so failed/cancelled runs do not lose unread messages.
       yield* channels.advanceAgentCursor(room.id, botId, latest.messageId);
+      const freshRoom = yield* channels.getChannel(room.id).pipe(Effect.orElseSucceed(() => null));
+      if (freshRoom?.archivedAt) return;
       const { messages } = yield* threads
         .getProjectThreadRecords(target, ["messages"], { runIds: [run.id] })
         .pipe(Effect.mapError(toOpError("Could not read the bot's answer")));
@@ -785,7 +792,7 @@ export const layer = Layer.effect(
             channelId: room.id,
             messageId: result.message.id,
             agentId: input.senderId,
-            summary: `${senderLabel} pinged @${userHandle} in #${room.title}: ${excerpt}`,
+            summary: `${senderLabel} pinged @${userHandle} in ${room.kind === "agent_dm" ? `⇄ ${room.title}` : `#${room.title}`}: ${excerpt}`,
           });
         }
       }
@@ -1538,6 +1545,9 @@ export const layer = Layer.effect(
       );
       const roomCounts = yield* Effect.forEach(summaryChannels, (channel) =>
         Effect.gen(function* () {
+          if (channel.archivedAt) {
+            return { unreadCount: 0, mentionCount: 0 };
+          }
           const cursorRows = yield* sql<{ readonly last_seen_message_id: string | null }>`
             SELECT last_seen_message_id FROM j3_channel_members
             WHERE channel_id = ${channel.id} AND member_kind = 'user' AND member_id = 'user'
@@ -1735,6 +1745,42 @@ export const layer = Layer.effect(
     });
     yield* Effect.addFinalizer(() => Effect.sync(() => registerJ3CrossDmPingHandler(null)));
 
+    const archiveRoom: RoomService["Service"]["archiveRoom"] = Effect.fn("RoomService.archiveRoom")(
+      function* (channelId, archived, reason) {
+        const updated = yield* channels.setChannelArchived(channelId, archived);
+        if (!archived) return updated;
+        // Clear any pending inbox items for this room so archived rooms never leave stuck notifications.
+        yield* sql`
+        UPDATE j3_inbox_items
+        SET status = 'resolved'
+        WHERE channel_id = ${channelId} AND status != 'resolved'
+      `.pipe(Effect.ignore({ log: true }));
+        // Cancel any in-flight room worker turns (and their delegated subagents) so agents stop working on an archived chat.
+        const workerRows = yield* sql<{ readonly room_thread_id: string | null }>`
+        SELECT room_thread_id FROM j3_channel_members
+        WHERE channel_id = ${channelId} AND room_thread_id IS NOT NULL
+      `.pipe(Effect.orElseSucceed(() => []));
+        const stopReason =
+          reason ??
+          (updated.kind === "agent_dm" ? "The agent archived this DM." : "This room was archived.");
+        for (const row of workerRows) {
+          const roomThreadId = row.room_thread_id;
+          if (!roomThreadId) continue;
+          yield* threads
+            .dispatch({
+              type: "thread.stop",
+              commandId: CommandId.make(
+                `j3-archive-stop:${channelId}:${roomThreadId}:${NodeCrypto.randomUUID().slice(0, 8)}`,
+              ),
+              threadId: ThreadId.make(roomThreadId),
+              reason: stopReason,
+            })
+            .pipe(Effect.ignore({ log: true }));
+        }
+        return updated;
+      },
+    );
+
     return {
       snapshot,
       getDefaultAgentConfig,
@@ -1742,6 +1788,7 @@ export const layer = Layer.effect(
       makeBot,
       removeBot,
       deleteRoom,
+      archiveRoom,
       openOrReuseAgentDm,
       setThreadPolicy,
       post,

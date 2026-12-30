@@ -1543,7 +1543,7 @@ export const routesLayer = Layer.unwrap(
             const input = yield* Schema.decodeUnknownEffect(
               Schema.Struct({ archived: Schema.optionalKey(Schema.Boolean) }),
             )(raw);
-            const channel = yield* channels.setChannelArchived(channelId, input.archived ?? true);
+            const channel = yield* rooms.archiveRoom(channelId, input.archived ?? true);
             return jsonResponse({ channel });
           }),
         ),

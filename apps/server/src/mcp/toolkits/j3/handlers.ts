@@ -898,6 +898,7 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
     Effect.gen(function* () {
       const ownThreadId = yield* callerId;
       const channels = yield* ChannelOrchestratorService;
+      const rooms = yield* RoomService;
       const existing = yield* channels.getChannel(channelId);
       if (existing === null) {
         return yield* invalid(`Room not found: ${channelId}.`);
@@ -956,7 +957,13 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
           autoArchiveAfterHours: current.autoArchiveAfterHours ?? null,
         };
       }
-      const updated = yield* channels.setChannelArchived(current.id, nextArchived);
+      const updated = yield* rooms.archiveRoom(
+        current.id,
+        nextArchived,
+        current.kind === "agent_dm"
+          ? "The agent archived this DM."
+          : "The agent archived this room.",
+      );
       return {
         channelId: updated.id,
         title: updated.title,

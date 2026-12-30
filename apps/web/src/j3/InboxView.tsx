@@ -240,20 +240,33 @@ export function InboxView() {
   >();
   const activeRootIds = new Set<string>();
 
+  const resolveRootId = (thread: EnvironmentThreadShell): string => {
+    let cursor = thread;
+    const seen = new Set<string>([String(cursor.id)]);
+    while (true) {
+      const parentId =
+        cursor.forkedFrom?.type === "run"
+          ? String(cursor.forkedFrom.threadId)
+          : cursor.lineage.parentThreadId
+            ? String(cursor.lineage.parentThreadId)
+            : null;
+      if (!parentId || seen.has(parentId)) break;
+      const parent = threadById.get(parentId);
+      if (!parent) break;
+      seen.add(parentId);
+      cursor = parent;
+    }
+    return String(cursor.id);
+  };
+
   for (const entry of workingEntries) {
-    const parentId =
-      entry.thread.forkedFrom?.type === "run"
-        ? String(entry.thread.forkedFrom.threadId)
-        : entry.thread.lineage.parentThreadId
-          ? String(entry.thread.lineage.parentThreadId)
-          : null;
-    if (parentId && threadById.has(parentId)) {
-      activeRootIds.add(parentId);
-      const bucket = activeChildrenByRoot.get(parentId);
+    const entryId = String(entry.thread.id);
+    const rootId = resolveRootId(entry.thread);
+    activeRootIds.add(rootId);
+    if (rootId !== entryId) {
+      const bucket = activeChildrenByRoot.get(rootId);
       if (bucket) bucket.push(entry);
-      else activeChildrenByRoot.set(parentId, [entry]);
-    } else {
-      activeRootIds.add(String(entry.thread.id));
+      else activeChildrenByRoot.set(rootId, [entry]);
     }
   }
 
@@ -285,8 +298,10 @@ export function InboxView() {
     return hasUnseenCompletion({ ...thread, lastVisitedAt });
   });
 
-  // Rooms that explicitly mentioned the user.
-  const mentionedRooms = rooms.filter((room) => (room.mentionCount ?? 0) > 0);
+  // Active rooms that explicitly mentioned the user (archived rooms never resurface).
+  const mentionedRooms = rooms.filter(
+    (room) => !room.channel.archivedAt && (room.mentionCount ?? 0) > 0,
+  );
 
   const openThread = (thread: EnvironmentThreadShell) => {
     void navigate({
