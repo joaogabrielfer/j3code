@@ -171,8 +171,10 @@ export const useJ3Workspace = create<J3WorkspaceState>()((set, get) => ({
 
 /** Keeps the snapshot fresh while the window shows; faster while a room waits on a bot. */
 export function useJ3WorkspaceSync() {
-  const busy = useJ3Workspace((state) =>
-    state.workspace.rooms.some((room) => room.thinkingBotIds.length > 0),
+  const busy = useJ3Workspace(
+    (state) =>
+      state.workspace.rooms.some((room) => room.thinkingBotIds.length > 0) ||
+      (state.workspace.subagentRooms?.some((room) => room.thinkingBotIds.length > 0) ?? false),
   );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls the J3 workspace, which has no push channel, while the window is visible
   useEffect(() => {

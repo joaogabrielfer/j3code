@@ -51,11 +51,23 @@ const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManage
   listActiveShellIndex: () => Effect.succeed([]),
 } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
 
-const makeThreadManagementLayer = (shells: ReadonlyArray<OrchestrationV2ThreadShell>) => {
+const makeThreadManagementLayer = (
+  shells: ReadonlyArray<OrchestrationV2ThreadShell>,
+  messagesByThreadId: ReadonlyMap<
+    string,
+    ReadonlyArray<{
+      readonly role: "user" | "assistant";
+      readonly text: string;
+      readonly createdAt: string;
+    }>
+  > = new Map(),
+) => {
   const byId = new Map(shells.map((shell) => [String(shell.id), shell]));
   const updatedAt = DateTime.makeUnsafe("2026-12-30T00:00:00.000Z");
   return Layer.succeed(ThreadManagementService.ThreadManagementService, {
     getThreadShell: (threadId: ThreadId) => Effect.succeed(byId.get(String(threadId)) ?? null),
+    getProjectThreadRecords: (target: { readonly threadId: ThreadId }) =>
+      Effect.succeed({ messages: messagesByThreadId.get(String(target.threadId)) ?? [] }),
     listActiveShellIndex: () =>
       Effect.succeed(
         shells
@@ -566,6 +578,7 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
         ...baseShell,
         id: childId,
         title: "Child Subagent",
+        activeRunId: "run:active-subagent",
         lineage: {
           parentThreadId: parentId,
           relationshipToParent: "subagent",
@@ -574,7 +587,28 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
       } as unknown as OrchestrationV2ThreadShell;
       const layer = RoomService.layer.pipe(
         Layer.provideMerge(orchLayer),
-        Layer.provideMerge(makeThreadManagementLayer([parentShell, childShell])),
+        Layer.provideMerge(
+          makeThreadManagementLayer(
+            [parentShell, childShell],
+            new Map([
+              [
+                String(childId),
+                [
+                  {
+                    role: "user",
+                    text: "Inspect the docs and summarize findings.",
+                    createdAt: "2026-12-29T16:00:00.000Z",
+                  },
+                  {
+                    role: "assistant",
+                    text: "Here are the findings from the docs.",
+                    createdAt: "2026-12-29T16:01:00.000Z",
+                  },
+                ],
+              ],
+            ]),
+          ),
+        ),
       );
 
       yield* Effect.gen(function* () {
@@ -591,12 +625,22 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
         expect(backfilled?.channel.kind).toBe("subagent");
         expect(backfilled?.channel.userJoined).toBe(false);
         expect(backfilled?.channel.pingByDefault).toBe(false);
+        expect(backfilled?.botIds).toContain(parentId);
         expect(backfilled?.botIds).toContain(childId);
+        expect(backfilled?.thinkingBotIds).toContain(childId);
 
         const members = yield* channels.listMembers(backfilled!.channel.id);
         expect(
           members.some((member) => member.memberKind === "agent" && member.memberId === childId),
         ).toBe(true);
+
+        const portedMessages = yield* channels.listMessages(backfilled!.channel.id, "user");
+        expect(portedMessages).toHaveLength(2);
+        expect(portedMessages[0]?.senderId).toBe(parentId);
+        expect(portedMessages[0]?.body).toContain("@Child Subagent");
+        expect(portedMessages[0]?.body).toContain("Inspect the docs");
+        expect(portedMessages[1]?.senderId).toBe(childId);
+        expect(portedMessages[1]?.body).toBe("Here are the findings from the docs.");
 
         const secondSnapshot = yield* rooms.snapshot();
         const sameParentRooms = secondSnapshot.subagentRooms?.filter(
@@ -606,6 +650,11 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
         expect(sameParentRooms?.[0]?.channel.id).toBe(backfilled?.channel.id);
         const secondMembers = yield* channels.listMembers(backfilled!.channel.id);
         expect(secondMembers.filter((member) => member.memberId === childId)).toHaveLength(1);
+        const afterSecondSnapshotMessages = yield* channels.listMessages(
+          backfilled!.channel.id,
+          "user",
+        );
+        expect(afterSecondSnapshotMessages).toHaveLength(2);
       }).pipe(Effect.provide(layer));
     }),
   );

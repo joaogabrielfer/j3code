@@ -144,6 +144,7 @@ export const botContextText = (
       : `You are a new persistent bot without a name. This thread is your home and stays open across tasks. Work out your role from what the user says, then pick a short kebab-case name for it and set it as this thread's title (t3_thread_update, threadId ${bot.id}). Do not ask the user for a name or instructions.`,
     `A message that opens with [room] comes from a group room. Your final answer is posted there as is, so write only what the room should read. Mention @another-bot to wake it. Answer exactly ${NO_REPLY} when you have nothing to add.`,
     `The user's handle is @${userHandle}. In group rooms, only ping @${userHandle} when you genuinely need the user's input, approval, or review; normal bot-to-bot talk should stay ambient so it only lights up subtly without notifying.`,
+    `Your subagents share a normal group room named #subagents under your thread. It stays quiet to the user unless they join or someone explicitly pings @${userHandle}. Coordinate subagents there (assign work, @ping one or several, or @!whisper to keep focus), and let peer subagents talk directly to each other there via channel_post/channel_read.`,
     "In DMs, replies notify the user by default unless muted; use dm_send_silent for minor mid-turn progress updates and dm_check_buffer to inspect any buffered notes the user left while you worked.",
     "Your memory outlives this conversation: load it with memo_wake when a task starts, and keep lasting facts, decisions and preferences with memo_note.",
     permissionsText(permissions, policy),
@@ -1101,6 +1102,10 @@ export const layer = Layer.effect(
         roomsByParent.set(room.parentChannelId, room);
       }
       const memberCache = new Map<string, Set<string>>();
+      const childrenByRoomId = new Map<
+        string,
+        Array<{ readonly childId: string; readonly parentThreadId: string }>
+      >();
       for (const child of subagentEntries) {
         const parentChannelId = `thread_${child.parentThreadId}`;
         let room = roomsByParent.get(parentChannelId);
@@ -1124,6 +1129,14 @@ export const layer = Layer.effect(
           );
           memberCache.set(room.id, members);
         }
+        if (!members.has(child.parentThreadId)) {
+          yield* channels.addMember({
+            channelId: room.id,
+            memberKind: "agent",
+            memberId: child.parentThreadId,
+          });
+          members.add(child.parentThreadId);
+        }
         if (!members.has(child.childId)) {
           yield* channels.addMember({
             channelId: room.id,
@@ -1132,6 +1145,136 @@ export const layer = Layer.effect(
           });
           members.add(child.childId);
         }
+        const bucket = childrenByRoomId.get(room.id);
+        if (bucket) bucket.push(child);
+        else childrenByRoomId.set(room.id, [child]);
+        setJ3ThreadContextPart(
+          child.childId,
+          "subagents_room",
+          [
+            "<subagents_room>",
+            `You are a member of the #subagents group room (channelId: ${room.id}) under parent agent ${child.parentThreadId}.`,
+            "This is a normal shared chat room for this parent's subagents. It stays quiet to the user unless they join or someone explicitly pings them.",
+            "Use channel_read / channel_post to coordinate with the parent and peer subagents: prefer @!whisper when speaking to a single peer to keep focus, @ping when waking peers, and avoid noisy status chatter.",
+            "</subagents_room>",
+          ].join("\n"),
+        );
+        setJ3ThreadContextPart(
+          child.parentThreadId,
+          "subagents_room",
+          `<subagents_room>\nYour #subagents group room is ${room.id}. Coordinate your subagents there (normal group chat: @ping to wake, @!whisper for private guidance; quiet to the user unless joined or pinged).\n</subagents_room>`,
+        );
+      }
+
+      // One-time port of legacy parent<->subagent DMs into empty backfilled #subagents rooms
+      // created before subagents posted directly to the room.
+      const portedRows = yield* sql<{ readonly key: string }>`
+        SELECT key FROM j3_settings WHERE key LIKE 'subagent_dm_ported:%'
+      `.pipe(Effect.orElseSucceed(() => []));
+      const portedKeys = new Set(portedRows.map((row) => row.key));
+      const RECOVERY_BOILERPLATE = /^Continue where you left off\.\s+Your last turn was cut short/i;
+      const getThreadRecords =
+        typeof threads.getProjectThreadRecords === "function"
+          ? threads.getProjectThreadRecords
+          : null;
+
+      for (const [roomId, roomChildren] of childrenByRoomId) {
+        const settingKey = `subagent_dm_ported:${roomId}`;
+        if (portedKeys.has(settingKey)) continue;
+        const countRows = yield* sql<{ readonly cnt: number }>`
+          SELECT COUNT(*) AS cnt FROM j3_messages WHERE channel_id = ${roomId}
+        `.pipe(Effect.orElseSucceed(() => [{ cnt: 1 }]));
+        const existingCount = Number(countRows[0]?.cnt ?? 0);
+        if (existingCount > 0 || getThreadRecords === null) {
+          yield* sql`
+            INSERT INTO j3_settings (key, value, updated_at)
+            VALUES (${settingKey}, '1', ${new Date().toISOString()})
+            ON CONFLICT(key) DO NOTHING
+          `.pipe(Effect.ignore({ log: true }));
+          continue;
+        }
+
+        const ported: Array<{
+          readonly senderId: string;
+          readonly body: string;
+          readonly createdAt: string;
+        }> = [];
+        for (const child of roomChildren) {
+          const childShell = yield* readCachedShell(child.childId);
+          if (childShell === null) continue;
+          const childLabel =
+            childShell.title.trim() &&
+            childShell.title.trim() !== "New thread" &&
+            childShell.title.trim() !== "New chat"
+              ? childShell.title.trim()
+              : child.childId.slice(0, 12);
+          const records = yield* getThreadRecords(
+            { projectId: childShell.projectId, threadId: childShell.id },
+            ["messages"],
+          ).pipe(Effect.orElseSucceed(() => ({ messages: [] })));
+          for (const msg of records.messages) {
+            const text = msg.text.trim();
+            if (!text || RECOVERY_BOILERPLATE.test(text)) continue;
+            const createdAt =
+              typeof msg.createdAt === "string" ? msg.createdAt : DateTime.formatIso(msg.createdAt);
+            if (msg.role === "user") {
+              ported.push({
+                senderId: child.parentThreadId,
+                body: `@${childLabel}\n${text}`,
+                createdAt,
+              });
+            } else if (msg.role === "assistant") {
+              ported.push({
+                senderId: child.childId,
+                body: text,
+                createdAt,
+              });
+            }
+          }
+        }
+
+        ported.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        let lastMessageId: string | null = null;
+        if (ported.length > 0) {
+          yield* sql
+            .withTransaction(
+              Effect.gen(function* () {
+                let seq = 0;
+                for (const entry of ported) {
+                  seq += 1;
+                  const messageId = `msg_${NodeCrypto.randomUUID().slice(0, 12)}`;
+                  lastMessageId = messageId;
+                  yield* sql`
+                  INSERT INTO j3_messages (
+                    id, seq, channel_id, sender_kind, sender_id, body,
+                    delivery_mode, target_agent_ids_json, visible_to_json,
+                    broadcasted_at, hop_count, collapsed_into_ref, created_at
+                  )
+                  VALUES (
+                    ${messageId}, ${seq}, ${roomId}, 'agent', ${entry.senderId}, ${entry.body},
+                    'ambient', '[]', NULL, NULL, 0, NULL, ${entry.createdAt}
+                  )
+                `;
+                }
+                if (lastMessageId !== null) {
+                  yield* sql`
+                  INSERT INTO j3_channel_members (
+                    channel_id, member_kind, member_id, last_seen_message_id
+                  )
+                  VALUES (${roomId}, 'user', 'user', ${lastMessageId})
+                  ON CONFLICT(channel_id, member_kind, member_id)
+                  DO UPDATE SET last_seen_message_id = excluded.last_seen_message_id
+                `;
+                }
+              }),
+            )
+            .pipe(Effect.ignore({ log: true }));
+        }
+        yield* sql`
+          INSERT INTO j3_settings (key, value, updated_at)
+          VALUES (${settingKey}, '1', ${new Date().toISOString()})
+          ON CONFLICT(key) DO NOTHING
+        `.pipe(Effect.ignore({ log: true }));
       }
     });
 
@@ -1211,27 +1354,46 @@ export const layer = Layer.effect(
           ),
         ),
       ];
+      const memberStates = yield* Effect.forEach(memberBotIds, (botId) =>
+        readShell(botId).pipe(
+          Effect.map((shell) => ({
+            botId,
+            inactive: shell === null || shell.archivedAt !== null || shell.deletedAt !== null,
+            working: shell !== null && shell.activeRunId !== null,
+          })),
+        ),
+      );
       const inactiveBotIds = new Set(
-        (yield* Effect.forEach(memberBotIds, (botId) =>
-          readShell(botId).pipe(
-            Effect.map((shell) => ({
-              botId,
-              inactive: shell === null || shell.archivedAt !== null || shell.deletedAt !== null,
-            })),
-          ),
-        ))
-          .filter((entry) => entry.inactive)
+        memberStates.filter((entry) => entry.inactive).map((entry) => entry.botId),
+      );
+      const workingBotIds = new Set(
+        memberStates
+          .filter((entry) => !entry.inactive && entry.working)
           .map((entry) => entry.botId),
       );
-      const summaries = summaryChannels.map((channel, index) => ({
-        channel,
-        botIds: (members[index] ?? [])
+      const summaries = summaryChannels.map((channel, index) => {
+        const botIds = (members[index] ?? [])
           .filter((member) => member.memberKind === "agent" && !inactiveBotIds.has(member.memberId))
-          .map((member) => member.memberId),
-        thinkingBotIds: [...(thinking.get(channel.id) ?? [])],
-        unreadCount: roomCounts[index]?.unreadCount ?? 0,
-        mentionCount: roomCounts[index]?.mentionCount ?? 0,
-      }));
+          .map((member) => member.memberId);
+        const thinkingSet = new Set(thinking.get(channel.id) ?? []);
+        if (channel.kind === "subagent") {
+          const parentThreadId = channel.parentChannelId?.startsWith("thread_")
+            ? channel.parentChannelId.slice("thread_".length)
+            : null;
+          for (const botId of botIds) {
+            if (botId !== parentThreadId && workingBotIds.has(botId)) {
+              thinkingSet.add(botId);
+            }
+          }
+        }
+        return {
+          channel,
+          botIds,
+          thinkingBotIds: [...thinkingSet],
+          unreadCount: roomCounts[index]?.unreadCount ?? 0,
+          mentionCount: roomCounts[index]?.mentionCount ?? 0,
+        };
+      });
       return {
         bots,
         rooms: summaries.filter((summary) => summary.channel.kind === "group"),

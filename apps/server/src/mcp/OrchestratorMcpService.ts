@@ -88,7 +88,11 @@ import {
 } from "../sourceControl/threadPullRequests.ts";
 import { ChannelOrchestratorService } from "../j3/ChannelOrchestratorService.ts";
 import { hasExplicitJ3ThreadPolicy, isJ3ThreadPolicyCacheSynced } from "../j3/RoomService.ts";
-import { getJ3DefaultPolicy, getJ3EffectivePolicy } from "../j3/threadContext.ts";
+import {
+  getJ3DefaultPolicy,
+  getJ3EffectivePolicy,
+  setJ3ThreadContextPart,
+} from "../j3/threadContext.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1727,6 +1731,7 @@ const make = Effect.gen(function* () {
       readonly childThreadId: ThreadId;
       readonly title: string;
       readonly role: string | undefined;
+      readonly task?: string;
     }) {
       j3SubagentRecords.set(input.childThreadId, {
         parentThreadId: input.parentThreadId,
@@ -1761,9 +1766,25 @@ const make = Effect.gen(function* () {
         memberKind: "agent",
         memberId: String(input.childThreadId),
       });
+      const subagentRoomGuidance = [
+        "<subagents_room>",
+        `You are a member of the #subagents group room (channelId: ${channel.id}) under parent agent ${input.parentThreadId}.`,
+        "This is a normal shared chat room for this parent's subagents. It stays quiet to the user unless they join or someone explicitly pings them.",
+        "Use channel_read / channel_post to coordinate with the parent and peer subagents: prefer @!whisper when speaking to a single peer to keep focus, @ping when waking peers, and avoid noisy status chatter.",
+        "</subagents_room>",
+      ].join("\n");
+      setJ3ThreadContextPart(String(input.childThreadId), "subagents_room", subagentRoomGuidance);
+      setJ3ThreadContextPart(
+        String(input.parentThreadId),
+        "subagents_room",
+        `<subagents_room>\nYour #subagents group room is ${channel.id}. Coordinate your subagents there (normal group chat: @ping to wake, @!whisper for private guidance; quiet to the user unless joined or pinged).\n</subagents_room>`,
+      );
+      const taskBody = input.task?.trim() ?? "";
+      const preview =
+        taskBody.length > 600 ? `${taskBody.slice(0, 597)}...` : taskBody || input.title;
       yield* channels.postMessage({
         channelId: channel.id,
-        body: `[${input.role ?? "subagent"}] ${input.title} -> started`,
+        body: `@${input.title}\n${preview}`,
         senderKind: "agent",
         senderId: String(input.parentThreadId),
         deliveryMode: "ambient",
@@ -1806,14 +1827,16 @@ const make = Effect.gen(function* () {
       if (channel === undefined) return;
       yield* channels.postMessage({
         channelId: channel.id,
-        body: j3SubagentCompletionBody({
-          role,
-          title,
-          status: input.status,
-          summary: input.summary,
-        }),
+        body:
+          input.summary?.trim() ||
+          j3SubagentCompletionBody({
+            role,
+            title,
+            status: input.status,
+            summary: input.summary,
+          }),
         senderKind: "agent",
-        senderId: String(parentThreadId),
+        senderId: String(input.childThreadId),
         deliveryMode: "ambient",
       });
     },
@@ -3823,6 +3846,7 @@ const make = Effect.gen(function* () {
               childThreadId,
               title: title ?? firstLineTitle(input.task) ?? "task",
               role: input.role,
+              task: input.task,
             }).pipe(Effect.ignore({ log: true }));
           }
           return yield* input.mode === "wait"
