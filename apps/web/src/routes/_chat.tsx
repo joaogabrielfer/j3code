@@ -42,7 +42,7 @@ function ChatRouteLayout() {
   const settingsPane = modalOpen && settingsOpen ? <Outlet /> : null;
   const roomPane =
     roomTarget === null ? null : (
-      <div className="absolute inset-0 z-50 flex min-h-0 flex-col bg-background">
+      <div className="absolute inset-0 z-40 flex min-h-0 flex-col bg-background">
         <Outlet />
       </div>
     );

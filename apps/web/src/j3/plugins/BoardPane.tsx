@@ -230,8 +230,9 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
         </div>
       ) : (
         <InfiniteCanvas
+          className="touch-none"
           contentBounds={contentBounds}
-          controlsClassName="bottom-16 right-4"
+          controlsClassName="bottom-[calc(max(0.75rem,env(safe-area-inset-bottom))+3.75rem)] right-3 sm:bottom-16 sm:right-4"
           onKeyDown={(event) => {
             if (event.key === "Escape") setConnectFrom(null);
           }}
@@ -496,7 +497,7 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
         </InfiniteCanvas>
       )}
       <form
-        className="absolute inset-x-4 bottom-4 flex items-center gap-1.5 rounded-xl border border-border bg-popover p-1.5 shadow-float"
+        className="absolute inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center gap-1.5 rounded-xl border border-border bg-popover p-1.5 shadow-float sm:inset-x-4 sm:bottom-4"
         onSubmit={(event) => {
           event.preventDefault();
           add();
@@ -535,12 +536,12 @@ export function BoardPane(props: J3PaneProps & { readonly boardId: string }) {
             </InputGroup>
           </>
         ) : (
-          <span className="flex h-7 flex-1 items-center px-2 text-sm text-muted-foreground">
-            Click the card to connect to
+          <span className="flex h-7 min-w-0 flex-1 items-center gap-1 px-2 text-sm text-muted-foreground">
+            <span className="min-w-0 truncate">Click the card to connect to</span>
             <Button
               size="xs"
               variant="ghost"
-              className="ms-auto"
+              className="ms-auto shrink-0"
               onClick={() => setConnectFrom(null)}
             >
               Cancel

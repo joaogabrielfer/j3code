@@ -82,7 +82,7 @@ export function RoomConfigCard(props: {
     <aside
       data-thread-details-panel="inline"
       data-j3-panel-state={props.closing ? "closing" : "open"}
-      className="absolute top-12 right-3 z-20 w-72 max-h-[calc(100%-4rem)]"
+      className="absolute top-12 right-2 left-2 z-20 w-auto max-h-[calc(100%-4rem)] sm:left-auto sm:right-3 sm:w-72"
     >
       <div
         data-thread-details-card

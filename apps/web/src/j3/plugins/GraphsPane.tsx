@@ -1012,7 +1012,7 @@ export function GraphsPane(props: J3PaneProps) {
       </span>
 
       <PaneHeader>
-        <div className="flex items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]">
           {agentId !== null ? (
             <div
               role="radiogroup"
@@ -1103,7 +1103,7 @@ export function GraphsPane(props: J3PaneProps) {
           </div>
         </div>
 
-        <div className="ms-auto flex items-center gap-1">
+        <div className="ms-auto flex shrink-0 items-center gap-1">
           {inspectedGraph ? (
             <Menu>
               <MenuTrigger
@@ -1168,8 +1168,8 @@ export function GraphsPane(props: J3PaneProps) {
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           {/* Top toolbar: routine selector strip + active controls */}
-          <div className="flex shrink-0 items-center gap-1.5 border-b border-border/60 px-3 py-1.5">
-            <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-border/60 px-3 py-1.5 sm:flex-nowrap">
+            <div className="flex min-w-28 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none]">
               {graphs.map((graph) => {
                 const selected = viewMode === "single" && graph.id === activeGraph?.id;
                 return (
@@ -1252,14 +1252,15 @@ export function GraphsPane(props: J3PaneProps) {
 
           {/* Endless 2D Infinite Canvas */}
           <InfiniteCanvas
+            className="touch-none"
             contentBounds={contentBounds}
             onKeyDown={(event) => {
               if (event.key === "Escape") setConnectingFrom(null);
             }}
             overlay={
               connectingFrom ? (
-                <div className="absolute top-2.5 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card/95 px-3 py-1 text-2xs shadow-md backdrop-blur-xs">
-                  <span>
+                <div className="absolute top-2.5 left-1/2 z-30 flex max-w-[calc(100%-1.5rem)] -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card/95 px-3 py-1 text-2xs shadow-md backdrop-blur-xs">
+                  <span className="min-w-0 truncate">
                     Wiring{" "}
                     <strong className="font-mono text-foreground">{connectingFrom.port}</strong> (
                     {connectingFrom.portType}): click an input pin
@@ -1267,7 +1268,7 @@ export function GraphsPane(props: J3PaneProps) {
                   <button
                     type="button"
                     onClick={() => setConnectingFrom(null)}
-                    className="cursor-pointer text-muted-foreground hover:text-foreground"
+                    className="shrink-0 cursor-pointer text-muted-foreground hover:text-foreground"
                   >
                     Cancel
                   </button>
@@ -1622,14 +1623,14 @@ export function GraphsPane(props: J3PaneProps) {
             onPointerMove={moveSplitterDrag}
             onPointerUp={endSplitterDrag}
             onDoubleClick={() => setDrawerHeight(DEFAULT_DRAWER_HEIGHT)}
-            className="group relative flex h-2 shrink-0 cursor-row-resize items-center justify-center border-t border-border/70 bg-card/60 transition-colors hover:bg-accent/50"
+            className="group relative flex h-2 shrink-0 touch-none cursor-row-resize items-center justify-center border-t border-border/70 bg-card/60 transition-colors hover:bg-accent/50 pointer-coarse:h-3"
           >
             <span className="h-0.5 w-8 rounded-full bg-border group-hover:bg-muted-foreground/60" />
           </div>
 
           {/* Resizable Bottom Drawer: Node Inspector | Run History */}
           <div
-            className="flex shrink-0 flex-col overflow-hidden bg-card/45"
+            className="flex max-h-[45%] shrink-0 flex-col overflow-hidden bg-card/45 sm:max-h-[60%]"
             style={{ height: drawerHeight }}
           >
             <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3.5 py-1.5">
@@ -1675,7 +1676,7 @@ export function GraphsPane(props: J3PaneProps) {
 
               {drawerTab === "inspector" && selectedCanvasNode ? (
                 <>
-                  <span className="rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+                  <span className="hidden rounded bg-foreground/[0.06] px-1.5 py-0.5 font-mono text-2xs text-muted-foreground sm:inline">
                     {NODE_KIND_META[selectedCanvasNode.node.kind].label}
                   </span>
                   <span className="min-w-0 truncate text-xs font-medium text-foreground">
@@ -1876,7 +1877,7 @@ export function GraphsPane(props: J3PaneProps) {
 
                   {/* Per-kind detailed multi-line config editors */}
                   {selectedCanvasNode.node.kind === "trigger" ? (
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
                         <span>Cron (5-field)</span>
                         <Input
@@ -2012,7 +2013,7 @@ export function GraphsPane(props: J3PaneProps) {
 
                   {selectedCanvasNode.node.kind === "browser" ? (
                     <div className="flex flex-col gap-2">
-                      <div className="grid grid-cols-2 gap-2">
+                      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
                           <span>URL</span>
                           <Input
@@ -2189,7 +2190,7 @@ export function GraphsPane(props: J3PaneProps) {
                   ) : null}
 
                   {selectedCanvasNode.node.kind === "artifact_publish" ? (
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                       <label className="flex flex-col gap-1 text-2xs text-muted-foreground">
                         <span>Artifact slug</span>
                         <Input
@@ -2267,6 +2268,7 @@ export function GraphsPane(props: J3PaneProps) {
                   Select a node on the canvas to inspect or edit it.
                 </p>
               )}
+              <div aria-hidden className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0" />
             </div>
           </div>
         </div>

@@ -21,6 +21,8 @@ import { SidebarInset } from "../../components/ui/sidebar";
 import { Toggle } from "../../components/ui/toggle";
 import { WorkspacePageHeader } from "../../components/WorkspacePageHeader";
 import { isElectron } from "../../env";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { useRightPanelSheetLayout } from "../../hooks/useRightPanelSheetLayout";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
@@ -94,6 +96,9 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, panelRef),
   );
+  const isMobile = useMediaQuery("max-md");
+  const prefersSheet = useRightPanelSheetLayout();
+  const shouldUseSheet = isMobile || (prefersSheet && panel.maximized !== true);
   // Mirror ChatView's responsive details-menu hiding when the right panel squeezes the chat column.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks chat column width via shared observeResize to match ChatView's narrow-column menu collapse
   useEffect(() => {
@@ -124,6 +129,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
     channel.id,
     panelAnimationDurationMs,
   );
+  const rightPanelControlsInPanel = shouldUseSheet && rightPanelPresence.present && panel.isOpen;
   const thinking = room.thinkingBotIds;
   const messages = useJ3Query(
     `messages:${channel.id}`,
@@ -221,12 +227,15 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
           ref={setChatColumnElement}
           className={cn(
             "relative flex min-h-0 min-w-0 flex-col bg-background",
-            panel.isOpen && panel.maximized ? "w-0 flex-none overflow-hidden" : "flex-1",
+            panel.isOpen && !shouldUseSheet && panel.maximized
+              ? "w-0 flex-none overflow-hidden"
+              : "flex-1",
           )}
         >
           <WorkspacePageHeader
             electron={isElectron}
-            reserveNativeControls={isElectron && !panel.isOpen}
+            reserveNativeControls={isElectron && !(panel.isOpen && !shouldUseSheet)}
+            className={showConfigButton ? "max-md:pr-20" : "max-md:pr-12"}
           >
             {isElectron ? (
               <span
@@ -287,13 +296,14 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               onShare={handleShareWhisper}
             />
             {channel.kind === "subagent" && !channel.userJoined ? (
-              <div className="chat-composer-lane shrink-0 pb-4 sm:pb-5">
-                <div className="mx-auto flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-3 rounded-2xl border border-border/70 bg-card/70 px-4 py-3 text-sm">
+              <div className="chat-composer-lane shrink-0">
+                <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-start justify-between gap-3 rounded-2xl border border-border/70 bg-card/70 px-4 py-3 text-sm sm:flex-row sm:items-center">
                   <span className="text-muted-foreground">
                     Watching this subagent room quietly. Join to send messages or ping members.
                   </span>
                   <Button
                     size="sm"
+                    className="shrink-0"
                     onClick={() =>
                       void runJ3("Could not join room", () => j3Api.joinChannelAsUser(channel.id))
                     }
@@ -301,14 +311,21 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
                     Join room
                   </Button>
                 </div>
+                <div
+                  aria-hidden
+                  className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                />
               </div>
             ) : (
-              <RoomComposer
-                key={channel.id}
-                environmentId={panelRef.environmentId}
-                room={room}
-                onSent={messages.reload}
-              />
+              <div className="flex shrink-0 flex-col">
+                <RoomComposer
+                  key={channel.id}
+                  environmentId={panelRef.environmentId}
+                  room={room}
+                  onSent={messages.reload}
+                />
+                <div aria-hidden className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0" />
+              </div>
             )}
           </div>
         </div>
@@ -319,22 +336,26 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
             panelRef={panelRef}
             layoutElement={layoutElement}
             open={panel.isOpen}
+            sheet={shouldUseSheet}
+            sheetAnimationDurationMs={panelAnimationsActive ? panelAnimationDurationMs : 0}
             panelToggleControls={panelToggleControls}
           />
         ) : null}
       </div>
-      <WorkspaceTitlebarControls
-        showMaximizeControl
-        rightPanelOpen={panel.isOpen}
-        animationsActive={panelAnimationsActive}
-        maximized={panel.maximized ?? false}
-        onToggleMaximized={() =>
-          useRightPanelStore.getState().setMaximized(panelRef, !(panel.maximized ?? false))
-        }
-        maximizeShortcutLabel={null}
-      >
-        {panelToggleControls}
-      </WorkspaceTitlebarControls>
+      {rightPanelControlsInPanel ? null : (
+        <WorkspaceTitlebarControls
+          showMaximizeControl={!shouldUseSheet}
+          rightPanelOpen={panel.isOpen}
+          animationsActive={panelAnimationsActive}
+          maximized={panel.maximized ?? false}
+          onToggleMaximized={() =>
+            useRightPanelStore.getState().setMaximized(panelRef, !(panel.maximized ?? false))
+          }
+          maximizeShortcutLabel={null}
+        >
+          {panelToggleControls}
+        </WorkspaceTitlebarControls>
+      )}
     </SidebarInset>
   );
 }
@@ -516,9 +537,19 @@ function RoomPanel(props: {
   readonly panelRef: ScopedThreadRef;
   readonly layoutElement: HTMLElement | null;
   readonly open: boolean;
+  readonly sheet: boolean;
+  readonly sheetAnimationDurationMs: number;
   readonly panelToggleControls: React.ReactNode;
 }) {
-  const { panelRef, channelId, projectId, open, panelToggleControls } = props;
+  const {
+    panelRef,
+    channelId,
+    projectId,
+    open,
+    sheet,
+    sheetAnimationDurationMs,
+    panelToggleControls,
+  } = props;
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, panelRef),
@@ -527,24 +558,26 @@ function RoomPanel(props: {
     selectActiveRightPanelSurface(state.byThreadKey, panelRef),
   );
   const store = useRightPanelStore.getState;
-  const maximized = panel.maximized ?? false;
+  const maximized = !sheet && (panel.maximized ?? false);
   return (
     <ChatRightPanel
-      sheet={false}
+      sheet={sheet}
       open={open}
       maximized={maximized}
       workspaceLayoutElement={props.layoutElement}
       widthStorageKey="t3code:room-panel-width"
-      sheetAnimationDurationMs={0}
+      sheetAnimationDurationMs={sheetAnimationDurationMs}
       onCloseSheet={() => store().close(panelRef)}
       layoutControls={
         open ? (
           <div className="mr-px flex items-center gap-1">
-            <RightPanelMaximizeControl
-              maximized={maximized}
-              onToggle={() => store().setMaximized(panelRef, !maximized)}
-              shortcutLabel={null}
-            />
+            {sheet ? null : (
+              <RightPanelMaximizeControl
+                maximized={maximized}
+                onToggle={() => store().setMaximized(panelRef, !maximized)}
+                shortcutLabel={null}
+              />
+            )}
             {panelToggleControls}
           </div>
         ) : null

@@ -381,26 +381,33 @@ export function InboxView() {
   return (
     <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
       <div className="flex min-h-0 flex-1 flex-col bg-background">
-        <WorkspacePageHeader electron={isElectron} reserveNativeControls={isElectron}>
+        <WorkspacePageHeader
+          electron={isElectron}
+          reserveNativeControls={isElectron}
+          className="gap-2 sm:gap-3"
+        >
           <InboxIcon className="size-4 shrink-0 text-muted-foreground" />
           <h1 className="min-w-0 truncate text-sm font-medium">Inbox</h1>
           {totalActionable > 0 ? (
-            <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-semibold text-primary-foreground tabular-nums">
+            <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary px-1.5 text-2xs font-semibold text-primary-foreground tabular-nums">
               {totalActionable}
             </span>
           ) : null}
           {totalWorkingCount > 0 ? (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-info/15 px-2 py-0.5 text-2xs font-medium text-info-foreground tabular-nums">
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-info/15 px-2 py-0.5 text-2xs font-medium text-info-foreground tabular-nums">
               <span aria-hidden className="size-1.5 rounded-full bg-info-foreground" />
-              {totalWorkingCount} working
+              <span>
+                {totalWorkingCount}
+                <span className="hidden sm:inline"> working</span>
+              </span>
             </span>
           ) : null}
 
           {/* Right header controls: clear pings + collapsible Activity side drawer */}
-          <div className="ms-auto flex items-center gap-1.5 [-webkit-app-region:no-drag]">
+          <div className="ms-auto flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
             {regularInbox.length > 1 ? (
               <Button size="xs" variant="ghost-muted" onClick={resolveAll}>
-                Clear pings
+                Clear<span className="hidden sm:inline"> pings</span>
               </Button>
             ) : null}
             <Button
@@ -426,11 +433,11 @@ export function InboxView() {
         </WorkspacePageHeader>
 
         {/* Multi-pane body: Action Queue | Live Fleet Graph | Collapsible Activity Drawer */}
-        <div className="flex min-h-0 flex-1 overflow-hidden">
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
           {/* Primary split workspace */}
-          <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border overflow-hidden lg:grid-cols-[minmax(0,1.35fr)_minmax(290px,0.9fr)] lg:divide-x lg:divide-y-0 lg:divide-border">
+          <div className="grid min-h-0 flex-1 grid-cols-1 content-start divide-y divide-border overflow-y-auto lg:grid-cols-[minmax(0,1.35fr)_minmax(290px,0.9fr)] lg:content-normal lg:overflow-hidden lg:divide-x lg:divide-y-0 lg:divide-border">
             {/* Pane 1: Action Queue (Needs You) */}
-            <div className="scrollbar-gutter-both min-h-0 overflow-y-auto bg-background px-5 py-5">
+            <div className="scrollbar-gutter-both min-h-0 bg-background px-4 py-4 sm:px-5 sm:py-5 lg:overflow-y-auto">
               <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">
                 {totalActionable === 0 ? (
                   <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-card/50 py-16 text-center">
@@ -772,7 +779,7 @@ export function InboxView() {
             </div>
 
             {/* Pane 2: Live Fleet Graph (Working Agents & Subagents) */}
-            <aside className="scrollbar-gutter-both flex min-h-0 flex-col gap-4 overflow-y-auto bg-muted/70 px-5 py-5 dark:bg-card">
+            <aside className="scrollbar-gutter-both flex min-h-0 flex-col gap-4 bg-muted/70 px-4 py-4 sm:px-5 sm:py-5 lg:overflow-y-auto dark:bg-card">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="flex items-center gap-1.5 text-2xs font-medium tracking-wide text-muted-foreground uppercase">
                   <RobotIcon className="size-3.5" />
@@ -902,6 +909,10 @@ export function InboxView() {
                   ))}
                 </div>
               )}
+              <div
+                aria-hidden
+                className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0 sm:hidden"
+              />
             </aside>
           </div>
 
@@ -911,7 +922,9 @@ export function InboxView() {
             aria-label="Workspace activity log"
             className={cn(
               "flex shrink-0 flex-col overflow-hidden border-l border-border bg-card shadow-lg transition-[width,opacity] duration-200 ease-out motion-reduce:transition-none",
-              activityOpen ? "w-80 opacity-100 xl:w-96" : "w-0 border-l-0 opacity-0 shadow-none",
+              activityOpen
+                ? "w-full opacity-100 max-sm:absolute max-sm:inset-0 max-sm:z-20 max-sm:border-l-0 sm:w-80 xl:w-96"
+                : "w-0 border-l-0 opacity-0 shadow-none max-sm:pointer-events-none",
             )}
           >
             {activityOpen ? (
@@ -954,6 +967,10 @@ export function InboxView() {
                       ))}
                     </ul>
                   )}
+                  <div
+                    aria-hidden
+                    className="h-[calc(env(safe-area-inset-bottom)+0px)] shrink-0 sm:hidden"
+                  />
                 </div>
               </>
             ) : null}
