@@ -31,7 +31,7 @@ import * as Schema from "effect/Schema";
 import { announceSidebarVisibility } from "~/lib/accessibilityAnnouncements";
 
 const SIDEBAR_WIDTH = "16rem";
-const SIDEBAR_WIDTH_MOBILE = "calc(100vw - var(--spacing) * 3)";
+const SIDEBAR_WIDTH_MOBILE = "min(88vw, 22rem)";
 const SIDEBAR_WIDTH_ICON = "3rem";
 const SIDEBAR_RESIZE_DEFAULT_MIN_WIDTH = 16 * 16;
 const SIDEBAR_COLLAPSE_DRAG_RATIO = 0.75;
@@ -356,7 +356,10 @@ function Sidebar({
             keepMounted
             {...(panelAnimationsActive ? {} : { transitionDurationMs: 0 })}
             className={cn(
-              "w-(--sidebar-width) max-w-none bg-sidebar surface-grain p-0 text-sidebar-foreground",
+              "w-(--sidebar-width) max-w-none overflow-hidden border-black/8 bg-sidebar p-0 text-sidebar-foreground shadow-[0_18px_50px_rgb(0_0_0/18%)] backdrop-blur-2xl backdrop-saturate-[1.8] supports-[backdrop-filter]:bg-sidebar/82 dark:border-white/12 dark:shadow-[0_22px_60px_rgb(0_0_0/52%),inset_-1px_0_0_rgb(255_255_255/10%)] supports-[backdrop-filter]:dark:bg-sidebar/78",
+              side === "left"
+                ? "rounded-r-3xl border-e data-ending-style:-translate-x-10 data-starting-style:-translate-x-10"
+                : "rounded-l-3xl border-s data-ending-style:translate-x-10 data-starting-style:translate-x-10",
               className,
             )}
             data-mobile="true"

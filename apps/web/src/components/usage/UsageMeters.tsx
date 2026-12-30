@@ -135,7 +135,7 @@ export function UsageMeters({
   }
 
   return (
-    <div data-usage-meters="">
+    <div data-usage-meters="" className="max-sm:gap-2.5">
       <SegmentCardContext value={cardHandle}>
         {rows.map((row, index) => (
           <MeterRowView
@@ -170,7 +170,11 @@ export function UsageMeters({
             const reading = limitReading(window, now, showUsed);
             const resetsIn = formatResetsIn(window, now, m, "in");
             return (
-              <div key={`${source.key}:${account.id}:${window.id}`} data-usage-quota-line="">
+              <div
+                key={`${source.key}:${account.id}:${window.id}`}
+                data-usage-quota-line=""
+                className="max-sm:flex-wrap max-sm:rounded-xl max-sm:border max-sm:border-border/50 max-sm:bg-card/50 max-sm:px-3 max-sm:py-2"
+              >
                 <span data-usage-quota-name="">
                   {`${source.label} · ${account.label} · ${window.label}`}
                 </span>
@@ -186,7 +190,11 @@ export function UsageMeters({
         ),
       )}
       {unplacedLinks.map((link) => (
-        <div key={`${link.driver}:${link.url}`} data-usage-quota-line="">
+        <div
+          key={`${link.driver}:${link.url}`}
+          data-usage-quota-line=""
+          className="max-sm:flex-wrap max-sm:rounded-xl max-sm:border max-sm:border-border/50 max-sm:bg-card/50 max-sm:px-3 max-sm:py-2"
+        >
           <span data-usage-quota-name="">{link.label}</span>
           <ManageUsageButton link={link} />
         </div>
@@ -287,6 +295,7 @@ function MeterRowView({
       data-usage-meter-row=""
       data-open={open ? "" : undefined}
       style={{ "--usage-row": index } as CSSProperties}
+      className="max-sm:rounded-2xl max-sm:border max-sm:border-border/50 max-sm:bg-card/50 max-sm:p-3.5"
       onContextMenu={onContextMenu}
     >
       <button

@@ -3,7 +3,13 @@ import type { ScopedThreadRef } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 
-import { InboxIcon, MessageSquareIcon, PanelRightIcon, PlusIcon, SearchIcon } from "~/classicIcons";
+import {
+  ChartNoAxesColumnIcon,
+  InboxIcon,
+  MessageSquareIcon,
+  PlusIcon,
+  SearchIcon,
+} from "~/classicIcons";
 import { openCommandPalette } from "~/commandPaletteBus";
 import { useSidebar } from "~/components/ui/sidebar";
 import { useJ3Workspace } from "~/j3/j3Store";
@@ -11,72 +17,40 @@ import { useStartChat } from "~/j3/useStartChat";
 import { cn } from "~/lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 
-const KEYBOARD_HEIGHT_THRESHOLD_PX = 140;
-const NON_TEXT_INPUT_TYPES = new Set([
-  "button",
-  "checkbox",
-  "color",
-  "file",
-  "hidden",
-  "image",
-  "radio",
-  "range",
-  "reset",
-  "submit",
-]);
-
-function isEditableElement(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  if (target.tagName === "TEXTAREA") return true;
-  if (target instanceof HTMLInputElement) {
-    return !NON_TEXT_INPUT_TYPES.has(target.type);
-  }
-  return target.closest('[contenteditable="true"], [contenteditable=""]') !== null;
-}
+const KEYBOARD_HEIGHT_THRESHOLD_PX = 180;
 
 function readKeyboardOpen(): boolean {
   if (typeof window === "undefined") return false;
   const viewport = window.visualViewport;
-  if (viewport !== null && window.innerHeight - viewport.height > KEYBOARD_HEIGHT_THRESHOLD_PX) {
-    return true;
-  }
-  return (
-    window.matchMedia("(pointer: coarse)").matches && isEditableElement(document.activeElement)
-  );
+  if (viewport === null) return false;
+  return window.innerHeight - viewport.height > KEYBOARD_HEIGHT_THRESHOLD_PX;
 }
 
 function useMobileKeyboardOpen(enabled: boolean): boolean {
   const [open, setOpen] = useState(() => (enabled ? readKeyboardOpen() : false));
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks external virtual keyboard viewport and focus state
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks external visualViewport height changes for the virtual keyboard
   useEffect(() => {
     if (!enabled) return;
 
     let frameId: number | null = null;
-    const sync = () => {
-      setOpen(readKeyboardOpen());
-    };
     const scheduleSync = () => {
       if (frameId !== null) window.cancelAnimationFrame(frameId);
       frameId = window.requestAnimationFrame(() => {
         frameId = null;
-        sync();
+        setOpen(readKeyboardOpen());
       });
     };
 
     const viewport = window.visualViewport;
-    viewport?.addEventListener("resize", sync);
-    window.addEventListener("resize", sync);
-    document.addEventListener("focusin", sync);
-    document.addEventListener("focusout", scheduleSync);
+    viewport?.addEventListener("resize", scheduleSync);
+    window.addEventListener("resize", scheduleSync);
+    scheduleSync();
 
     return () => {
       if (frameId !== null) window.cancelAnimationFrame(frameId);
-      viewport?.removeEventListener("resize", sync);
-      window.removeEventListener("resize", sync);
-      document.removeEventListener("focusin", sync);
-      document.removeEventListener("focusout", scheduleSync);
+      viewport?.removeEventListener("resize", scheduleSync);
+      window.removeEventListener("resize", scheduleSync);
     };
   }, [enabled]);
 
@@ -84,13 +58,18 @@ function useMobileKeyboardOpen(enabled: boolean): boolean {
 }
 
 const DOCK_TAB_CLASS =
-  "relative flex size-11 min-h-11 min-w-11 items-center justify-center rounded-full transition-colors active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40";
+  "relative flex h-full min-w-14 flex-col items-center justify-center gap-0.5 rounded-full px-2.5 transition-[background-color,color,transform,box-shadow] duration-150 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-35";
+
+const DOCK_TAB_ACTIVE_CLASS =
+  "bg-white/75 text-foreground shadow-sm ring-1 ring-black/5 dark:bg-white/15 dark:ring-white/20";
+
+const DOCK_TAB_INACTIVE_CLASS = "text-foreground/65 hover:text-foreground";
 
 export function MobileBottomDock(props: {
-  readonly activeTab: "chats" | "inbox" | null;
+  readonly activeTab: "chats" | "inbox" | "usage" | null;
   readonly panelRef: ScopedThreadRef | null;
 }) {
-  const { isMobile, setOpenMobile } = useSidebar();
+  const { isMobile, openMobile, setOpenMobile } = useSidebar();
   const navigate = useNavigate();
   const startChat = useStartChat();
   const [startingChat, setStartingChat] = useState(false);
@@ -106,7 +85,7 @@ export function MobileBottomDock(props: {
       : selectThreadRightPanelState(state.byThreadKey, props.panelRef).isOpen,
   );
 
-  if (!isMobile || keyboardOpen || rightPanelOpen) return null;
+  if (!isMobile || openMobile || keyboardOpen || rightPanelOpen) return null;
 
   const unreadCount = inboxCount + mentionCount;
 
@@ -118,13 +97,12 @@ export function MobileBottomDock(props: {
     void navigate({ to: "/inbox" });
   };
 
-  const handleOpenSearch = () => {
-    openCommandPalette();
+  const handleOpenUsage = () => {
+    void navigate({ to: "/usage" });
   };
 
-  const handleTogglePanel = () => {
-    if (props.panelRef === null) return;
-    useRightPanelStore.getState().toggleVisibility(props.panelRef);
+  const handleOpenSearch = () => {
+    openCommandPalette();
   };
 
   const handleNewChat = async () => {
@@ -137,9 +115,9 @@ export function MobileBottomDock(props: {
   return (
     <nav
       aria-label="Mobile navigation"
-      className="pointer-events-none fixed inset-x-0 bottom-0 z-42 flex items-center justify-center gap-2.5 px-4 pb-(--mobile-dock-bottom-padding) md:hidden"
+      className="pointer-events-none fixed inset-x-0 bottom-0 z-42 flex items-center justify-center gap-2.5 px-3 pb-(--mobile-dock-bottom-padding) md:hidden"
     >
-      <div className="liquid-glass-pill pointer-events-auto flex h-14 items-center gap-1 rounded-full px-2">
+      <div className="liquid-glass-pill pointer-events-auto flex h-14 items-center gap-0.5 rounded-full p-1">
         <button
           type="button"
           aria-label="Chats"
@@ -147,12 +125,11 @@ export function MobileBottomDock(props: {
           onClick={handleOpenChats}
           className={cn(
             DOCK_TAB_CLASS,
-            props.activeTab === "chats"
-              ? "bg-foreground/12 text-foreground"
-              : "text-muted-foreground hover:text-foreground",
+            props.activeTab === "chats" ? DOCK_TAB_ACTIVE_CLASS : DOCK_TAB_INACTIVE_CLASS,
           )}
         >
-          <MessageSquareIcon className="size-5" />
+          <MessageSquareIcon className="size-4.5" />
+          <span className="text-3xs leading-none font-medium">Chats</span>
         </button>
 
         <button
@@ -162,45 +139,45 @@ export function MobileBottomDock(props: {
           onClick={handleOpenInbox}
           className={cn(
             DOCK_TAB_CLASS,
-            props.activeTab === "inbox"
-              ? "bg-foreground/12 text-foreground"
-              : "text-muted-foreground hover:text-foreground",
+            props.activeTab === "inbox" ? DOCK_TAB_ACTIVE_CLASS : DOCK_TAB_INACTIVE_CLASS,
           )}
         >
-          <InboxIcon className="size-5" />
-          {unreadCount > 0 ? (
-            <span
-              aria-hidden
-              className="absolute top-1.5 right-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-3xs leading-none font-semibold text-primary-foreground tabular-nums"
-            >
-              {unreadCount > 99 ? "99+" : unreadCount}
-            </span>
-          ) : null}
+          <span className="relative flex items-center justify-center">
+            <InboxIcon className="size-4.5" />
+            {unreadCount > 0 ? (
+              <span
+                aria-hidden
+                className="absolute -top-1.5 -right-2.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-3xs leading-none font-semibold text-primary-foreground tabular-nums"
+              >
+                {unreadCount > 99 ? "99+" : unreadCount}
+              </span>
+            ) : null}
+          </span>
+          <span className="text-3xs leading-none font-medium">Inbox</span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="Usage"
+          aria-current={props.activeTab === "usage" ? "page" : undefined}
+          onClick={handleOpenUsage}
+          className={cn(
+            DOCK_TAB_CLASS,
+            props.activeTab === "usage" ? DOCK_TAB_ACTIVE_CLASS : DOCK_TAB_INACTIVE_CLASS,
+          )}
+        >
+          <ChartNoAxesColumnIcon className="size-4.5" />
+          <span className="text-3xs leading-none font-medium">Usage</span>
         </button>
 
         <button
           type="button"
           aria-label="Search"
           onClick={handleOpenSearch}
-          className={cn(DOCK_TAB_CLASS, "text-muted-foreground hover:text-foreground")}
+          className={cn(DOCK_TAB_CLASS, DOCK_TAB_INACTIVE_CLASS)}
         >
-          <SearchIcon className="size-5" />
-        </button>
-
-        <button
-          type="button"
-          aria-label="Panel"
-          aria-pressed={rightPanelOpen}
-          disabled={props.panelRef === null}
-          onClick={handleTogglePanel}
-          className={cn(
-            DOCK_TAB_CLASS,
-            rightPanelOpen
-              ? "bg-foreground/12 text-foreground"
-              : "text-muted-foreground hover:text-foreground",
-          )}
-        >
-          <PanelRightIcon className="size-5" />
+          <SearchIcon className="size-4.5" />
+          <span className="text-3xs leading-none font-medium">Search</span>
         </button>
       </div>
 

@@ -6,7 +6,6 @@ import { useState } from "react";
 import { ThreadRouteView } from "../components/ThreadRouteView";
 import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
 import { MobileBottomDock } from "../components/mobile/MobileBottomDock";
-import { useMobileGestures } from "../components/mobile/useMobileGestures";
 import { isAppModalPage } from "../components/sidebar/mainAppLocation";
 import { SidebarInset } from "../components/ui/sidebar";
 import { resolveThreadRouteTarget, type ThreadRouteTarget } from "../threadRoutes";
@@ -23,7 +22,6 @@ function threadRouteTargetKey(target: ThreadRouteTarget | null) {
 }
 
 function ChatRouteLayout() {
-  useMobileGestures();
   // Render both routes here so draft promotion keeps the same ChatView mounted.
   const { shownTarget, modalOpen } = useShownThreadRouteTarget();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -36,6 +34,9 @@ function ChatRouteLayout() {
   });
   const inboxOpen = useMatches({
     select: (matches) => matches.some((match) => isInboxPage(match.pathname)),
+  });
+  const usageOpen = useMatches({
+    select: (matches) => matches.some((match) => isUsagePage(match.pathname)),
   });
   const roomChannelId = useMatches({
     select: (matches) => {
@@ -74,9 +75,11 @@ function ChatRouteLayout() {
         : null;
   const mobileActiveTab = inboxOpen
     ? "inbox"
-    : shownTarget !== null && !modalOpen && !roomOpen
-      ? "chats"
-      : null;
+    : usageOpen
+      ? "usage"
+      : shownTarget !== null && !modalOpen && !roomOpen
+        ? "chats"
+        : null;
   return (
     <>
       {shownTarget?.kind === "server" && !modalOpen ? (
@@ -104,13 +107,12 @@ function isInboxPage(pathname: string) {
   return pathname === "/inbox" || pathname.startsWith("/inbox/");
 }
 
+function isUsagePage(pathname: string) {
+  return pathname === "/usage" || pathname.startsWith("/usage/");
+}
+
 function isPanePage(pathname: string) {
-  return (
-    pathname === "/settings" ||
-    pathname.startsWith("/settings/") ||
-    pathname === "/usage" ||
-    pathname === "/usage/"
-  );
+  return pathname === "/settings" || pathname.startsWith("/settings/") || isUsagePage(pathname);
 }
 
 function isRoomPage(pathname: string) {

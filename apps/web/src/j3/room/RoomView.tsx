@@ -351,7 +351,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
                 </div>
                 <div
                   aria-hidden
-                  className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                  className="h-[calc(env(safe-area-inset-bottom)+5.75rem)] md:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
                 />
               </div>
             ) : channel.kind === "subagent" && !channel.userJoined ? (
@@ -372,16 +372,16 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
                 </div>
                 <div
                   aria-hidden
-                  className="h-[calc(env(safe-area-inset-bottom)+1rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                  className="h-[calc(env(safe-area-inset-bottom)+5.75rem)] md:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
                 />
               </div>
             ) : isAgentDm && channel.archivedAt && !channel.userJoined ? (
               <div
                 aria-hidden
-                className="h-[calc(env(safe-area-inset-bottom)+1rem)] shrink-0 sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                className="h-[calc(env(safe-area-inset-bottom)+5.75rem)] shrink-0 md:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
               />
             ) : (
-              <div className="flex shrink-0 flex-col">
+              <div className="group/room-composer flex shrink-0 flex-col">
                 <RoomComposer
                   key={channel.id}
                   environmentId={panelRef.environmentId}
@@ -390,7 +390,7 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
                 />
                 <div
                   aria-hidden
-                  className="h-[calc(env(safe-area-inset-bottom)+0.75rem)] shrink-0 sm:h-[calc(env(safe-area-inset-bottom)+0px)]"
+                  className="h-[calc(env(safe-area-inset-bottom)+5.75rem)] shrink-0 transition-[height] duration-200 ease-out max-md:group-focus-within/room-composer:h-[calc(env(safe-area-inset-bottom)+0.75rem)] md:h-[calc(env(safe-area-inset-bottom)+0px)] motion-reduce:transition-none"
                 />
               </div>
             )}

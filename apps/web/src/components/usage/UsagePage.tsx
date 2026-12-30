@@ -33,6 +33,7 @@ import {
   useSetEnvironmentPinned,
 } from "../../hooks/useEnvironmentPin";
 import { useOrderWhileOpen } from "../../hooks/useOrderWhileOpen";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { usePrimarySettings } from "../../hooks/useSettings";
 import { shortcutLabelForCommand } from "../../keybindings";
 import { requestWorkspaceContentFocus, workspaceAreaProps } from "../../lib/workspaceFocus";
@@ -91,6 +92,7 @@ export function UsagePage() {
   const gt = useGT();
   const m = useMessages();
   const closeUsage = useCloseAppModal();
+  const isMobile = useMediaQuery("max-sm");
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hour12 = usePrimarySettings((settings) => resolveHour12(settings.timestampFormat));
   const [preferences, setPreferences] = useState(readUsagePagePreferences);
@@ -338,6 +340,41 @@ export function UsagePage() {
     selectedEnvironments.flatMap((environment) => environment.summary?.sources ?? []),
     m,
   );
+  const environmentFilter = (
+    <span data-usage-filter="">
+      <UsageEnvironmentFilter
+        environments={environments}
+        selectedEnvironments={selectedEnvironments}
+        selectedEnvironmentIds={selectedEnvironmentIds}
+        onSelectionChange={setSelectedEnvironmentIds}
+        refreshing={refreshing}
+        isPartial={isPartial}
+        duplicateSources={merged.duplicateSources}
+        contractMismatches={merged.contractMismatches}
+        onOpenModelPrices={() => setPriceDialog({})}
+        pill={isMobile}
+      />
+    </span>
+  );
+  const periodSelect = (
+    <Select value={String(windowDays)} onValueChange={(value) => selectWindow(Number(value))}>
+      <SelectTrigger
+        aria-label={gt`Usage period`}
+        size={isMobile ? "sm" : "compact"}
+        variant={isMobile ? "default" : "ghost"}
+        className={isMobile ? "w-auto min-w-0 shrink-0" : "w-auto min-w-0"}
+      >
+        <SelectValue>{windowOptionLabel && m(windowOptionLabel)}</SelectValue>
+      </SelectTrigger>
+      <SelectPopup align="end" alignItemWithTrigger={false}>
+        {WINDOW_OPTIONS.map((option) => (
+          <SelectItem key={option.days} value={String(option.days)} title={shortcutTitle(option)}>
+            {m(option.label)}
+          </SelectItem>
+        ))}
+      </SelectPopup>
+    </Select>
+  );
 
   return (
     <div
@@ -351,45 +388,16 @@ export function UsagePage() {
       data-usage-pane=""
       className="absolute inset-0 z-40 flex min-h-0 flex-col bg-background text-foreground outline-none"
     >
-      <WorkspacePageHeader electron={isElectron}>
+      <WorkspacePageHeader
+        electron={isElectron}
+        className={isMobile ? "max-sm:border-b-0" : undefined}
+      >
         <h1 data-usage-title="">
           <T>Usage</T>
         </h1>
         <span className="min-w-0 flex-1" />
-        <span data-usage-filter="">
-          <UsageEnvironmentFilter
-            environments={environments}
-            selectedEnvironments={selectedEnvironments}
-            selectedEnvironmentIds={selectedEnvironmentIds}
-            onSelectionChange={setSelectedEnvironmentIds}
-            refreshing={refreshing}
-            isPartial={isPartial}
-            duplicateSources={merged.duplicateSources}
-            contractMismatches={merged.contractMismatches}
-            onOpenModelPrices={() => setPriceDialog({})}
-          />
-        </span>
-        <Select value={String(windowDays)} onValueChange={(value) => selectWindow(Number(value))}>
-          <SelectTrigger
-            aria-label={gt`Usage period`}
-            size="compact"
-            variant="ghost"
-            className="w-auto min-w-0"
-          >
-            <SelectValue>{windowOptionLabel && m(windowOptionLabel)}</SelectValue>
-          </SelectTrigger>
-          <SelectPopup align="end" alignItemWithTrigger={false}>
-            {WINDOW_OPTIONS.map((option) => (
-              <SelectItem
-                key={option.days}
-                value={String(option.days)}
-                title={shortcutTitle(option)}
-              >
-                {m(option.label)}
-              </SelectItem>
-            ))}
-          </SelectPopup>
-        </Select>
+        {isMobile ? null : environmentFilter}
+        {isMobile ? null : periodSelect}
         <SharedTooltipTrigger
           render={
             <Button
@@ -422,6 +430,15 @@ export function UsagePage() {
           <XIcon />
         </SharedTooltipTrigger>
       </WorkspacePageHeader>
+      {isMobile ? (
+        <div
+          data-usage-filter-bar=""
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-background pl-(--workspace-gutter-start) pr-(--workspace-gutter-end) pt-0.5 pb-2.5"
+        >
+          {environmentFilter}
+          {periodSelect}
+        </div>
+      ) : null}
       <ScrollArea className="min-h-0 flex-1" observeContent>
         <div data-usage-column="">
           {accessPrompts.length > 0 ? (
@@ -573,6 +590,7 @@ function UsageEnvironmentFilter({
   duplicateSources,
   contractMismatches,
   onOpenModelPrices,
+  pill = false,
 }: {
   readonly environments: readonly EnvironmentUsageStatus[];
   readonly selectedEnvironments: readonly EnvironmentUsageStatus[];
@@ -583,6 +601,7 @@ function UsageEnvironmentFilter({
   readonly duplicateSources: readonly string[];
   readonly contractMismatches: MergedUsage["contractMismatches"];
   readonly onOpenModelPrices: () => void;
+  readonly pill?: boolean;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -613,7 +632,15 @@ function UsageEnvironmentFilter({
 
   return (
     <Menu open={menuOpen} onOpenChange={setMenuOpen}>
-      <MenuTrigger render={<Button size="sm" variant="ghost-muted" className="min-w-0 shrink" />}>
+      <MenuTrigger
+        render={
+          <Button
+            size={pill ? "sm-pill" : "sm"}
+            variant={pill ? "secondary" : "ghost-muted"}
+            className="min-w-0 shrink"
+          />
+        }
+      >
         <span className="min-w-0 truncate">{label}</span>
         {hasIssue ? (
           <CircleAlertIcon
@@ -625,7 +652,7 @@ function UsageEnvironmentFilter({
         )}
       </MenuTrigger>
       <MenuPopup
-        align="end"
+        align={pill ? "start" : "end"}
         onKeyDown={(event) =>
           handleHighlightedPinKeyDown(
             event,

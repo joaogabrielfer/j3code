@@ -4425,14 +4425,14 @@ export default function ChatView(props: ChatViewProps) {
               data-chat-composer-overlay="true"
               className={
                 isDraftHeroState
-                  ? "pointer-events-none absolute inset-0 z-20 flex flex-col max-sm:justify-end sm:before:basis-[max(0px,calc(50%-5rem))] sm:*:shrink-0 [@media(max-height:34rem)]:sm:before:basis-[max(0px,calc(100%-12rem))]"
+                  ? "group/draft-overlay pointer-events-none absolute inset-0 z-20 flex flex-col max-sm:justify-end sm:before:basis-[max(0px,calc(50%-5rem))] sm:*:shrink-0 [@media(max-height:34rem)]:sm:before:basis-[max(0px,calc(100%-12rem))]"
                   : "pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-1.5 sm:pt-2"
               }
             >
               {isDraftHeroState && isMobileViewport ? (
                 <div
                   data-draft-headline=""
-                  className="flex min-h-0 flex-1 items-center justify-center px-4 pt-(--workspace-topbar-height)"
+                  className="flex min-h-0 flex-1 items-end justify-center px-4 pt-(--workspace-topbar-height)"
                 >
                   <div
                     className="w-full pb-4"
@@ -4833,11 +4833,17 @@ export default function ChatView(props: ChatViewProps) {
                     </div>
                     <div
                       aria-hidden
-                      className="h-[calc(env(safe-area-inset-bottom)+5.25rem)] max-sm:group-focus-within/composer-stack:h-[calc(env(safe-area-inset-bottom)+0.75rem)] sm:h-[calc(env(safe-area-inset-bottom)+1.25rem)]"
+                      className="h-[calc(env(safe-area-inset-bottom)+6.25rem)] transition-[height] duration-200 ease-out max-md:group-focus-within/composer-stack:h-[calc(env(safe-area-inset-bottom)+0.75rem)] md:h-[calc(env(safe-area-inset-bottom)+1.25rem)] motion-reduce:transition-none"
                     />
                   </div>
                 </div>
               </div>
+              {isDraftHeroState && isMobileViewport ? (
+                <div
+                  aria-hidden
+                  className="min-h-0 grow-[0.28] basis-0 transition-[flex-grow] duration-200 ease-out group-focus-within/draft-overlay:grow-0 motion-reduce:transition-none"
+                />
+              ) : null}
             </div>
 
             {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser ? (
