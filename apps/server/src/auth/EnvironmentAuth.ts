@@ -48,7 +48,12 @@ import * as EnvironmentAuthPolicy from "./EnvironmentAuthPolicy.ts";
 import * as PairingGrantStore from "./PairingGrantStore.ts";
 import * as ServerSecretStore from "./ServerSecretStore.ts";
 import * as SessionStore from "./SessionStore.ts";
+import {
+  createCloudflareAccessVerifierFromEnv,
+  extractCloudflareAccessToken,
+} from "./CloudflareAccessAuth.ts";
 import { REUSABLE_DEV_SESSION_EXPIRES_AT, resolveReusableDevAuth } from "./ReusableDevAuth.ts";
+import { deriveAuthClientMetadata } from "./utils.ts";
 import { verifyRequestDpopProof } from "./dpop.ts";
 import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -864,6 +869,12 @@ export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
   const devAuth = resolveReusableDevAuth(config);
+  const cloudflareAccess = createCloudflareAccessVerifierFromEnv();
+  const cfAccessSessionLock = yield* Semaphore.make(1);
+  const cfAccessSessions = new Map<
+    string,
+    { readonly token: string; readonly expiresAtMs: number }
+  >();
 
   const authenticateToken = (
     token: string,
@@ -916,12 +927,109 @@ export const make = Effect.gen(function* () {
     ...config.devAllowedOrigins,
   ]);
 
+  const authenticateCloudflareAccess = (
+    request: HttpServerRequest.HttpServerRequest,
+  ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
+    if (!cloudflareAccess) {
+      return Effect.fail(new ServerAuthMissingCredentialError({}));
+    }
+    const cfToken = extractCloudflareAccessToken(request);
+    if (!cfToken) {
+      return Effect.fail(new ServerAuthMissingCredentialError({}));
+    }
+    if (!isBrowserOriginAllowed(request, trustedBrowserOrigins)) {
+      return Effect.fail(
+        new ServerAuthInvalidCredentialError({
+          diagnostic: "Cloudflare Access requests are only accepted from the app's own origin.",
+        }),
+      );
+    }
+    return Effect.gen(function* () {
+      const now = yield* DateTime.now;
+      const nowMs = now.epochMilliseconds;
+      const verified = yield* Effect.promise(() => cloudflareAccess.verifyToken(cfToken, nowMs));
+      if (!verified.ok) {
+        yield* Effect.logWarning("Rejected Cloudflare Access JWT.").pipe(
+          Effect.annotateLogs({ reason: verified.reason }),
+        );
+        return yield* new ServerAuthInvalidCredentialError({
+          diagnostic: verified.reason,
+        });
+      }
+
+      const { identity } = verified;
+      return yield* cfAccessSessionLock.withPermits(1)(
+        Effect.gen(function* () {
+          const cached = cfAccessSessions.get(identity.subject);
+          if (cached && cached.expiresAtMs > nowMs + 60_000) {
+            const existing = yield* sessions.verify(cached.token).pipe(
+              Effect.asSome,
+              Effect.catchIf(
+                SessionStore.isSessionCredentialInvalidError,
+                () => Effect.succeedNone,
+              ),
+              Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
+            );
+            if (Option.isSome(existing)) {
+              return {
+                sessionId: existing.value.sessionId,
+                subject: existing.value.subject,
+                method: existing.value.method,
+                scopes: existing.value.scopes,
+                ...(existing.value.expiresAt ? { expiresAt: existing.value.expiresAt } : {}),
+              } satisfies AuthenticatedSession;
+            }
+            cfAccessSessions.delete(identity.subject);
+          }
+
+          const ttlMs = Math.max(
+            60_000,
+            Math.min(identity.expiresAtMs - nowMs, 24 * 60 * 60 * 1000),
+          );
+          const issued = yield* sessions
+            .issue({
+              method: "browser-session-cookie",
+              subject: identity.subject,
+              scopes: AuthAdministrativeClientScopes,
+              ttl: Duration.millis(ttlMs),
+              client: deriveAuthClientMetadata({
+                request,
+                presented: {
+                  label: identity.email
+                    ? `Cloudflare Access (${identity.email})`
+                    : "Cloudflare Access",
+                },
+              }),
+            })
+            .pipe(
+              Effect.mapError((cause) => new ServerAuthAuthenticatedSessionIssueError({ cause })),
+            );
+
+          cfAccessSessions.set(identity.subject, {
+            token: issued.token,
+            expiresAtMs: issued.expiresAt.epochMilliseconds,
+          });
+          return {
+            sessionId: issued.sessionId,
+            subject: identity.subject,
+            method: issued.method,
+            scopes: issued.scopes,
+            expiresAt: issued.expiresAt,
+          } satisfies AuthenticatedSession;
+        }),
+      );
+    });
+  };
+
   const authenticateRequest = (
     request: HttpServerRequest.HttpServerRequest,
   ): Effect.Effect<AuthenticatedSession, ServerAuthCredentialError | ServerAuthInternalError> => {
     const dpopToken = parseDpopToken(request);
     const credential = resolveRequestCredential(request);
     if (!credential?.token) {
+      if (cloudflareAccess && extractCloudflareAccessToken(request)) {
+        return authenticateCloudflareAccess(request);
+      }
       return Effect.fail(new ServerAuthMissingCredentialError({}));
     }
     if (
@@ -934,7 +1042,7 @@ export const make = Effect.gen(function* () {
         }),
       );
     }
-    return authenticateToken(credential.token).pipe(
+    const verifyStandard = authenticateToken(credential.token).pipe(
       Effect.flatMap((session) => {
         if (session.proofKeyThumbprint) {
           if (!dpopToken || dpopToken !== credential.token) {
@@ -966,6 +1074,18 @@ export const make = Effect.gen(function* () {
         return Effect.succeed(session);
       }),
     );
+    if (
+      isBrowserCookieCredential(credential.source) &&
+      cloudflareAccess &&
+      extractCloudflareAccessToken(request)
+    ) {
+      return verifyStandard.pipe(
+        Effect.catchTags({
+          ServerAuthInvalidCredentialError: () => authenticateCloudflareAccess(request),
+        }),
+      );
+    }
+    return verifyStandard;
   };
 
   const getSessionState: EnvironmentAuth["Service"]["getSessionState"] = (request) =>
