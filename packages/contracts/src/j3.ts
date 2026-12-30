@@ -169,6 +169,7 @@ export const J3Channel = Schema.Struct({
   defaultAgentId: Schema.NullOr(Schema.String),
   maxAgentHops: Schema.Number,
   memoryTreeId: Schema.NullOr(Schema.String),
+  archivedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
   createdAt: Schema.String,
   updatedAt: Schema.String,
 });
@@ -763,12 +764,22 @@ export const J3WorkspaceRoomSummary = Schema.Struct({
 });
 export type J3WorkspaceRoomSummary = typeof J3WorkspaceRoomSummary.Type;
 
+export const J3SubagentProfile = Schema.Struct({
+  id: Schema.String,
+  handle: Schema.String,
+  title: Schema.String,
+  parentThreadId: Schema.NullOr(Schema.String),
+});
+export type J3SubagentProfile = typeof J3SubagentProfile.Type;
+
 export const J3WorkspaceSnapshot = Schema.Struct({
   /** A bot's id is the id of the thread it lives in. */
   bots: Schema.Array(J3Agent),
   rooms: Schema.Array(J3WorkspaceRoomSummary),
   /** Subagent rooms attached beneath their parent thread/channel. */
   subagentRooms: Schema.optional(Schema.Array(J3WorkspaceRoomSummary)),
+  /** Clean kebab-case handles and titles for subagent members across rooms. */
+  subagentProfiles: Schema.optional(Schema.Array(J3SubagentProfile)),
   policies: Schema.Array(Schema.Struct({ threadId: Schema.String, policyJson: Schema.String })),
   inbox: Schema.Array(J3InboxItem),
   activity: Schema.Array(J3ActivityEvent),

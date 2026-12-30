@@ -893,6 +893,33 @@ export const layer = McpToolAccess.toLayer(J3Toolkit, {
       return { ok: true as const };
     }).pipe(failing),
   ),
+  channel_archive: McpToolAccess.actsAsCaller(({ channelId, archived }) =>
+    Effect.gen(function* () {
+      const ownThreadId = yield* callerId;
+      const channels = yield* ChannelOrchestratorService;
+      const existing = yield* channels.getChannel(channelId);
+      if (existing === null) {
+        return yield* invalid(`Room not found: ${channelId}.`);
+      }
+      if (existing.kind !== "subagent" && existing.kind !== "group") {
+        return yield* invalid("Only subagent or group rooms can be archived.");
+      }
+      const isParent = existing.parentChannelId === `thread_${ownThreadId}`;
+      const members = yield* channels.listMembers(existing.id);
+      const isMember = members.some((member) => member.memberId === ownThreadId);
+      if (!isParent && !isMember) {
+        return yield* invalid(`You are not a member of room ${channelId}.`);
+      }
+      const nextArchived = archived ?? true;
+      const updated = yield* channels.setChannelArchived(existing.id, nextArchived);
+      return {
+        channelId: updated.id,
+        title: updated.title,
+        archived: updated.archivedAt !== null,
+        archivedAt: updated.archivedAt ?? null,
+      };
+    }).pipe(failing),
+  ),
   channel_move_project: McpToolAccess.actsAsCaller(({ room, projectId }) =>
     Effect.gen(function* () {
       yield* requirePermission("manageRoomsAndSharing", "move a room to a project");

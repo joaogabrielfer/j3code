@@ -22,6 +22,7 @@ import {
   layer as channelLayer,
   normalizeUserHandle,
   parseChannelMentions,
+  slugifySubagentHandle,
 } from "./ChannelOrchestratorService.ts";
 import { InboxActivityService, layer as inboxLayer } from "./InboxActivityService.ts";
 import { MobileProjectionService, layer as mobileLayer } from "./MobileProjectionService.ts";
@@ -637,7 +638,7 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
         const portedMessages = yield* channels.listMessages(backfilled!.channel.id, "user");
         expect(portedMessages).toHaveLength(2);
         expect(portedMessages[0]?.senderId).toBe(parentId);
-        expect(portedMessages[0]?.body).toContain("@Child Subagent");
+        expect(portedMessages[0]?.body).toContain("@child-subagent");
         expect(portedMessages[0]?.body).toContain("Inspect the docs");
         expect(portedMessages[1]?.senderId).toBe(childId);
         expect(portedMessages[1]?.body).toBe("Here are the findings from the docs.");
@@ -655,6 +656,226 @@ describe("Phase 2 Services (Agents, Channels, Cursors, Hop Guards, Inbox, Mobile
           "user",
         );
         expect(afterSecondSnapshotMessages).toHaveLength(2);
+      }).pipe(Effect.provide(layer));
+    }),
+  );
+
+  it.effect(
+    "archives and unarchives channels and retains archived subagent rooms in snapshot().subagentRooms",
+    () =>
+      Effect.gen(function* () {
+        const agents = yield* AgentRegistryService;
+        const channels = yield* ChannelOrchestratorService;
+        const rooms = yield* RoomService.RoomService;
+
+        const parent = yield* agents.createAgent({ name: "parent-arch", systemPrompt: "Parent" });
+        const group = yield* channels.createChannel({
+          kind: "group",
+          title: "general-room",
+          agentIds: [parent.id],
+        });
+        const sub = yield* channels.spawnSubchat({
+          parentChannelId: `thread_${parent.id}`,
+          title: "tiktok-studio",
+          agentIds: [parent.id],
+        });
+
+        const archivedSub = yield* channels.setChannelArchived(sub.id, true);
+        expect(archivedSub.archivedAt).not.toBeNull();
+        const archivedGroup = yield* channels.setChannelArchived(group.id, true);
+        expect(archivedGroup.archivedAt).not.toBeNull();
+
+        const snapAfterArchive = yield* rooms.snapshot();
+        expect(snapAfterArchive.rooms.map((room) => room.channel.id)).not.toContain(group.id);
+        const retainedSub = snapAfterArchive.subagentRooms?.find(
+          (room) => room.channel.id === sub.id,
+        );
+        expect(retainedSub).toBeDefined();
+        expect(retainedSub?.channel.archivedAt).toBe(archivedSub.archivedAt);
+
+        const unarchivedSub = yield* channels.setChannelArchived(sub.id, false);
+        expect(unarchivedSub.archivedAt).toBeNull();
+        const snapAfterUnarchive = yield* rooms.snapshot();
+        expect(
+          snapAfterUnarchive.subagentRooms?.find((room) => room.channel.id === sub.id)?.channel
+            .archivedAt,
+        ).toBeNull();
+      }).pipe(Effect.provide(roomServiceLayer)),
+  );
+
+  it.effect(
+    "generates clean kebab-case subagentProfiles and wakes subagents via @handle mentions",
+    () =>
+      Effect.gen(function* () {
+        expect(slugifySubagentHandle("Subagent demo beta", "thread:1")).toBe("subagent-demo-beta");
+        expect(
+          slugifySubagentHandle(
+            "thread:delegated-task:command%3Amcp-1234",
+            "thread:delegated-task:command%3Amcp-1234",
+          ),
+        ).toMatch(/^subagent-[a-f0-9]{6}$/);
+
+        const parentId = ThreadId.make("parent-handles");
+        const betaId = ThreadId.make("thread:delegated-task:command%3Amcp-beta");
+        const rawId = ThreadId.make("thread:delegated-task:command%3Amcp-raw");
+        const projectId = ProjectId.make("project:j3-test");
+        const baseShell = {
+          projectId,
+          latestRunId: null,
+          activeRunId: null,
+          archivedAt: null,
+          deletedAt: null,
+        };
+        const parentShell = {
+          ...baseShell,
+          id: parentId,
+          title: "Parent Lead",
+          lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: parentId },
+        } as unknown as OrchestrationV2ThreadShell;
+        const betaShell = {
+          ...baseShell,
+          id: betaId,
+          title: "Subagent demo beta",
+          lineage: {
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+            rootThreadId: parentId,
+          },
+        } as unknown as OrchestrationV2ThreadShell;
+        const rawShell = {
+          ...baseShell,
+          id: rawId,
+          title: "thread:delegated-task:command%3Amcp-raw",
+          lineage: {
+            parentThreadId: parentId,
+            relationshipToParent: "subagent",
+            rootThreadId: parentId,
+          },
+        } as unknown as OrchestrationV2ThreadShell;
+
+        const layer = RoomService.layer.pipe(
+          Layer.provideMerge(orchLayer),
+          Layer.provideMerge(makeThreadManagementLayer([parentShell, betaShell, rawShell])),
+        );
+
+        yield* Effect.gen(function* () {
+          const rooms = yield* RoomService.RoomService;
+          const snapshot = yield* rooms.snapshot();
+          const room = snapshot.subagentRooms?.find(
+            (candidate) => candidate.channel.parentChannelId === `thread_${parentId}`,
+          );
+          expect(room).toBeDefined();
+
+          const profiles = snapshot.subagentProfiles ?? [];
+          const betaProfile = profiles.find((profile) => profile.id === betaId);
+          const rawProfile = profiles.find((profile) => profile.id === rawId);
+          expect(betaProfile).toEqual({
+            id: betaId,
+            handle: "subagent-demo-beta",
+            title: "Subagent demo beta",
+            parentThreadId: parentId,
+          });
+          expect(rawProfile?.handle).toMatch(/^subagent-[a-f0-9]{6}$/);
+          expect(rawProfile?.handle).not.toContain("delegated-task");
+          expect(rawProfile?.title).toBe(rawProfile?.handle);
+
+          const pingResult = yield* rooms.post({
+            channelId: room!.channel.id,
+            senderKind: "agent",
+            senderId: parentId,
+            body: "@subagent-demo-beta please verify the export",
+          });
+          expect(pingResult.message.deliveryMode).toBe("ping");
+          expect(pingResult.wakeAgentIds).toEqual([betaId]);
+
+          const whisperResult = yield* rooms.post({
+            channelId: room!.channel.id,
+            senderKind: "agent",
+            senderId: parentId,
+            body: "@!subagent-demo-beta private follow-up",
+          });
+          expect(whisperResult.message.deliveryMode).toBe("whisper");
+          expect(whisperResult.wakeAgentIds).toEqual([betaId]);
+        }).pipe(Effect.provide(layer));
+      }),
+  );
+
+  it.effect("does not duplicate a subagent already placed in a topic room into #subagents", () =>
+    Effect.gen(function* () {
+      const parentId = ThreadId.make("parent-multi");
+      const topicChildId = ThreadId.make("child-tiktok");
+      const ungroupedChildId = ThreadId.make("child-general");
+      const projectId = ProjectId.make("project:j3-test");
+      const baseShell = {
+        projectId,
+        latestRunId: null,
+        activeRunId: null,
+        archivedAt: null,
+        deletedAt: null,
+      };
+      const parentShell = {
+        ...baseShell,
+        id: parentId,
+        title: "Coordinator",
+        lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: parentId },
+      } as unknown as OrchestrationV2ThreadShell;
+      const topicChildShell = {
+        ...baseShell,
+        id: topicChildId,
+        title: "TikTok Editor",
+        lineage: {
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+          rootThreadId: parentId,
+        },
+      } as unknown as OrchestrationV2ThreadShell;
+      const ungroupedChildShell = {
+        ...baseShell,
+        id: ungroupedChildId,
+        title: "General Helper",
+        lineage: {
+          parentThreadId: parentId,
+          relationshipToParent: "subagent",
+          rootThreadId: parentId,
+        },
+      } as unknown as OrchestrationV2ThreadShell;
+
+      const layer = RoomService.layer.pipe(
+        Layer.provideMerge(orchLayer),
+        Layer.provideMerge(
+          makeThreadManagementLayer([parentShell, topicChildShell, ungroupedChildShell]),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const channels = yield* ChannelOrchestratorService;
+        const rooms = yield* RoomService.RoomService;
+
+        const topicRoom = yield* channels.spawnSubchat({
+          parentChannelId: `thread_${parentId}`,
+          title: "tiktok-studio",
+          agentIds: [topicChildId],
+          creatorAgentId: parentId,
+          includeCreator: true,
+        });
+
+        const snapshot = yield* rooms.snapshot();
+        const parentRooms = (snapshot.subagentRooms ?? []).filter(
+          (room) => room.channel.parentChannelId === `thread_${parentId}`,
+        );
+        expect(parentRooms.map((room) => room.channel.title).sort()).toEqual([
+          "subagents",
+          "tiktok-studio",
+        ]);
+
+        const topicMembers = yield* channels.listMembers(topicRoom.id);
+        expect(topicMembers.map((member) => member.memberId)).toContain(topicChildId);
+
+        const defaultRoom = parentRooms.find((room) => room.channel.title === "subagents");
+        expect(defaultRoom).toBeDefined();
+        const defaultMembers = yield* channels.listMembers(defaultRoom!.channel.id);
+        expect(defaultMembers.map((member) => member.memberId)).toContain(ungroupedChildId);
+        expect(defaultMembers.map((member) => member.memberId)).not.toContain(topicChildId);
       }).pipe(Effect.provide(layer));
     }),
   );

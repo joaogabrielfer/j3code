@@ -50,6 +50,33 @@ export function parseChannelMentions(body: string): ReadonlyArray<ParsedMention>
   return Array.from(seen.entries()).map(([handle, isWhisper]) => ({ handle, isWhisper }));
 }
 
+const RAW_DELEGATED_HANDLE_RE = /^thread[-:_]delegated[-:_]task\b/i;
+
+/**
+ * Converts a subagent title into a clean kebab-case `@handle` (max 28 chars),
+ * falling back to `subagent-<6-char-hash>` when empty or a raw delegated-task ID.
+ */
+export function slugifySubagentHandle(title: string | null | undefined, threadId: string): string {
+  const shortHash = NodeCrypto.createHash("sha256").update(threadId).digest("hex").slice(0, 6);
+  const raw = (title ?? "").trim();
+  if (!raw || RAW_DELEGATED_HANDLE_RE.test(raw)) {
+    return `subagent-${shortHash}`;
+  }
+  const slug = raw
+    .normalize("NFD")
+    .replace(/\p{Diacritic}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28)
+    .replace(/-+$/g, "");
+  if (!slug || slug === "new-thread" || slug === "new-chat" || RAW_DELEGATED_HANDLE_RE.test(slug)) {
+    return `subagent-${shortHash}`;
+  }
+  return slug;
+}
+
 export function normalizeUserHandle(raw: string): string {
   const normalized = raw
     .trim()
@@ -135,6 +162,7 @@ export interface ChannelOrchestratorServiceShape {
   ) => Effect.Effect<ReadonlyArray<J3ChannelMessage>, J3OperationError>;
   readonly postMessage: (
     input: J3PostChannelMessageInput,
+    options?: { readonly handleToAgentId?: ReadonlyMap<string, string> },
   ) => Effect.Effect<J3PostChannelMessageResult, J3OperationError>;
   readonly broadcastWhisper: (
     messageId: string,
@@ -163,6 +191,10 @@ export interface ChannelOrchestratorServiceShape {
     channelId: string,
     projectId: string | null,
   ) => Effect.Effect<J3Channel, J3OperationError | J3NotFoundError>;
+  readonly setChannelArchived: (
+    channelId: string,
+    archived: boolean,
+  ) => Effect.Effect<J3Channel, J3OperationError>;
 }
 
 export class ChannelOrchestratorService extends Context.Service<
@@ -184,6 +216,7 @@ interface ChannelRow {
   readonly default_agent_id: string | null;
   readonly max_agent_hops: number;
   readonly memory_tree_id: string | null;
+  readonly archived_at: string | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -236,6 +269,7 @@ const mapChannelRow = (row: ChannelRow): J3Channel => ({
   defaultAgentId: row.default_agent_id,
   maxAgentHops: row.max_agent_hops,
   memoryTreeId: row.memory_tree_id,
+  archivedAt: row.archived_at ?? null,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
 });
@@ -385,6 +419,7 @@ export const layer = Layer.effect(
           defaultAgentId,
           maxAgentHops,
           memoryTreeId,
+          archivedAt: null,
           createdAt: now,
           updatedAt: now,
         };
@@ -423,7 +458,7 @@ export const layer = Layer.effect(
         Effect.mapError(toOpError("Failed to list channel messages")),
       );
 
-    const postMessage: ChannelOrchestratorServiceShape["postMessage"] = (input) =>
+    const postMessage: ChannelOrchestratorServiceShape["postMessage"] = (input, options) =>
       Effect.gen(function* () {
         const channel = yield* getChannel(input.channelId);
         if (!channel) {
@@ -443,10 +478,18 @@ export const layer = Layer.effect(
         const agentMembers = members.filter((m) => m.memberKind === "agent");
         const memberAgentIds = new Set(agentMembers.map((m) => m.memberId));
         const allRegisteredAgents = yield* agents.listAgents();
-        // Only resolve @mentions against bots that are actually members of this channel.
+        // Only resolve @mentions against bots and subagents that are actually members of this channel.
         const channelAgents = allRegisteredAgents.filter((a) => memberAgentIds.has(a.id));
-        const agentByHandle = new Map(channelAgents.map((a) => [a.name.toLowerCase(), a]));
-        const agentById = new Map(channelAgents.map((a) => [a.id, a]));
+        const agentByHandle = new Map(channelAgents.map((a) => [a.name.toLowerCase(), a.id]));
+        const agentById = new Map(channelAgents.map((a) => [a.id, a.id]));
+        if (options?.handleToAgentId) {
+          for (const [handle, agentId] of options.handleToAgentId) {
+            const normalized = normalizeAgentHandle(handle);
+            if (normalized && memberAgentIds.has(agentId) && !agentByHandle.has(normalized)) {
+              agentByHandle.set(normalized, agentId);
+            }
+          }
+        }
 
         const parsedMentions = parseChannelMentions(input.body);
         const resolvedTargets = new Set<string>(
@@ -460,9 +503,10 @@ export const layer = Layer.effect(
             if (mention.isWhisper) hasWhisperMention = true;
             continue;
           }
-          const byHandle = agentByHandle.get(mention.handle);
-          const byId = agentById.get(mention.handle);
-          const matchedId = byHandle?.id ?? byId?.id;
+          const matchedId =
+            agentByHandle.get(mention.handle) ??
+            agentById.get(mention.handle) ??
+            (memberAgentIds.has(mention.handle) ? mention.handle : undefined);
           if (matchedId) {
             resolvedTargets.add(matchedId);
             if (mention.isWhisper) hasWhisperMention = true;
@@ -836,6 +880,25 @@ export const layer = Layer.effect(
         return { ...existing, projectId, updatedAt: now };
       });
 
+    const setChannelArchived: ChannelOrchestratorServiceShape["setChannelArchived"] = (
+      channelId,
+      archived,
+    ) =>
+      Effect.gen(function* () {
+        const existing = yield* getChannel(channelId);
+        if (!existing) {
+          return yield* new J3OperationError({ message: `Channel not found: ${channelId}` });
+        }
+        const now = new Date().toISOString();
+        const archivedAt = archived ? now : null;
+        yield* sql`
+          UPDATE j3_channels
+          SET archived_at = ${archivedAt}, updated_at = ${now}
+          WHERE id = ${channelId}
+        `.pipe(Effect.mapError(toOpError("Failed to update channel archive state")));
+        return { ...existing, archivedAt, updatedAt: now };
+      });
+
     return {
       listChannels,
       getChannel,
@@ -853,6 +916,7 @@ export const layer = Layer.effect(
       updateDelegationPolicy,
       selfRenameChannel,
       moveChannelProject,
+      setChannelArchived,
     };
   }),
 );

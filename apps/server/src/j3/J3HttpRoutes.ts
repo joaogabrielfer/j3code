@@ -1527,6 +1527,27 @@ export const routesLayer = Layer.unwrap(
           }),
         ),
       ),
+      HttpRouter.add(
+        "POST",
+        "/api/j3/channels/:channelId/archive",
+        handleRoute(
+          Effect.gen(function* () {
+            yield* authenticate(AuthOrchestrationOperateScope);
+            const channelId = yield* pathSegment("/api/j3/channels/", "/archive");
+            const raw = yield* readJsonObject.pipe(
+              Effect.orElseSucceed(() => ({}) as Record<string, unknown>),
+            );
+            if (bodyIdConflicts(raw, channelId, ["channelId", "id"])) {
+              return yield* new J3OperationError({ message: PATH_ID_MISMATCH_ERROR });
+            }
+            const input = yield* Schema.decodeUnknownEffect(
+              Schema.Struct({ archived: Schema.optionalKey(Schema.Boolean) }),
+            )(raw);
+            const channel = yield* channels.setChannelArchived(channelId, input.archived ?? true);
+            return jsonResponse({ channel });
+          }),
+        ),
+      ),
 
       // --- Phase 3: Semantic Idea Boards ---
       HttpRouter.add(

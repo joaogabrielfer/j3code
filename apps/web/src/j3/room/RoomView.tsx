@@ -92,11 +92,11 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
   const [chatColumnElement, setChatColumnElement] = useState<HTMLElement | null>(null);
   const [chatColumnNarrow, setChatColumnNarrow] = useState(false);
   const [renaming, setRenaming] = useState(false);
-  const [configOpen, setConfigOpen] = useState(false);
+  const isMobile = useMediaQuery("max-md");
+  const [configOpen, setConfigOpen] = useState(() => !isMobile);
   const panel = useRightPanelStore((state) =>
     selectThreadRightPanelState(state.byThreadKey, panelRef),
   );
-  const isMobile = useMediaQuery("max-md");
   const prefersSheet = useRightPanelSheetLayout();
   const shouldUseSheet = isMobile || (prefersSheet && panel.maximized !== true);
   // Mirror ChatView's responsive details-menu hiding when the right panel squeezes the chat column.
@@ -295,6 +295,25 @@ function Room(props: { readonly room: RoomEntry; readonly panelRef: ScopedThread
               panelRef={panelRef}
               onShare={handleShareWhisper}
             />
+            {channel.archivedAt ? (
+              <div className="chat-composer-lane shrink-0 pb-2">
+                <div className="mx-auto flex w-full max-w-(--chat-content-max-width) items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/40 px-3.5 py-2 text-xs">
+                  <span className="text-muted-foreground">This group is archived.</span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    className="shrink-0"
+                    onClick={() =>
+                      void runJ3("Could not unarchive group", () =>
+                        j3Api.archiveChannel(channel.id, false),
+                      )
+                    }
+                  >
+                    Unarchive
+                  </Button>
+                </div>
+              </div>
+            ) : null}
             {channel.kind === "subagent" && !channel.userJoined ? (
               <div className="chat-composer-lane shrink-0">
                 <div className="mx-auto flex w-full max-w-(--chat-content-max-width) flex-col items-start justify-between gap-3 rounded-2xl border border-border/70 bg-card/70 px-4 py-3 text-sm sm:flex-row sm:items-center">

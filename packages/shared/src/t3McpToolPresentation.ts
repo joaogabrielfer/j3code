@@ -516,6 +516,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
   channel_post: tool(["Post", "Posting", "Posted", "in a room"], "room"),
   channel_create: tool(["Create", "Creating", "Created", "a room"], "room"),
   channel_delete: tool(["Delete", "Deleting", "Deleted", "a room"], "room"),
+  channel_archive: tool(["Archive", "Archiving", "Archived", "a room"], "room"),
   channel_add_member: tool(["Add", "Adding", "Added", "a room member"], "room"),
   channel_join: tool(["Join", "Joining", "Joined", "a room"], "room"),
   channel_move_project: tool(["Move", "Moving", "Moved", "a room"], "room"),

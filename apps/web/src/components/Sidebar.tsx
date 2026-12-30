@@ -79,7 +79,7 @@ import {
 } from "@t3tools/contracts";
 import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
-import { ChevronDownIcon, PlusIcon } from "~/classicIcons";
+import { ArchiveIcon, ChevronDownIcon, ChevronRightIcon, PlusIcon } from "~/classicIcons";
 import {
   Fragment,
   memo,
@@ -96,6 +96,7 @@ import {
 import {
   type AnyRouter,
   type HistoryState,
+  Link,
   useMatches,
   useParams,
   useRouter,
@@ -290,6 +291,7 @@ import { arrangeSidebarTree, isInnerThread, type SidebarTreeRow } from "../j3/si
 import { SidebarTreeRails, treeIndent } from "../j3/SidebarTreeRails";
 import {
   J3_BOTS_ROW,
+  J3_ROW_CLASS,
   RoomRows,
   SidebarViewBar,
   SidebarInboxRow,
@@ -297,6 +299,8 @@ import {
   SidebarFold,
   SidebarRooms,
 } from "../j3/SidebarSections";
+import { SidebarSigil } from "../j3/SidebarSigil";
+import { roomName } from "../j3/roomName";
 import { ArchivedShelf } from "../j3/ArchivedShelf";
 import {
   applyProjectThreadOrder,
@@ -307,6 +311,7 @@ import { openNewRoom } from "../j3/NewRoomDialog";
 import { ScratchTray } from "../j3/ScratchTray";
 import { useBotHandles } from "../j3/useBots";
 import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import {
   joinableGroups,
   openThreadGroupDialog,
@@ -336,6 +341,7 @@ import { useComposerHandleContext } from "../composerHandleContext";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { useShownThreadRouteTarget } from "../hooks/useShownThreadRouteTarget";
 import {
+  InboxRowMark,
   SidebarSearchResultRow,
   SortableThreadRow,
   type SidebarProviderEntry,
@@ -547,6 +553,160 @@ const EMPTY_SUBAGENT_ROOMS: ReadonlyArray<
 
 const toggleSidebarSubagentParent = (threadKey: string) =>
   useJ3Ui.getState().toggleSubagentParent(threadKey);
+
+function NestedSubagentRooms(props: {
+  readonly parentKey: string;
+  readonly activeRooms: ReadonlyArray<(typeof EMPTY_SUBAGENT_ROOMS)[number]>;
+  readonly archivedRooms: ReadonlyArray<(typeof EMPTY_SUBAGENT_ROOMS)[number]>;
+  readonly depth: number;
+  readonly openChannelId: string | null;
+  readonly archivedExpanded: boolean;
+  readonly onToggleArchived: (parentKey: string) => void;
+}) {
+  const gt = useGT();
+  const {
+    parentKey,
+    activeRooms,
+    archivedRooms,
+    depth,
+    openChannelId,
+    archivedExpanded,
+    onToggleArchived,
+  } = props;
+  const hasOpenArchivedRoom =
+    openChannelId !== null && archivedRooms.some((room) => room.channel.id === openChannelId);
+  const showArchived = archivedExpanded || hasOpenArchivedRoom;
+
+  const renderRoom = (
+    room: (typeof EMPTY_SUBAGENT_ROOMS)[number],
+    roomDepth: number,
+    isArchived: boolean,
+  ) => {
+    const isOpen = room.channel.id === openChannelId;
+    const mentionCount = isOpen ? 0 : (room.mentionCount ?? 0);
+    const unreadCount = isOpen ? 0 : (room.unreadCount ?? 0);
+    const hasMention = mentionCount > 0;
+    const hasAmbientUnread = !hasMention && unreadCount > 0;
+    const displayTitle = roomName(room.channel.title);
+    return (
+      <li
+        key={room.channel.id}
+        className="group/subagent-room relative list-none"
+        style={treeIndent(roomDepth)}
+      >
+        <SidebarTreeRails depth={roomDepth} />
+        <Link
+          to="/rooms/$channelId"
+          params={{ channelId: room.channel.id }}
+          data-sidebar-row={`j3:room:${room.channel.id}`}
+          data-sidebar-parent={parentKey}
+          aria-label={gt`Room ${room.channel.title}`}
+          className={cn(
+            J3_ROW_CLASS,
+            "gap-1.5 px-1.5",
+            !isArchived && "pe-7",
+            isArchived && "text-sidebar-muted-foreground/75",
+          )}
+        >
+          <SidebarSigil kind="room" />
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate text-inbox-title transition-colors group-hover/j3-row:text-sidebar-foreground group-aria-[current=page]/j3-row:text-sidebar-foreground",
+              isArchived
+                ? "font-normal text-sidebar-muted-foreground"
+                : hasMention
+                  ? "font-semibold text-sidebar-foreground"
+                  : hasAmbientUnread
+                    ? "font-medium text-sidebar-foreground/95"
+                    : "font-medium text-sidebar-foreground/70",
+            )}
+          >
+            {displayTitle}
+          </span>
+          <span
+            className={cn(
+              "flex shrink-0 items-center",
+              !isArchived &&
+                "group-focus-within/subagent-room:invisible group-hover/subagent-room:invisible",
+            )}
+          >
+            {room.thinkingBotIds.length > 0 ? (
+              <InboxRowMark kind="quiet" activity="working" label={gt`Working`} />
+            ) : hasMention ? (
+              <span
+                aria-label={`${mentionCount} pings`}
+                className="inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-2xs font-semibold text-primary-foreground tabular-nums"
+              >
+                {mentionCount > 99 ? "99+" : mentionCount}
+              </span>
+            ) : hasAmbientUnread ? (
+              <span
+                aria-label={`${unreadCount} unread`}
+                className="size-1.5 shrink-0 rounded-full bg-sidebar-foreground/55"
+              />
+            ) : null}
+          </span>
+        </Link>
+        {isArchived ? null : (
+          <SharedTooltipTrigger
+            label={gt`Archive ${displayTitle}`}
+            render={
+              <button
+                type="button"
+                aria-label={gt`Archive ${displayTitle}`}
+                onClick={(event) => {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  void runJ3("Could not archive group", () =>
+                    j3Api.archiveChannel(room.channel.id, true),
+                  );
+                }}
+                className="absolute inset-y-0 end-1 my-auto flex size-6 cursor-pointer items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 transition-opacity group-hover/subagent-room:opacity-100 hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:opacity-100 pointer-coarse:opacity-100"
+              />
+            }
+          >
+            <ArchiveIcon aria-hidden className="size-3.5" />
+          </SharedTooltipTrigger>
+        )}
+      </li>
+    );
+  };
+
+  return (
+    <>
+      {activeRooms.map((room) => renderRoom(room, depth, false))}
+      {archivedRooms.length > 0 ? (
+        <>
+          <li className="relative list-none" style={treeIndent(depth)}>
+            <SidebarTreeRails depth={depth} />
+            <button
+              type="button"
+              data-sidebar-row={`j3:subagent-archived:${parentKey}`}
+              data-sidebar-parent={parentKey}
+              aria-expanded={showArchived}
+              onClick={() => onToggleArchived(parentKey)}
+              className={cn(J3_ROW_CLASS, "gap-1.5 px-1.5 text-sidebar-muted-foreground/80")}
+            >
+              {showArchived ? (
+                <ChevronDownIcon aria-hidden className="size-3.5 shrink-0 opacity-75" />
+              ) : (
+                <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 opacity-75" />
+              )}
+              <ArchiveIcon aria-hidden className="size-3.5 shrink-0 opacity-70" />
+              <span className="min-w-0 flex-1 truncate text-inbox-title font-normal">
+                {gt`Archived`}
+              </span>
+              <span className="shrink-0 text-inbox-detail tabular-nums opacity-70">
+                {archivedRooms.length}
+              </span>
+            </button>
+          </li>
+          {showArchived ? archivedRooms.map((room) => renderRoom(room, depth + 1, true)) : null}
+        </>
+      ) : null}
+    </>
+  );
+}
 
 type J3PolicyEntry = ReturnType<typeof useJ3Workspace.getState>["workspace"]["policies"][number];
 const mutedThreadsCache = new WeakMap<ReadonlyArray<J3PolicyEntry>, ReadonlySet<string>>();
@@ -1495,6 +1655,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     else subagentRoomsByParent.set(parentId, [room]);
   }
   const expandedSubagentParents = useJ3Ui((state) => state.expandedSubagentParents);
+  const [expandedArchivedSubagentParents, setExpandedArchivedSubagentParents] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const toggleArchivedSubagentParent = (parentKey: string) => {
+    setExpandedArchivedSubagentParents((prev) => {
+      const next = new Set(prev);
+      if (next.has(parentKey)) next.delete(parentKey);
+      else next.add(parentKey);
+      return next;
+    });
+  };
   const openChannelId = useParams({ strict: false, select: (params) => params.channelId ?? null });
   const botHandles = useBotHandles();
   const rooms = rawRooms.toSorted((left, right) =>
@@ -4628,11 +4799,17 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const isBot = botIdSet.has(thread.id);
                       const attachedSubagentRooms =
                         subagentRoomsByParent.get(`thread_${thread.id}`) ?? EMPTY_SUBAGENT_ROOMS;
+                      const activeSubagentRooms = attachedSubagentRooms.filter(
+                        (room) => !room.channel.archivedAt,
+                      );
+                      const archivedSubagentRooms = attachedSubagentRooms.filter((room) =>
+                        Boolean(room.channel.archivedAt),
+                      );
                       const hasOpenSubagentRoom =
                         openChannelId !== null &&
                         attachedSubagentRooms.some((room) => room.channel.id === openChannelId);
                       const subagentMemberIds = new Set<string>();
-                      for (const room of attachedSubagentRooms) {
+                      for (const room of activeSubagentRooms) {
                         for (const botId of room.botIds) {
                           if (botId !== thread.id) subagentMemberIds.add(botId);
                         }
@@ -4640,9 +4817,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       const subagentRoomBadgeCount =
                         attachedSubagentRooms.length === 0
                           ? 0
-                          : subagentMemberIds.size > 0
-                            ? subagentMemberIds.size
-                            : attachedSubagentRooms.length;
+                          : activeSubagentRooms.length > 0
+                            ? subagentMemberIds.size > 0
+                              ? subagentMemberIds.size
+                              : activeSubagentRooms.length
+                            : archivedSubagentRooms.length;
                       const totalChildCount =
                         childCount === 0
                           ? subagentRoomBadgeCount
@@ -4799,10 +4978,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       return (
                         <Fragment key={threadKey}>
                           {rowNode}
-                          <RoomRows
-                            rooms={attachedSubagentRooms}
-                            parentRow={threadKey}
+                          <NestedSubagentRooms
+                            parentKey={threadKey}
+                            activeRooms={activeSubagentRooms}
+                            archivedRooms={archivedSubagentRooms}
                             depth={depth + 1}
+                            openChannelId={openChannelId}
+                            archivedExpanded={expandedArchivedSubagentParents.has(threadKey)}
+                            onToggleArchived={toggleArchivedSubagentParent}
                           />
                         </Fragment>
                       );

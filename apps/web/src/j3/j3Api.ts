@@ -189,6 +189,19 @@ export const j3Api = {
     return data.channel;
   },
 
+  async archiveChannel(
+    channelId: string,
+    archived = true,
+  ): Promise<{ readonly channel: J3Channel }> {
+    return j3Fetch<{ readonly channel: J3Channel }>(
+      `/api/j3/channels/${encodeURIComponent(channelId)}/archive`,
+      {
+        method: "POST",
+        body: JSON.stringify({ archived }),
+      },
+    );
+  },
+
   async markRoomRead(channelId: string): Promise<void> {
     await j3Fetch<unknown>(`/api/j3/channels/${encodeURIComponent(channelId)}/read`, {
       method: "POST",

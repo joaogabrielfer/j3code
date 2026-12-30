@@ -11,10 +11,12 @@ import {
   resolveJ3AgentPermissions,
   type J3Agent,
   type J3Channel,
+  type J3ChannelMember,
   type J3DefaultAgentConfig,
   type J3DmBufferMessage,
   type J3PostChannelMessageInput,
   type J3PostChannelMessageResult,
+  type J3SubagentProfile,
   type J3WorkspaceSnapshot,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -33,6 +35,7 @@ import {
   bodyPingsUser,
   computeNextAgentHopCount,
   normalizeUserHandle,
+  slugifySubagentHandle,
 } from "./ChannelOrchestratorService.ts";
 import { InboxActivityService } from "./InboxActivityService.ts";
 import { J3Database } from "./persistence/J3Database.ts";
@@ -144,7 +147,7 @@ export const botContextText = (
       : `You are a new persistent bot without a name. This thread is your home and stays open across tasks. Work out your role from what the user says, then pick a short kebab-case name for it and set it as this thread's title (t3_thread_update, threadId ${bot.id}). Do not ask the user for a name or instructions.`,
     `A message that opens with [room] comes from a group room. Your final answer is posted there as is, so write only what the room should read. Mention @another-bot to wake it. Answer exactly ${NO_REPLY} when you have nothing to add.`,
     `The user's handle is @${userHandle}. In group rooms, only ping @${userHandle} when you genuinely need the user's input, approval, or review; normal bot-to-bot talk should stay ambient so it only lights up subtly without notifying.`,
-    `Your subagents share a normal group room named #subagents under your thread. It stays quiet to the user unless they join or someone explicitly pings @${userHandle}. Coordinate subagents there (assign work, @ping one or several, or @!whisper to keep focus), and let peer subagents talk directly to each other there via channel_post/channel_read.`,
+    `You decide how to organize subagents into group rooms under you: keep them in one general #subagents room, or create topic-specific subagent rooms via channel_spawn_subchat (e.g. #tiktok-studio). They stay quiet to the user unless they join or someone explicitly pings @${userHandle}. Coordinate subagents there (@ping to wake, @!whisper for private guidance), and when a subagent group's task is finished and you won't reuse it, archive it manually with channel_archive (recoverable in the Archived dropdown under you).`,
     "In DMs, replies notify the user by default unless muted; use dm_send_silent for minor mid-turn progress updates and dm_check_buffer to inspect any buffered notes the user left while you worked.",
     "Your memory outlives this conversation: load it with memo_wake when a task starts, and keep lasting facts, decisions and preferences with memo_note.",
     permissionsText(permissions, policy),
@@ -254,6 +257,88 @@ export const layer = Layer.effect(
 
     const readShell = (threadId: string) =>
       threads.getThreadShell(ThreadId.make(threadId)).pipe(Effect.orElseSucceed(() => null));
+
+    const buildSubagentProfiles = Effect.fn("RoomService.buildSubagentProfiles")(function* (
+      summaryChannels: ReadonlyArray<J3Channel>,
+      membersByChannel: ReadonlyArray<ReadonlyArray<J3ChannelMember>>,
+      registeredBots: ReadonlyArray<J3Agent>,
+    ) {
+      const botIdSet = new Set(registeredBots.map((bot) => bot.id));
+      const usedHandles = new Set(registeredBots.map((bot) => bot.name.toLowerCase()));
+      const candidates = new Map<
+        string,
+        { readonly inSubagentRoom: boolean; readonly fallbackParentThreadId: string | null }
+      >();
+      summaryChannels.forEach((channel, index) => {
+        const roomParentThreadId =
+          channel.kind === "subagent" && channel.parentChannelId?.startsWith("thread_")
+            ? channel.parentChannelId.slice("thread_".length)
+            : null;
+        for (const member of membersByChannel[index] ?? []) {
+          if (member.memberKind !== "agent") continue;
+          const prev = candidates.get(member.memberId);
+          candidates.set(member.memberId, {
+            inSubagentRoom: (prev?.inSubagentRoom ?? false) || channel.kind === "subagent",
+            fallbackParentThreadId: prev?.fallbackParentThreadId ?? roomParentThreadId,
+          });
+        }
+      });
+
+      const sortedIds = [...candidates.keys()].sort();
+      const profiles: Array<J3SubagentProfile> = [];
+      for (const memberId of sortedIds) {
+        const meta = candidates.get(memberId);
+        if (!meta) continue;
+        const shell = yield* readShell(memberId);
+        const isSubagent =
+          shell?.lineage.relationshipToParent === "subagent" ||
+          (meta.inSubagentRoom &&
+            memberId !== meta.fallbackParentThreadId &&
+            !botIdSet.has(memberId));
+        if (!isSubagent) continue;
+
+        const base = slugifySubagentHandle(shell?.title, memberId);
+        let handle = base;
+        let suffix = 2;
+        while (usedHandles.has(handle)) {
+          const tag = `-${suffix}`;
+          handle = `${base.slice(0, Math.max(1, 28 - tag.length)).replace(/-+$/g, "")}${tag}`;
+          suffix += 1;
+        }
+        usedHandles.add(handle);
+
+        const rawTitle = shell?.title.trim() ?? "";
+        const isRawDelegated = /^thread[-:_]delegated[-:_]task\b/i.test(rawTitle);
+        const title =
+          rawTitle && !isRawDelegated && rawTitle !== "New thread" && rawTitle !== "New chat"
+            ? rawTitle
+            : handle;
+
+        profiles.push({
+          id: memberId,
+          handle,
+          title,
+          parentThreadId: shell?.lineage.parentThreadId ?? meta.fallbackParentThreadId ?? null,
+        });
+      }
+      return profiles;
+    });
+
+    const resolveWorkspaceSubagentProfiles = Effect.fn(
+      "RoomService.resolveWorkspaceSubagentProfiles",
+    )(function* (registeredBots?: ReadonlyArray<J3Agent>) {
+      const [allChannels, allBots] = yield* Effect.all([
+        channels.listChannels(),
+        registeredBots ? Effect.succeed(registeredBots) : agents.listAgents(),
+      ]);
+      const summaryChannels = allChannels.filter(
+        (channel) => channel.kind === "group" || channel.kind === "subagent",
+      );
+      const membersByChannel = yield* Effect.forEach(summaryChannels, (channel) =>
+        channels.listMembers(channel.id),
+      );
+      return yield* buildSubagentProfiles(summaryChannels, membersByChannel, allBots);
+    });
 
     const getUserHandle: RoomService["Service"]["getUserHandle"] = Effect.fn(
       "RoomService.getUserHandle",
@@ -504,13 +589,22 @@ export const layer = Layer.effect(
       ]);
       const latest = delta.entries.at(-1);
       if (latest === undefined) return;
+      const subagentProfiles = yield* resolveWorkspaceSubagentProfiles(bots).pipe(
+        Effect.orElseSucceed(() => [] as ReadonlyArray<J3SubagentProfile>),
+      );
+      const subagentHandleById = new Map(
+        subagentProfiles.map((profile) => [profile.id, profile.handle]),
+      );
       const botRecord = bots.find((candidate) => candidate.id === botId);
       const workerShell = botRecord
         ? yield* ensureRoomThread(room, botRecord, shell).pipe(Effect.orElseSucceed(() => shell))
         : shell;
       const nameOf = (senderId: string) => {
         const bot = bots.find((candidate) => candidate.id === senderId);
-        return bot ? `@${bot.name}` : senderId;
+        if (bot) return `@${bot.name}`;
+        const subHandle = subagentHandleById.get(senderId);
+        if (subHandle) return `@${subHandle}`;
+        return senderId;
       };
       const text = [
         `[room] #${room.title}, ${delta.entries.length} unread`,
@@ -642,9 +736,22 @@ export const layer = Layer.effect(
     };
 
     const post = Effect.fn("RoomService.post")(function* (input: J3PostChannelMessageInput) {
-      yield* syncBots();
+      const syncedBots = yield* syncBots();
       const room = yield* channels.getChannel(input.channelId);
-      const result = yield* channels.postMessage(input);
+      const subagentProfiles =
+        room !== null && (room.kind === "subagent" || room.kind === "group")
+          ? yield* resolveWorkspaceSubagentProfiles(syncedBots).pipe(
+              Effect.orElseSucceed(() => [] as ReadonlyArray<J3SubagentProfile>),
+            )
+          : [];
+      const handleToAgentId =
+        subagentProfiles.length > 0
+          ? new Map(subagentProfiles.map((profile) => [profile.handle, profile.id]))
+          : undefined;
+      const result = yield* channels.postMessage(
+        input,
+        handleToAgentId ? { handleToAgentId } : undefined,
+      );
       if (room === null) return result;
       if (
         input.senderKind === "agent" &&
@@ -654,8 +761,13 @@ export const layer = Layer.effect(
       ) {
         const userHandle = yield* getUserHandle();
         if (bodyPingsUser(input.body, userHandle)) {
-          const sender = (yield* agents.listAgents()).find((agent) => agent.id === input.senderId);
-          const senderLabel = sender ? `@${sender.name}` : input.senderId;
+          const sender = syncedBots.find((agent) => agent.id === input.senderId);
+          const subSender = subagentProfiles.find((profile) => profile.id === input.senderId);
+          const senderLabel = sender
+            ? `@${sender.name}`
+            : subSender
+              ? `@${subSender.handle}`
+              : input.senderId;
           const singleLine = input.body.replace(/\s+/g, " ").trim();
           const excerpt = singleLine.length > 140 ? `${singleLine.slice(0, 137)}...` : singleLine;
           yield* inbox.pingUserInbox({
@@ -1096,19 +1208,66 @@ export const layer = Layer.effect(
       if (subagentEntries.length === 0) return;
 
       const existingRooms = yield* channels.listChannels({ kind: "subagent" });
-      const roomsByParent = new Map<string, J3Channel>();
+      const defaultRoomsByParent = new Map<string, J3Channel>();
+      const allRoomsByParent = new Map<string, Array<J3Channel>>();
       for (const room of existingRooms) {
-        if (room.parentChannelId === null || roomsByParent.has(room.parentChannelId)) continue;
-        roomsByParent.set(room.parentChannelId, room);
+        if (room.parentChannelId === null) continue;
+        const list = allRoomsByParent.get(room.parentChannelId);
+        if (list) list.push(room);
+        else allRoomsByParent.set(room.parentChannelId, [room]);
+        if (
+          !room.archivedAt &&
+          room.title.toLowerCase() === "subagents" &&
+          !defaultRoomsByParent.has(room.parentChannelId)
+        ) {
+          defaultRoomsByParent.set(room.parentChannelId, room);
+        }
       }
       const memberCache = new Map<string, Set<string>>();
+      const assignedRoomByParentAndChild = new Map<string, J3Channel>();
+      for (const [parentChannelId, parentRooms] of allRoomsByParent) {
+        for (const room of parentRooms) {
+          const listed = yield* channels.listMembers(room.id);
+          const members = new Set(
+            listed
+              .filter((member) => member.memberKind === "agent")
+              .map((member) => member.memberId),
+          );
+          memberCache.set(room.id, members);
+          for (const memberId of members) {
+            const key = `${parentChannelId}:${memberId}`;
+            if (!assignedRoomByParentAndChild.has(key)) {
+              assignedRoomByParentAndChild.set(key, room);
+            }
+          }
+        }
+      }
       const childrenByRoomId = new Map<
         string,
         Array<{ readonly childId: string; readonly parentThreadId: string }>
       >();
       for (const child of subagentEntries) {
         const parentChannelId = `thread_${child.parentThreadId}`;
-        let room = roomsByParent.get(parentChannelId);
+        const existingAssignedRoom = assignedRoomByParentAndChild.get(
+          `${parentChannelId}:${child.childId}`,
+        );
+        if (existingAssignedRoom !== undefined) {
+          if (!existingAssignedRoom.archivedAt) {
+            setJ3ThreadContextPart(
+              child.childId,
+              "subagents_room",
+              [
+                "<subagents_room>",
+                `You are a member of the #${existingAssignedRoom.title} subagent group room (channelId: ${existingAssignedRoom.id}) under parent agent ${child.parentThreadId}.`,
+                "This room stays quiet to the user unless they join or someone explicitly pings them.",
+                "Use channel_read / channel_post to coordinate with the parent and peer subagents: prefer @!whisper when speaking to a single peer to keep focus, @ping when waking peers, and avoid noisy status chatter.",
+                "</subagents_room>",
+              ].join("\n"),
+            );
+          }
+          continue;
+        }
+        let room = defaultRoomsByParent.get(parentChannelId);
         if (room === undefined) {
           room = yield* channels.createChannel({
             kind: "subagent",
@@ -1117,7 +1276,7 @@ export const layer = Layer.effect(
             userJoined: false,
             pingByDefault: false,
           });
-          roomsByParent.set(parentChannelId, room);
+          defaultRoomsByParent.set(parentChannelId, room);
         }
         let members = memberCache.get(room.id);
         if (members === undefined) {
@@ -1153,7 +1312,7 @@ export const layer = Layer.effect(
           "subagents_room",
           [
             "<subagents_room>",
-            `You are a member of the #subagents group room (channelId: ${room.id}) under parent agent ${child.parentThreadId}.`,
+            `You are a member of the #${room.title} subagent group room (channelId: ${room.id}) under parent agent ${child.parentThreadId}.`,
             "This is a normal shared chat room for this parent's subagents. It stays quiet to the user unless they join or someone explicitly pings them.",
             "Use channel_read / channel_post to coordinate with the parent and peer subagents: prefer @!whisper when speaking to a single peer to keep focus, @ping when waking peers, and avoid noisy status chatter.",
             "</subagents_room>",
@@ -1162,7 +1321,12 @@ export const layer = Layer.effect(
         setJ3ThreadContextPart(
           child.parentThreadId,
           "subagents_room",
-          `<subagents_room>\nYour #subagents group room is ${room.id}. Coordinate your subagents there (normal group chat: @ping to wake, @!whisper for private guidance; quiet to the user unless joined or pinged).\n</subagents_room>`,
+          [
+            "<subagents_room>",
+            `Your default #${room.title} group room is ${room.id}. You decide how to organize subagents under you: keep them in #${room.title}, or create topic-specific subagent rooms via channel_spawn_subchat (e.g. #tiktok-studio).`,
+            "Coordinate subagents with @ping to wake or @!whisper for private guidance (quiet to the user unless joined or pinged). When a subagent group's task is finished and you won't reuse it, archive it manually with channel_archive (recoverable in the Archived dropdown under you).",
+            "</subagents_room>",
+          ].join("\n"),
         );
       }
 
@@ -1202,12 +1366,7 @@ export const layer = Layer.effect(
         for (const child of roomChildren) {
           const childShell = yield* readCachedShell(child.childId);
           if (childShell === null) continue;
-          const childLabel =
-            childShell.title.trim() &&
-            childShell.title.trim() !== "New thread" &&
-            childShell.title.trim() !== "New chat"
-              ? childShell.title.trim()
-              : child.childId.slice(0, 12);
+          const childHandle = slugifySubagentHandle(childShell.title, child.childId);
           const records = yield* getThreadRecords(
             { projectId: childShell.projectId, threadId: childShell.id },
             ["messages"],
@@ -1220,7 +1379,7 @@ export const layer = Layer.effect(
             if (msg.role === "user") {
               ported.push({
                 senderId: child.parentThreadId,
-                body: `@${childLabel}\n${text}`,
+                body: `@${childHandle}\n${text}`,
                 createdAt,
               });
             } else if (msg.role === "assistant") {
@@ -1394,10 +1553,14 @@ export const layer = Layer.effect(
           mentionCount: roomCounts[index]?.mentionCount ?? 0,
         };
       });
+      const subagentProfiles = yield* buildSubagentProfiles(summaryChannels, members, syncedBots);
       return {
         bots,
-        rooms: summaries.filter((summary) => summary.channel.kind === "group"),
+        rooms: summaries.filter(
+          (summary) => summary.channel.kind === "group" && !summary.channel.archivedAt,
+        ),
         subagentRooms: summaries.filter((summary) => summary.channel.kind === "subagent"),
+        subagentProfiles,
         policies: all.flatMap((channel) =>
           channel.t3ThreadId && channel.delegationPolicyJson
             ? [{ threadId: channel.t3ThreadId, policyJson: channel.delegationPolicyJson }]

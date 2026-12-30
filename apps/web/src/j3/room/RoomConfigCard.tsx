@@ -4,6 +4,8 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 import {
+  ArchiveIcon,
+  ArchiveX,
   ArrowLeftIcon,
   ChevronRightIcon,
   HashIcon,
@@ -31,7 +33,7 @@ import { j3Api } from "../j3Api";
 import { runJ3, useJ3Workspace } from "../j3Store";
 import { roomName } from "../roomName";
 import { SharedMediaSubmenu, SharedMediaSummaryRows } from "../SharedMediaSection";
-import { useBotHandle } from "../useBots";
+import { useRoomMembers } from "../useBots";
 
 type RoomEntry = ReturnType<typeof useJ3Workspace.getState>["workspace"]["rooms"][number];
 type RoomSubView = "root" | "members" | "media";
@@ -50,7 +52,7 @@ export function RoomConfigCard(props: {
   const { room, panelRef } = props;
   const { channel } = room;
   const bots = useJ3Workspace((state) => state.workspace.bots);
-  const botName = useBotHandle();
+  const members = useRoomMembers(room.botIds);
   const [nav, setNav] = useState<{
     readonly view: RoomSubView;
     readonly dir: "forward" | "back" | null;
@@ -184,6 +186,11 @@ export function RoomConfigCard(props: {
                         >
                           {roomName(channel.title)}
                         </span>
+                        {channel.archivedAt ? (
+                          <span className="shrink-0 text-2xs font-normal text-muted-foreground">
+                            Archived
+                          </span>
+                        ) : null}
                       </span>
                       <button
                         type="button"
@@ -234,20 +241,30 @@ export function RoomConfigCard(props: {
                       </span>
                       <span className="text-2xs text-muted-foreground">Owner</span>
                     </div>
-                    {room.botIds.map((id) => {
-                      const project = projectForBot(id);
-                      const isThinking = room.thinkingBotIds.includes(id);
+                    {members.map((member) => {
+                      const project = projectForBot(member.id);
+                      const isThinking = room.thinkingBotIds.includes(member.id);
+                      const normalizedTitle = member.title
+                        .normalize("NFKD")
+                        .toLowerCase()
+                        .replace(/[^a-z0-9]+/g, "-")
+                        .replace(/^-+|-+$/g, "");
+                      const showTitle =
+                        member.title !== "" &&
+                        normalizedTitle !== member.handle.toLowerCase() &&
+                        member.title.toLowerCase() !== member.handle.toLowerCase();
                       return (
                         <Link
-                          key={id}
+                          key={member.id}
                           to="/$environmentId/$threadId"
                           params={buildThreadRouteParams({
                             environmentId: panelRef.environmentId,
-                            threadId: ThreadId.make(id),
+                            threadId: ThreadId.make(member.id),
                           })}
                           className={cn(
                             THREAD_DETAILS_PANEL_ROW_CLASS,
                             "flex items-center justify-between",
+                            showTitle && "h-auto min-h-8 py-1.5",
                           )}
                         >
                           <span className="flex min-w-0 items-center gap-2.5">
@@ -256,8 +273,15 @@ export function RoomConfigCard(props: {
                             ) : (
                               <RobotIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
                             )}
-                            <span className="truncate text-inbox-title font-medium text-foreground/85">
-                              @{botName(id)}
+                            <span className="flex min-w-0 flex-col">
+                              <span className="truncate text-inbox-title font-medium text-foreground/85">
+                                @{member.handle}
+                              </span>
+                              {showTitle ? (
+                                <span className="truncate text-2xs font-normal text-muted-foreground">
+                                  {member.title}
+                                </span>
+                              ) : null}
                             </span>
                           </span>
                           <span className="ms-auto flex shrink-0 items-center gap-1 text-2xs text-muted-foreground">
@@ -287,6 +311,32 @@ export function RoomConfigCard(props: {
                 {/* Room actions */}
                 <div data-workspace-rows>
                   <div data-thread-details-block>
+                    {channel.kind === "group" || channel.kind === "subagent" ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void runJ3(
+                            channel.archivedAt
+                              ? "Could not unarchive group"
+                              : "Could not archive group",
+                            () => j3Api.archiveChannel(channel.id, !channel.archivedAt),
+                          )
+                        }
+                        className={cn(
+                          THREAD_DETAILS_PANEL_ROW_CLASS,
+                          "flex cursor-pointer items-center gap-2.5",
+                        )}
+                      >
+                        {channel.archivedAt ? (
+                          <ArchiveX aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                        ) : (
+                          <ArchiveIcon aria-hidden className={THREAD_DETAILS_PANEL_ICON_CLASS} />
+                        )}
+                        <span className={THREAD_DETAILS_PANEL_LABEL_CLASS}>
+                          {channel.archivedAt ? "Unarchive group" : "Archive group"}
+                        </span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       onClick={props.onDelete}

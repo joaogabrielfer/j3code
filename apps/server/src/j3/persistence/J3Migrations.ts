@@ -418,6 +418,12 @@ const migration007ArtifactState: J3Migration = {
     `.pipe(Effect.asVoid),
 };
 
+const migration008ChannelArchive: J3Migration = {
+  id: 8,
+  name: "008_j3_channel_archive",
+  run: (sql) => sql`ALTER TABLE j3_channels ADD COLUMN archived_at TEXT`.pipe(Effect.asVoid),
+};
+
 export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
   migration001Foundation,
   migration002PoliciesAndShelf,
@@ -426,6 +432,7 @@ export const J3_MIGRATIONS: ReadonlyArray<J3Migration> = [
   migration005UnifyMemoryTreeIds,
   migration006GraphsAndRoutines,
   migration007ArtifactState,
+  migration008ChannelArchive,
 ];
 
 export const J3_MIGRATION_HEAD = J3_MIGRATIONS[J3_MIGRATIONS.length - 1]?.id ?? 0;

@@ -2,7 +2,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useRef, useState } from "react";
 
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, J3Agent } from "@t3tools/contracts";
 import {
   AtSignIcon,
   BlocksIcon,
@@ -36,7 +36,7 @@ import { tokenizeJ3ComposerText } from "../j3ComposerHighlight";
 import { runJ3, useJ3Workspace } from "../j3Store";
 import { roomName } from "../roomName";
 import { DEFAULT_J3_SNIPPETS, isCursorInsideCodeFence } from "../silentTabComplete";
-import { useBotHandle } from "../useBots";
+import { useRoomMembers } from "../useBots";
 import { useJ3Query } from "../useJ3Query";
 
 const noop = () => {};
@@ -107,12 +107,12 @@ export function RoomComposer(props: {
   readonly onSent: () => Promise<void>;
 }) {
   const { room } = props;
-  const botName = useBotHandle();
   const allBots = useJ3Workspace((state) => state.workspace.bots);
+  const subagentProfiles = useJ3Workspace((state) => state.workspace.subagentProfiles);
   const allRooms = useJ3Workspace((state) => state.workspace.rooms);
   const userHandle = useJ3Workspace((state) => state.workspace.userHandle);
   const providers = useAtomValue(serverEnvironment.providersValueAtom(props.environmentId)) ?? [];
-  const bots = allBots.filter((bot) => room.botIds.includes(bot.id));
+  const members = useRoomMembers(room.botIds);
 
   const input = useRef<HTMLTextAreaElement>(null);
   const highlightRef = useRef<HTMLDivElement>(null);
@@ -151,25 +151,40 @@ export function RoomComposer(props: {
       const isWhisper = raw.startsWith("!");
       const cleanQ = (isWhisper ? raw.slice(1) : raw).toLowerCase();
       const prefix = isWhisper ? "@!" : "@";
-      const items: RoomMenuCandidate[] = bots
-        .filter((bot) => cleanQ === "" || bot.name.toLowerCase().includes(cleanQ))
+      const items: RoomMenuCandidate[] = members
+        .filter(
+          (member) =>
+            cleanQ === "" ||
+            member.handle.toLowerCase().includes(cleanQ) ||
+            member.title.toLowerCase().includes(cleanQ),
+        )
         .sort((a, b) => {
-          const aStarts = a.name.toLowerCase().startsWith(cleanQ) ? 0 : 1;
-          const bStarts = b.name.toLowerCase().startsWith(cleanQ) ? 0 : 1;
-          return aStarts - bStarts || a.name.localeCompare(b.name);
+          const aStarts = a.handle.toLowerCase().startsWith(cleanQ) ? 0 : 1;
+          const bStarts = b.handle.toLowerCase().startsWith(cleanQ) ? 0 : 1;
+          return aStarts - bStarts || a.handle.localeCompare(b.handle);
         })
-        .map((bot) => ({
-          id: `ping:${isWhisper ? "!" : ""}${bot.id}`,
-          kind: "agent",
-          iconKind: "agent",
-          trigger: `${prefix}${bot.name}`,
-          label: isWhisper
-            ? "Whisper privately"
-            : bot.kind === "daemon"
-              ? "Ping daemon"
-              : "Ping agent",
-          replacement: `${prefix}${bot.name} `,
-        }));
+        .map((member) => {
+          const hasDistinctTitle =
+            member.title !== "" &&
+            slugOf(member.title) !== member.handle.toLowerCase() &&
+            member.title.toLowerCase() !== member.handle.toLowerCase();
+          return {
+            id: `ping:${isWhisper ? "!" : ""}${member.id}`,
+            kind: "agent",
+            iconKind: "agent",
+            trigger: `${prefix}${member.handle}`,
+            label: isWhisper
+              ? "Whisper privately"
+              : hasDistinctTitle
+                ? member.title
+                : member.isSubagent
+                  ? "Ping subagent"
+                  : member.kind === "daemon"
+                    ? "Ping daemon"
+                    : "Ping agent",
+            replacement: `${prefix}${member.handle} `,
+          };
+        });
       if (!isWhisper && (cleanQ === "" || "all".startsWith(cleanQ))) {
         items.push({
           id: "ping:all",
@@ -391,20 +406,20 @@ export function RoomComposer(props: {
   })();
 
   const triggerKey = trigger ? `${trigger.kind}:${trigger.start}:${trigger.query}` : null;
-  const menuOpen =
-    trigger !== null &&
-    (trigger.kind === "slash" || trigger.query.trim().length > 0) &&
-    candidates.length > 0 &&
-    dismissedTriggerKey !== triggerKey;
+  const menuOpen = trigger !== null && candidates.length > 0 && dismissedTriggerKey !== triggerKey;
   const safeIndex = candidates.length === 0 ? 0 : Math.min(highlightedIndex, candidates.length - 1);
 
   const everyone = /(^|\s)@all\b/i.test(text);
-  const named = everyone ? bots : bots.filter((bot) => mentionOf(bot.name).test(text));
+  const named = everyone
+    ? members
+    : members.filter((member) => mentionOf(member.handle).test(text));
   const whispers =
     named.length > 0 &&
     !everyone &&
-    named.some((bot) =>
-      new RegExp(`(^|\\s)@!${bot.name.replace(/[^\w-]/g, "")}(?=$|[\\s.,:;!?])`, "i").test(text),
+    named.some((member) =>
+      new RegExp(`(^|\\s)@!${member.handle.replace(/[^\w-]/g, "")}(?=$|[\\s.,:;!?])`, "i").test(
+        text,
+      ),
     );
 
   const put = (next: string, nextCursor: number) => {
@@ -428,8 +443,8 @@ export function RoomComposer(props: {
   };
   const toggleWhisper = () => {
     let next = text;
-    for (const bot of named) {
-      next = next.replace(mentionOf(bot.name), `$1@${whispers ? "" : "!"}${bot.name}`);
+    for (const member of named) {
+      next = next.replace(mentionOf(member.handle), `$1@${whispers ? "" : "!"}${member.handle}`);
     }
     put(next, next.length);
   };
@@ -437,12 +452,12 @@ export function RoomComposer(props: {
     text.trim() === ""
       ? null
       : named.length === 0
-        ? "No bot will answer"
+        ? "No agent will answer"
         : whispers
           ? "Only they see this"
           : named.length === 1
-            ? "1 bot will answer"
-            : `${named.length} bots will answer`;
+            ? "1 agent will answer"
+            : `${named.length} agents will answer`;
   const pick = (candidate: RoomMenuCandidate) => {
     if (!trigger) return;
     const before = text.slice(0, trigger.start);
@@ -460,7 +475,16 @@ export function RoomComposer(props: {
     if (body === "" || sending) return;
     setSending(true);
     const sent = await runJ3("Could not send", () =>
-      j3Api.postChannelMessage({ channelId: room.channel.id, body }),
+      j3Api.postChannelMessage({
+        channelId: room.channel.id,
+        body,
+        ...(named.length > 0
+          ? {
+              deliveryMode: whispers ? "whisper" : "ping",
+              targetAgentIds: named.map((member) => member.id),
+            }
+          : {}),
+      }),
     );
     setSending(false);
     if (sent === null) return;
@@ -471,11 +495,46 @@ export function RoomComposer(props: {
 
   const submit = () => speech.submitAfterDictation((draft) => void send(draft));
 
+  const highlightBots: J3Agent[] = [...allBots];
+  const seenHighlightHandles = new Set(allBots.map((bot) => bot.name.toLowerCase()));
+  for (const member of members) {
+    const key = member.handle.toLowerCase();
+    if (seenHighlightHandles.has(key)) continue;
+    seenHighlightHandles.add(key);
+    highlightBots.push({
+      id: member.id,
+      name: member.handle,
+      systemPrompt: "",
+      providerInstanceId: null,
+      modelId: null,
+      memoryTreeId: "",
+      turnBudgetPerHour: 0,
+      capabilities: [],
+      createdAt: "",
+    });
+  }
+  for (const profile of subagentProfiles ?? []) {
+    const handle = slugOf(profile.handle);
+    if (!handle || seenHighlightHandles.has(handle)) continue;
+    seenHighlightHandles.add(handle);
+    highlightBots.push({
+      id: profile.id,
+      name: handle,
+      systemPrompt: "",
+      providerInstanceId: null,
+      modelId: null,
+      memoryTreeId: "",
+      turnBudgetPerHour: 0,
+      capabilities: [],
+      createdAt: "",
+    });
+  }
+
   // preserveMetrics keeps glyph widths identical to the underlying textarea so the caret never drifts.
   const highlightedSegments = tokenizeJ3ComposerText(
     text,
     {
-      bots: allBots,
+      bots: highlightBots,
       userHandle,
       envId: props.environmentId,
     },
@@ -684,12 +743,12 @@ export function RoomComposer(props: {
                         <PlusIcon aria-hidden="true" />
                       </MenuTrigger>
                       <MenuPopup side="top" align="start">
-                        {bots.map((bot) => (
-                          <MenuItem key={bot.id} onClick={() => toggleMention(bot.name)}>
+                        {members.map((member) => (
+                          <MenuItem key={member.id} onClick={() => toggleMention(member.handle)}>
                             <AtSignIcon />
-                            {named.includes(bot) && !everyone
-                              ? `Stop asking ${botName(bot.id)}`
-                              : `Ask ${botName(bot.id)}`}
+                            {named.includes(member) && !everyone
+                              ? `Stop asking @${member.handle}`
+                              : `Ask @${member.handle}`}
                           </MenuItem>
                         ))}
                         <MenuItem onClick={toggleEveryone}>

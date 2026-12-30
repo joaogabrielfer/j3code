@@ -282,9 +282,25 @@ const J3PingRefChip = memo(function J3PingRefChip(props: {
   const navigate = useNavigate();
   const lower = props.handle.toLowerCase();
   const userHandle = useJ3Workspace((state) => state.workspace.userHandle);
-  const bot = useJ3Workspace(
-    (state) => state.workspace.bots.find((b) => b.name.toLowerCase() === lower) ?? null,
-  );
+  const bot = useJ3Workspace((state) => {
+    const direct = state.workspace.bots.find((b) => b.name.toLowerCase() === lower);
+    if (direct) return direct;
+    const subagent = state.workspace.subagentProfiles?.find(
+      (s) => s.handle.toLowerCase() === lower,
+    );
+    if (subagent) {
+      return {
+        id: subagent.id,
+        name: subagent.handle,
+        kind: "bot" as const,
+        systemPrompt: subagent.title,
+        memoryTreeId: null,
+        createdAt: "",
+        updatedAt: "",
+      };
+    }
+    return null;
+  });
 
   if (lower === "all") {
     return (
@@ -428,9 +444,25 @@ const J3AgentRefChip = memo(function J3AgentRefChip(props: {
 }) {
   const navigate = useNavigate();
   const lower = props.handle.toLowerCase();
-  const bot = useJ3Workspace(
-    (state) => state.workspace.bots.find((b) => b.name.toLowerCase() === lower) ?? null,
-  );
+  const bot = useJ3Workspace((state) => {
+    const direct = state.workspace.bots.find((b) => b.name.toLowerCase() === lower);
+    if (direct) return direct;
+    const subagent = state.workspace.subagentProfiles?.find(
+      (s) => s.handle.toLowerCase() === lower,
+    );
+    if (subagent) {
+      return {
+        id: subagent.id,
+        name: subagent.handle,
+        kind: "bot" as const,
+        systemPrompt: subagent.title,
+        memoryTreeId: null,
+        createdAt: "",
+        updatedAt: "",
+      };
+    }
+    return null;
+  });
   const project = resolveProjectForBot(bot?.id, props.envId, props.projectSlug);
   const matchingRoom = useJ3Workspace((state) =>
     props.projectSlug === null

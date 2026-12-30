@@ -107,6 +107,7 @@ function reconcileWorkspace(
   const bots = reconcileSlice(prev.bots, next.bots);
   const rooms = reconcileSlice(prev.rooms, next.rooms);
   const subagentRooms = reconcileSlice(prev.subagentRooms, next.subagentRooms);
+  const subagentProfiles = reconcileSlice(prev.subagentProfiles, next.subagentProfiles);
   const policies = reconcileSlice(prev.policies, next.policies);
   const inbox = reconcileSlice(prev.inbox, next.inbox);
   const activity = reconcileSlice(prev.activity, next.activity);
@@ -121,6 +122,7 @@ function reconcileWorkspace(
     bots.changed ||
     rooms.changed ||
     subagentRooms.changed ||
+    subagentProfiles.changed ||
     policies.changed ||
     inbox.changed ||
     activity.changed ||
@@ -135,6 +137,7 @@ function reconcileWorkspace(
       bots: bots.value,
       rooms: rooms.value,
       ...(subagentRooms.value !== undefined ? { subagentRooms: subagentRooms.value } : {}),
+      ...(subagentProfiles.value !== undefined ? { subagentProfiles: subagentProfiles.value } : {}),
       policies: policies.value,
       inbox: inbox.value,
       activity: activity.value,

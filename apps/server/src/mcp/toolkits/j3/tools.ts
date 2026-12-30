@@ -625,6 +625,24 @@ const ChannelDelete = writing(
   }),
   true,
 );
+const ChannelArchive = writing(
+  "Archive or unarchive a room",
+  Tool.make("channel_archive", {
+    ...shared,
+    description:
+      "Archive (or unarchive with `archived: false`) a subagent or group room when its task is finished. Keeps the sidebar uncluttered while remaining recoverable in the Archived dropdown.",
+    parameters: Schema.Struct({
+      channelId: TrimmedNonEmptyString,
+      archived: Schema.optionalKey(Schema.Boolean),
+    }),
+    success: Schema.Struct({
+      channelId: Schema.String,
+      title: Schema.String,
+      archived: Schema.Boolean,
+      archivedAt: Schema.NullOr(Schema.String),
+    }),
+  }),
+);
 const ChannelMoveProject = writing(
   "Move room to project",
   Tool.make("channel_move_project", {
@@ -867,6 +885,7 @@ export const J3Toolkit = Toolkit.make(
   ChannelAddMember,
   ChannelJoin,
   ChannelDelete,
+  ChannelArchive,
   ChannelMoveProject,
   BotMake,
   BotRemove,
