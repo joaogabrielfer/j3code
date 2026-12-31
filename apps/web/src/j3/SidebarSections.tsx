@@ -29,6 +29,7 @@ import { openNewRoom } from "./NewRoomDialog";
 import { roomName } from "./roomName";
 import { OLD_AFTER_MS } from "./sidebarLens";
 import { SidebarSigil } from "./SidebarSigil";
+import { isRoomWorkerThread } from "./sidebarTree";
 import { SidebarTreeRails, treeIndent } from "./SidebarTreeRails";
 import { useStartChat } from "./useStartChat";
 
@@ -111,7 +112,10 @@ export function SidebarInboxRow(props?: { readonly attentionCount?: number }) {
   const inboxCount = useJ3Workspace((state) => state.workspace.inbox.length);
   const policies = useJ3Workspace((state) => state.workspace.policies);
   const mentionCount = useJ3Workspace((state) =>
-    state.workspace.rooms.reduce((sum, room) => sum + (room.mentionCount ?? 0), 0),
+    state.workspace.rooms.reduce(
+      (sum, room) => sum + (room.channel.archivedAt ? 0 : (room.mentionCount ?? 0)),
+      0,
+    ),
   );
   const threads = useQuietThreadShells();
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
@@ -121,6 +125,7 @@ export function SidebarInboxRow(props?: { readonly attentionCount?: number }) {
     if (
       thread.archivedAt !== null ||
       thread.deletedAt !== null ||
+      isRoomWorkerThread(thread) ||
       thread.lineage.relationshipToParent === "subagent" ||
       mutedThreadIds.has(String(thread.id))
     ) {

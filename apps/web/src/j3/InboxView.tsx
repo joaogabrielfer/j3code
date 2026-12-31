@@ -37,6 +37,7 @@ import { useUiStateStore } from "../uiStateStore";
 import { j3Api } from "./j3Api";
 import { getMutedThreadIds, runJ3, threadChannelId, useJ3Workspace } from "./j3Store";
 import { BotAvatar } from "./room/BotAvatar";
+import { isRoomWorkerThread } from "./sidebarTree";
 import { useBotName } from "./useBots";
 import { useJ3Query } from "./useJ3Query";
 
@@ -337,6 +338,7 @@ export function InboxView() {
 
   // Build live parent -> active subagent topology graph for the Live Fleet pane.
   const workingEntries = liveThreads.flatMap((thread) => {
+    if (isRoomWorkerThread(thread)) return [];
     const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt: undefined });
     return WORKING_STATUSES.has(status) ? [{ thread, status }] : [];
   });
@@ -390,9 +392,10 @@ export function InboxView() {
   const activeRooms = rooms.filter((room) => room.thinkingBotIds.length > 0);
   const totalWorkingCount = workingEntries.length + activeRooms.length;
 
-  // Unread unmuted DM replies behave like pings in Inbox (excluding subagents & attention items already listed).
+  // Unread unmuted DM replies behave like pings in Inbox (excluding room workers, subagents & attention items already listed).
   const attentionThreadIds = new Set(agentsNeedingYou.map((entry) => String(entry.thread.id)));
   const unreadDmThreads = liveThreads.filter((thread) => {
+    if (isRoomWorkerThread(thread)) return false;
     if (thread.lineage.relationshipToParent === "subagent") return false;
     if (mutedThreadIds.has(String(thread.id))) return false;
     if (attentionThreadIds.has(String(thread.id))) return false;
