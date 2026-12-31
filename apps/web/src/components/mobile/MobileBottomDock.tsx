@@ -17,40 +17,121 @@ import { useStartChat } from "~/j3/useStartChat";
 import { cn } from "~/lib/utils";
 import { selectThreadRightPanelState, useRightPanelStore } from "~/rightPanelStore";
 
-const KEYBOARD_HEIGHT_THRESHOLD_PX = 180;
+const KEYBOARD_HEIGHT_THRESHOLD_PX = 120;
+const VIEWPORT_WIDTH_RESET_THRESHOLD_PX = 60;
 
-function readKeyboardOpen(): boolean {
-  if (typeof window === "undefined") return false;
-  const viewport = window.visualViewport;
-  if (viewport === null) return false;
-  return window.innerHeight - viewport.height > KEYBOARD_HEIGHT_THRESHOLD_PX;
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button",
+  "checkbox",
+  "radio",
+  "range",
+  "file",
+  "hidden",
+  "submit",
+  "reset",
+]);
+
+function readViewportHeight(): number {
+  return Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight);
+}
+
+function readOrientationKey(): "landscape" | "portrait" | null {
+  const orientationType = window.screen?.orientation?.type;
+  if (typeof orientationType === "string" && orientationType.length > 0) {
+    return orientationType.startsWith("landscape") ? "landscape" : "portrait";
+  }
+  return null;
+}
+
+function isTextEntryElement(element: Element | null): boolean {
+  if (element === null) return false;
+  if (element instanceof HTMLTextAreaElement) return true;
+  if (element instanceof HTMLInputElement) {
+    return !NON_TEXT_INPUT_TYPES.has(element.type.toLowerCase());
+  }
+  const contentEditable = element.getAttribute("contenteditable");
+  if (contentEditable === "" || contentEditable === "true") return true;
+  if (element instanceof HTMLElement && element.isContentEditable) return true;
+  return false;
+}
+
+function isCoarseTextEntryFocused(): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") return false;
+  if (typeof window.matchMedia !== "function") return false;
+  if (!window.matchMedia("(pointer: coarse)").matches) return false;
+  return isTextEntryElement(document.activeElement);
 }
 
 function useMobileKeyboardOpen(enabled: boolean): boolean {
-  const [open, setOpen] = useState(() => (enabled ? readKeyboardOpen() : false));
+  const [open, setOpen] = useState(() => (enabled ? isCoarseTextEntryFocused() : false));
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks external visualViewport height changes for the virtual keyboard
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks external viewport and focus state for the virtual keyboard
   useEffect(() => {
     if (!enabled) return;
 
+    let disposed = false;
     let frameId: number | null = null;
+    let lastWidth = window.innerWidth;
+    let lastOrientation = readOrientationKey();
+    let restingHeight = readViewportHeight();
+
+    const sync = () => {
+      if (disposed) return;
+      const width = window.innerWidth;
+      const currentHeight = readViewportHeight();
+      const orientation = readOrientationKey();
+      const orientationChanged =
+        orientation !== null && lastOrientation !== null && orientation !== lastOrientation;
+      if (orientationChanged || Math.abs(width - lastWidth) > VIEWPORT_WIDTH_RESET_THRESHOLD_PX) {
+        lastOrientation = orientation;
+        lastWidth = width;
+        restingHeight = currentHeight;
+      } else {
+        lastOrientation = orientation;
+        restingHeight = Math.max(restingHeight, currentHeight);
+      }
+
+      // iOS 26 interactive-widget=resizes-content shrinks innerHeight alongside visualViewport.height,
+      // so compare against the resting height rather than innerHeight - visualViewport.height.
+      const heightShrank = restingHeight - currentHeight > KEYBOARD_HEIGHT_THRESHOLD_PX;
+      setOpen(heightShrank || isCoarseTextEntryFocused());
+    };
+
     const scheduleSync = () => {
       if (frameId !== null) window.cancelAnimationFrame(frameId);
       frameId = window.requestAnimationFrame(() => {
         frameId = null;
-        setOpen(readKeyboardOpen());
+        sync();
       });
+    };
+
+    const handleOrientationChange = () => {
+      lastWidth = window.innerWidth;
+      lastOrientation = readOrientationKey();
+      restingHeight = readViewportHeight();
+      scheduleSync();
+    };
+
+    const handleFocusChange = () => {
+      queueMicrotask(sync);
     };
 
     const viewport = window.visualViewport;
     viewport?.addEventListener("resize", scheduleSync);
     window.addEventListener("resize", scheduleSync);
+    window.addEventListener("orientationchange", handleOrientationChange);
+    document.addEventListener("focusin", handleFocusChange);
+    document.addEventListener("focusout", handleFocusChange);
     scheduleSync();
 
     return () => {
+      disposed = true;
       if (frameId !== null) window.cancelAnimationFrame(frameId);
       viewport?.removeEventListener("resize", scheduleSync);
       window.removeEventListener("resize", scheduleSync);
+      window.removeEventListener("orientationchange", handleOrientationChange);
+      document.removeEventListener("focusin", handleFocusChange);
+      document.removeEventListener("focusout", handleFocusChange);
     };
   }, [enabled]);
 
