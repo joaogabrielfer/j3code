@@ -524,7 +524,7 @@ export const layer = Layer.effect(
 
     const ensureRoomThread = Effect.fn("RoomService.ensureRoomThread")(function* (
       room: J3Channel,
-      bot: J3Agent,
+      bot: Pick<J3Agent, "id" | "name">,
       homeShell: NonNullable<
         Awaited<ReturnType<typeof readShell> extends Effect.Effect<infer A, any, any> ? A : never>
       >,
@@ -576,7 +576,12 @@ export const layer = Layer.effect(
       registerJ3RoomWorkerThread(String(targetThreadId), bot.id);
       setJ3TurnContext(String(targetThreadId), contextText);
       const created = yield* readShell(String(targetThreadId));
-      return created ?? homeShell;
+      if (created === null) {
+        return yield* new J3OperationError({
+          message: "Room worker thread was not found after creation.",
+        });
+      }
+      return created;
     });
 
     const wake: (input: {
@@ -611,9 +616,11 @@ export const layer = Layer.effect(
         subagentProfiles.map((profile) => [profile.id, profile.handle]),
       );
       const botRecord = bots.find((candidate) => candidate.id === botId);
-      const workerShell = botRecord
-        ? yield* ensureRoomThread(room, botRecord, shell).pipe(Effect.orElseSucceed(() => shell))
-        : shell;
+      const memberAgent: Pick<J3Agent, "id" | "name"> = botRecord ?? {
+        id: botId,
+        name: subagentHandleById.get(botId) ?? slugifySubagentHandle(shell.title, botId),
+      };
+      const workerShell = yield* ensureRoomThread(room, memberAgent, shell);
       const nameOf = (senderId: string) => {
         const bot = bots.find((candidate) => candidate.id === senderId);
         if (bot) return `@${bot.name}`;
@@ -621,8 +628,9 @@ export const layer = Layer.effect(
         if (subHandle) return `@${subHandle}`;
         return senderId;
       };
+      const roomLabel = room.kind === "agent_dm" ? `⇄ ${room.title}` : `#${room.title}`;
       const text = [
-        `[room] #${room.title}, ${delta.entries.length} unread`,
+        `[room] ${roomLabel}, ${delta.entries.length} unread`,
         ...delta.entries.map(
           (entry) =>
             `${nameOf(entry.senderId)}${entry.tag === "ambient" ? "" : ` (${entry.tag})`}: ${entry.body}`,

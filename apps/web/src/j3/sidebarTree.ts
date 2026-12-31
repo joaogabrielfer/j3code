@@ -20,9 +20,9 @@ const keyOf = (thread: Pick<Thread, "environmentId">, id: string) =>
 const parentIdOf = (thread: Thread) =>
   thread.forkedFrom?.type === "run" ? thread.forkedFrom.threadId : thread.lineage.parentThreadId;
 
-const ROOM_WORKER_TITLE_RE = /^#[^\n]+\s·\s@/;
+const ROOM_WORKER_TITLE_RE = /^(?:#|⇄\s)[^\n]+\s·\s@/;
 
-/** Room worker side-chats (#room · @bot) are internal execution threads and stay out of the sidebar. */
+/** Room worker side-chats (#room · @bot or ⇄ dm · @bot) are internal execution threads and stay out of the sidebar. */
 export const isRoomWorkerThread = (thread: Thread) =>
   thread.lineage.sideChat === true && ROOM_WORKER_TITLE_RE.test(thread.title);
 

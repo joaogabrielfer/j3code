@@ -21,6 +21,7 @@ import {
 } from "~/classicIcons";
 
 import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
+import { isRoomWorkerThread } from "../j3/sidebarTree";
 import { isWindowsPlatform } from "../lib/utils";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
@@ -184,6 +185,7 @@ export function startThreadNotifications(
   ) => {
     const { thread, status } = state;
     if (
+      (isRoomWorkerThread(thread) && kind === "completion") ||
       !inProjectScope(environmentId, thread) ||
       registry
         .get(environmentThreadShells.hiddenThreadKeysAtom)
