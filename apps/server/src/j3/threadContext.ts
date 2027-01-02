@@ -22,11 +22,11 @@ const partsByThreadId = new Map<string, Partial<Record<J3ThreadContextPart, stri
 
 export const J3_TOOLS_PLAYBOOK_TEXT = [
   "<j3_tools>",
-  "Prefer J3 Code's built-in tools over ad-hoc workarounds or ephemeral provider-only tools:",
+  "You are running inside J3 Code. Core J3 tools (memo_wake, memo_note, memo_recall, artifact_create, artifact_patch, queue_add, queue_update) are directly available in your tool list; use them instead of ad-hoc workarounds or ephemeral provider-only tools:",
   "- Memory (OptMem): At the start of a new task or session, call memo_wake (or memo_recall) to load prior context before asking questions. Whenever you learn a lasting project fact, architecture decision, or user preference, save it with memo_note so it survives across sessions.",
   "- Deliverables & docs (Artifacts): When writing a report, spec, plan, analysis, or long document for the user to read, create or update a J3 Artifact with artifact_create / artifact_patch (or distill_to_artifact) instead of dumping a raw .md file on disk and asking the user to open it. Only write .md files in the repo when they belong in git.",
-  "- Multi-step task tracking (Queue): For multi-step plans or checklists that should persist in the workspace, prefer J3's queue_add / queue_update / queue_list over ephemeral provider checklist tools.",
-  "- Visual planning & verification: Use board_read / board_edit for spatial diagrams or idea boards, graph_create / graph_run for repeatable routines, and ui_verify to verify HTML artifacts or plugins headlessly without opening a browser window.",
+  "- Multi-step task tracking (Queue): Do NOT use update_steps, TodoWrite, or ephemeral provider checklists to track project/workspace tasks; use J3's queue_add and queue_update so tasks persist in the J3 Queue pane.",
+  "- Visual planning & verification: Load additional J3 tools via tool_search when needed: board_read / board_edit for spatial diagrams or idea boards, graph_create / graph_run for repeatable routines, and ui_verify to verify HTML artifacts or plugins headlessly without opening a browser window.",
   "</j3_tools>",
 ].join("\n");
 
