@@ -94,6 +94,7 @@ import { hasExplicitJ3ThreadPolicy, isJ3ThreadPolicyCacheSynced } from "../j3/Ro
 import {
   getJ3DefaultPolicy,
   getJ3EffectivePolicy,
+  isRegisteredJ3Bot,
   setJ3ThreadContextPart,
 } from "../j3/threadContext.ts";
 import * as Clock from "effect/Clock";
@@ -426,7 +427,8 @@ const j3EffectivePolicyForThread = Effect.fn("OrchestratorMcpService.j3Effective
     const scratch = yield* folders
       .isScratchProject(projectId)
       .pipe(Effect.orElseSucceed(() => false));
-    if (!scratch) return effective;
+    // Global bots live in the scratch project but keep full default agent permissions.
+    if (!scratch || isRegisteredJ3Bot(String(threadId))) return effective;
     const base = effective ?? defaultJ3EffectivePolicy();
     const explicitOverride = isJ3ThreadPolicyCacheSynced()
       ? hasExplicitJ3ThreadPolicy(String(threadId))
@@ -434,8 +436,14 @@ const j3EffectivePolicyForThread = Effect.fn("OrchestratorMcpService.j3Effective
     if (explicitOverride || (effective !== null && !j3PolicyMatchesDefault(effective))) {
       return base;
     }
-    if (base.permissions.spawnSubagents !== "allow") return base;
-    const permissions = { ...base.permissions, spawnSubagents: "ask" as const };
+    const downgrade = (level: "allow" | "ask" | "deny") => (level === "allow" ? "ask" : level);
+    const permissions = {
+      ...base.permissions,
+      spawnSubagents: downgrade(base.permissions.spawnSubagents),
+      siblingThreads: downgrade(base.permissions.siblingThreads),
+      modifyOtherAgents: downgrade(base.permissions.modifyOtherAgents),
+      manageRoomsAndSharing: downgrade(base.permissions.manageRoomsAndSharing),
+    };
     return { policy: { ...base.policy, permissions }, permissions };
   },
 );

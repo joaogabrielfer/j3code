@@ -60,6 +60,8 @@ import { useThreadRouteTarget } from "./useThreadRouteTarget";
 import { readUnloadedThreadCount } from "../state/olderSettledShelf";
 import { resolveProjectDefaultProviderModelSelection } from "../providerInstances";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
+import { j3Api } from "../j3/j3Api";
+import { useJ3Workspace } from "../j3/j3Store";
 
 export const LAST_USED_PROJECT_STORAGE_KEY = "t3code:last-used-project:v1";
 export const lastUsedProjectKeySchema = Schema.NullOr(Schema.String);
@@ -440,6 +442,13 @@ export function createNewThreadHandler(router: AnyRouter) {
         params: { draftId },
         replace: options?.replace ?? false,
       });
+      if (
+        project !== undefined &&
+        !project.isScratch &&
+        useJ3Workspace.getState().status === "ready"
+      ) {
+        void j3Api.makeBot(threadId).catch(() => undefined);
+      }
       return { draftId, threadId };
     })();
   };

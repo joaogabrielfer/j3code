@@ -25,10 +25,12 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FiberSet from "effect/FiberSet";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as NodeCrypto from "node:crypto";
 
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import { AgentRegistryService, normalizeAgentHandle } from "./AgentRegistryService.ts";
 import {
   ChannelOrchestratorService,
@@ -41,6 +43,7 @@ import { InboxActivityService } from "./InboxActivityService.ts";
 import { J3Database } from "./persistence/J3Database.ts";
 import { RefGraphService } from "./RefGraphService.ts";
 import {
+  J3_TOOLS_PLAYBOOK_TEXT,
   isJ3RoomWorkerThread,
   registerJ3CrossDmPingHandler,
   registerJ3RoomWorkerThread,
@@ -58,6 +61,9 @@ const UNTITLED = "new-thread";
 const PROVISIONAL_NAME = /^bot-[a-z0-9]{6}$/;
 const PROVISIONAL_BOT_HANDLE = /^bot-[0-9a-f]{6}$/;
 const VALID_BOT_HANDLE = /^[a-z0-9]+(?:-[a-z0-9]+){0,3}$/;
+const SCRATCH_INACTIVE_ARCHIVE_MS = 24 * 60 * 60 * 1000;
+const PROJECT_AGENT_INACTIVE_ARCHIVE_MS = 7 * 24 * 60 * 60 * 1000;
+const AUTO_ARCHIVE_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
 const explicitThreadPolicyIds = new Set<string>();
 let threadPolicyCacheSynced = false;
 
@@ -150,7 +156,7 @@ export const botContextText = (
     `You decide how to organize subagents into group rooms under you: always pass a short kebab-case topic \`room\` name on \`delegate_task\` (e.g. \`room: "site-research"\`, \`room: "tiktok-studio"\`) to group related subagents together; avoid leaving \`room\` blank or creating a generic #subagents room unless it is truly an unrelated misc batch (and avoid one room per single misc subagent). Always use \`delegate_task\` (never native provider subagent tools) so allowed model policies and rooms apply. Subagent rooms stay quiet to the user unless they join or someone explicitly pings @${userHandle}. Coordinate subagents there (@ping to wake, @!whisper for private guidance), and when a subagent group's task is finished and you won't reuse it, archive it manually with channel_archive (recoverable in the Archived dropdown under you).`,
     "For quick 1:1 handoffs with another agent without creating a persistent project group, use agent_dm, and archive it with channel_archive once done (auto-archives after 24h inactive by default).",
     "In DMs, replies notify the user by default unless muted; use dm_send_silent for minor mid-turn progress updates and dm_check_buffer to inspect any buffered notes the user left while you worked.",
-    "Your memory outlives this conversation: load it with memo_wake when a task starts, and keep lasting facts, decisions and preferences with memo_note.",
+    J3_TOOLS_PLAYBOOK_TEXT,
     permissionsText(permissions, policy),
     "</persistent_bot>",
   ].join("\n");
@@ -487,13 +493,125 @@ export const layer = Layer.effect(
       }).pipe(Effect.ignore({ log: true }));
     });
 
+    let lastAutoArchiveSweepAt = 0;
+
+    const ensureProjectAgents = Effect.fn("RoomService.ensureProjectAgents")(function* (
+      known: ReadonlyArray<J3Agent>,
+    ) {
+      const folders = Option.getOrUndefined(
+        yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders),
+      );
+      if (folders === undefined) return known;
+      const knownIds = new Set(known.map((agent) => agent.id));
+      const taken = new Set(known.map((agent) => agent.name));
+      const activeEntries = yield* listActiveThreadLineageEntries;
+      let added = false;
+      for (const entry of activeEntries) {
+        if (
+          knownIds.has(entry.id) ||
+          entry.relationshipToParent === "subagent" ||
+          isJ3RoomWorkerThread(entry.id)
+        ) {
+          continue;
+        }
+        const shell = yield* readShell(entry.id);
+        if (
+          shell === null ||
+          shell.archivedAt !== null ||
+          shell.deletedAt !== null ||
+          shell.lineage.relationshipToParent === "subagent" ||
+          shell.lineage.sideChat === true ||
+          shell.lineage.workflowStep === true
+        ) {
+          continue;
+        }
+        const scratch = yield* folders
+          .isScratchProject(shell.projectId)
+          .pipe(Effect.orElseSucceed(() => true));
+        if (scratch) continue;
+        const suffix = NodeCrypto.createHash("sha256").update(entry.id).digest("hex").slice(0, 6);
+        let initialName = `bot-${suffix}`;
+        if (shell.latestRunId !== null) {
+          const baseHandle = normalizeAgentHandle(shell.title.slice(0, MAX_HANDLE));
+          if (baseHandle !== "" && baseHandle !== UNTITLED) {
+            let candidate = baseHandle;
+            let n = 2;
+            while (taken.has(candidate)) {
+              candidate = `${baseHandle}-${n}`;
+              n += 1;
+            }
+            initialName = candidate;
+          }
+        }
+        const now = new Date().toISOString();
+        yield* sql`
+          INSERT OR IGNORE INTO j3_agents (
+            id, name, system_prompt, memory_tree_id, turn_budget_per_hour, capabilities_json, created_at
+          ) VALUES (
+            ${entry.id}, ${initialName}, '', ${`mem_thread_${entry.id}`}, 30, '[]', ${now}
+          )
+        `.pipe(Effect.ignore({ log: true }));
+        knownIds.add(entry.id);
+        taken.add(initialName);
+        added = true;
+        yield* refreshContext(entry.id).pipe(Effect.ignore({ log: true }));
+      }
+      return added ? yield* agents.listAgents() : known;
+    });
+
+    const autoArchiveInactiveThreads = Effect.fn("RoomService.autoArchiveInactiveThreads")(
+      function* (registeredBotIds: ReadonlySet<string>) {
+        const nowMs = Date.now();
+        if (nowMs - lastAutoArchiveSweepAt < AUTO_ARCHIVE_SWEEP_INTERVAL_MS) return;
+        lastAutoArchiveSweepAt = nowMs;
+        const folders = Option.getOrUndefined(
+          yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders),
+        );
+        if (folders === undefined) return;
+        const activeEntries = yield* listActiveThreadLineageEntries;
+        for (const entry of activeEntries) {
+          if (entry.relationshipToParent === "subagent" || isJ3RoomWorkerThread(entry.id)) continue;
+          const shell = yield* readShell(entry.id);
+          if (
+            shell === null ||
+            shell.archivedAt !== null ||
+            shell.deletedAt !== null ||
+            shell.activeRunId !== null ||
+            shell.lineage.relationshipToParent === "subagent" ||
+            shell.lineage.sideChat === true ||
+            shell.lineage.workflowStep === true
+          ) {
+            continue;
+          }
+          const scratch = yield* folders
+            .isScratchProject(shell.projectId)
+            .pipe(Effect.orElseSucceed(() => false));
+          // Global bots (registered in j3_agents inside the scratch project) never expire.
+          if (scratch && registeredBotIds.has(entry.id)) continue;
+          const maxInactiveMs = scratch
+            ? SCRATCH_INACTIVE_ARCHIVE_MS
+            : PROJECT_AGENT_INACTIVE_ARCHIVE_MS;
+          const lastActiveMs = DateTime.toEpochMillis(shell.updatedAt);
+          if (!Number.isFinite(lastActiveMs) || nowMs - lastActiveMs < maxInactiveMs) continue;
+          yield* threads
+            .dispatch({
+              type: "thread.archive",
+              commandId: CommandId.make(`j3-auto-archive:${entry.id}:${nowMs}`),
+              threadId: shell.id,
+            })
+            .pipe(Effect.ignore({ log: true }));
+        }
+      },
+    );
+
     /** A bot answers to its thread's title, first the generated one, then the name it picks. */
     const syncBots = Effect.fn("RoomService.syncBots")(function* () {
       yield* syncThreadPolicyCache().pipe(Effect.ignore({ log: true }));
-      const known = yield* agents.listAgents();
+      const known = yield* ensureProjectAgents(yield* agents.listAgents());
       const taken = new Set(known.map((agent) => agent.name));
       const bots: J3Agent[] = [];
       for (const agent of known) {
+        setRegisteredJ3Bot(agent.id, true);
         const shell = yield* readShell(agent.id);
         // Rows from before bots were threads have no thread to answer from.
         if (shell === null) continue;
@@ -1526,6 +1644,9 @@ export const layer = Layer.effect(
       const syncedBots = yield* syncBots();
       yield* ensureSubagentRooms();
       yield* channels.autoArchiveInactiveAgentDms().pipe(Effect.ignore({ log: true }));
+      yield* autoArchiveInactiveThreads(new Set(syncedBots.map((bot) => bot.id))).pipe(
+        Effect.ignore({ log: true }),
+      );
       const [all, unread, activity, userHandle, defaultConfig, dmCountRows] = yield* Effect.all([
         channels.listChannels(),
         inbox.listInbox("unread"),

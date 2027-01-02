@@ -20,6 +20,16 @@ const PART_ORDER: ReadonlyArray<J3ThreadContextPart> = [
 
 const partsByThreadId = new Map<string, Partial<Record<J3ThreadContextPart, string>>>();
 
+export const J3_TOOLS_PLAYBOOK_TEXT = [
+  "<j3_tools>",
+  "Prefer J3 Code's built-in tools over ad-hoc workarounds or ephemeral provider-only tools:",
+  "- Memory (OptMem): At the start of a new task or session, call memo_wake (or memo_recall) to load prior context before asking questions. Whenever you learn a lasting project fact, architecture decision, or user preference, save it with memo_note so it survives across sessions.",
+  "- Deliverables & docs (Artifacts): When writing a report, spec, plan, analysis, or long document for the user to read, create or update a J3 Artifact with artifact_create / artifact_patch (or distill_to_artifact) instead of dumping a raw .md file on disk and asking the user to open it. Only write .md files in the repo when they belong in git.",
+  "- Multi-step task tracking (Queue): For multi-step plans or checklists that should persist in the workspace, prefer J3's queue_add / queue_update / queue_list over ephemeral provider checklist tools.",
+  "- Visual planning & verification: Use board_read / board_edit for spatial diagrams or idea boards, graph_create / graph_run for repeatable routines, and ui_verify to verify HTML artifacts or plugins headlessly without opening a browser window.",
+  "</j3_tools>",
+].join("\n");
+
 const formatFallbackWorkspacePolicy = (threadId: string): string => {
   const effective = getJ3EffectivePolicy(threadId);
   if (effective === null) return "";
@@ -40,6 +50,7 @@ const formatFallbackWorkspacePolicy = (threadId: string): string => {
     '- When delegating subagents with delegate_task, always pass a short kebab-case topic `room` name (e.g. `room: "site-research"`, `room: "auth-fix"`) to group related subagents under you instead of creating a generic #subagents room. Archive finished subagent rooms with channel_archive.',
   );
   lines.push("</j3_workspace_policy>");
+  lines.push(J3_TOOLS_PLAYBOOK_TEXT);
   return lines.join("\n");
 };
 
