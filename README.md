@@ -8,6 +8,13 @@
   A personal Agent OS for orchestrating multi-agent chats, persistent bots, shared artifacts, spatial idea boards, programmable routine graphs, and project-scoped plugins.
 </p>
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/j3/screenshot-dark.png">
+    <img src="assets/j3/screenshot-light.png" alt="J3 Code showing a multi-agent room beside the Idea Board" width="100%">
+  </picture>
+</p>
+
 > **Unofficial Fork Notice:** J3 Code is an independent, unofficial fork based on the MIT-licensed source code of T3 Code (and refurnish). It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.
 
 ## What's in J3 Code
