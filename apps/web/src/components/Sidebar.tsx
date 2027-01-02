@@ -2108,7 +2108,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }),
     });
     const target = entry?.targetProject ?? group;
-    void handleNewThread(scopeProjectRef(target.environmentId, target.id));
+    void handleNewThread(scopeProjectRef(target.environmentId, target.id)).then((draft) => {
+      if (draft && !target.isScratch) {
+        void j3Api.makeBot(draft.threadId).catch(() => undefined);
+      }
+    });
   });
   const handleProjectFolderContextMenu = useStableCallback(
     (
@@ -4644,7 +4648,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     });
     if (scopedProjectRef) {
       if (isMobile) setOpenMobile(false);
-      void handleNewThread(scopedProjectRef);
+      void handleNewThread(scopedProjectRef).then((draft) => {
+        const project = projectGroups.find(
+          (group) =>
+            group.environmentId === scopedProjectRef.environmentId &&
+            group.id === scopedProjectRef.projectId,
+        );
+        if (draft && !project?.isScratch) {
+          void j3Api.makeBot(draft.threadId).catch(() => undefined);
+        }
+      });
       return;
     }
     if (

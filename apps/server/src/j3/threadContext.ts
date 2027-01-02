@@ -20,10 +20,37 @@ const PART_ORDER: ReadonlyArray<J3ThreadContextPart> = [
 
 const partsByThreadId = new Map<string, Partial<Record<J3ThreadContextPart, string>>>();
 
+const formatFallbackWorkspacePolicy = (threadId: string): string => {
+  const effective = getJ3EffectivePolicy(threadId);
+  if (effective === null) return "";
+  const { policy, permissions } = effective;
+  const lines = [
+    "<j3_workspace_policy>",
+    `- Spawn subagents: ${permissions.spawnSubagents} (max parallel: ${policy.maxParallel}, max depth: ${policy.maxDepth}).`,
+  ];
+  if (policy.allowedWorkers.length > 0) {
+    lines.push(
+      `- Allowed subagent models: ${policy.allowedWorkers.join(", ")}. You MUST use delegate_task with one of these models; never use native provider subagent tools.`,
+    );
+  }
+  if (policy.defaultWorker) {
+    lines.push(`- Default subagent model: ${policy.defaultWorker}.`);
+  }
+  lines.push(
+    '- When delegating subagents with delegate_task, always pass a short kebab-case topic `room` name (e.g. `room: "site-research"`, `room: "auth-fix"`) to group related subagents under you instead of creating a generic #subagents room. Archive finished subagent rooms with channel_archive.',
+  );
+  lines.push("</j3_workspace_policy>");
+  return lines.join("\n");
+};
+
 export const j3TurnContext = (threadId: string): string => {
   const parts = partsByThreadId.get(threadId);
-  if (!parts) return "";
-  return PART_ORDER.map((part) => parts[part] ?? "")
+  const botAndPolicy = parts?.bot_and_policy ?? formatFallbackWorkspacePolicy(threadId);
+  const resolved: Partial<Record<J3ThreadContextPart, string>> = {
+    ...parts,
+    ...(botAndPolicy !== "" ? { bot_and_policy: botAndPolicy } : {}),
+  };
+  return PART_ORDER.map((part) => resolved[part] ?? "")
     .filter((text) => text !== "")
     .join("\n\n");
 };

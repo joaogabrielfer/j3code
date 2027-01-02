@@ -1,4 +1,5 @@
 import * as DocumentText from "../../provider/DocumentText.ts";
+import { getJ3EffectivePolicy } from "../../j3/threadContext.ts";
 import {
   compactDynamicToolOutput,
   mcpToolResultOutput,
@@ -15826,6 +15827,11 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               : claudeSdkLaunchArgSettings(launchArgSettings),
             mcpOverrides.sdkSettings,
           );
+          const effectiveJ3Policy = getJ3EffectivePolicy(String(turnInput.appThread.id));
+          const blockNativeClaudeSubagents =
+            effectiveJ3Policy !== null &&
+            (effectiveJ3Policy.permissions.spawnSubagents !== "allow" ||
+              effectiveJ3Policy.policy.allowedWorkers.length > 0);
           const queryOptions = makeClaudeQueryOptions({
             agentFeedback: turnInput.agentFeedback ?? "off",
             modelSelection: turnInput.modelSelection,
@@ -15856,6 +15862,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ...(mcpOverrides.allowedTools === undefined
               ? {}
               : { allowedTools: mcpOverrides.allowedTools }),
+            ...(blockNativeClaudeSubagents ? { disallowedTools: ["Agent", "Task"] } : {}),
             ...(mcpOverrides.mcpServers === undefined
               ? {}
               : { mcpServers: mcpOverrides.mcpServers }),
